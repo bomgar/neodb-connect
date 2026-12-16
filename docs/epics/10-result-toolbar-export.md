@@ -1,6 +1,6 @@
 # Epic 10 — Result toolbar, export & copy formats
 
-**Status:** planned (scope agreed)
+**Status:** in progress
 
 ## Goal
 A small button bar above the result set: run controls (Cancel), export of the
@@ -21,8 +21,9 @@ In:
   into the file (never rendered in the result view), so results of any size work;
   progress and Cancel in the toolbar
 - Header row on/off, configurable (toolbar, default from `config.toml`)
-- Selection: rows (one or several: click, shift/ctrl-click, keyboard), columns
-  (header click), single cell
+- Selection: rows (one or several: click the row number, shift/ctrl-click), columns
+  (ctrl-click a header, shift extends; a plain header click sorts, epic 08), single
+  cell (click)
 - Copy (keyboard shortcut and button): selected rows or columns go to the clipboard
   in the copy format chosen in the toolbar; **a single cell copies just its value**,
   without any format
@@ -30,7 +31,7 @@ In:
   and is **TSV**
 
 Out:
-- Sorting, filtering, query history → 08
+- Sorting (done in 08), filtering (not wanted), query history → 12
 - Inline editing → backlog
 
 ## Validation
@@ -75,3 +76,5 @@ Out:
 - **Export on its own connection**, so the visible result keeps paging.
 - **Remembered settings in `$XDG_STATE_HOME/neodb-connect/state.toml`**; the app
   never writes `config.toml`.
+- **Column selection with Ctrl-click on a header** (plain click sorts since epic 08).
+

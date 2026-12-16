@@ -53,7 +53,7 @@ Each slice ends in something runnable and is committed separately.
 ## Progress
 - [x] Slice 1 — Scaffold
 - [x] Slice 2 — Quality gate (Rust 85% / frontend 100% line coverage at completion)
-- [ ] Slice 3 — Layout
+- [x] Slice 3 — Layout
 - [ ] Slice 4 — Working directory
 - [ ] Slice 5 — CI
 
@@ -87,4 +87,6 @@ _none — ready to implement_
   `info` with a warning.
 - Rust coverage counts everything except `src/main.rs`; glue in `lib.rs` is counted
   (and currently uncovered) rather than excluded.
+- Pane layout via `react-resizable-panels` (v4); colors are CSS custom properties
+  (theme tokens) so Epic 07 can drive them from Neovim.
 - Minimum Neovim version: **0.13** (recorded here, enforced in Epic 01).

@@ -1,0 +1,34 @@
+import type { ReactNode } from "react";
+import { Group, Panel, Separator } from "react-resizable-panels";
+
+export type AppLayoutProps = {
+  tree: ReactNode;
+  editor: ReactNode;
+  results: ReactNode;
+};
+
+/**
+ * The main window layout: connection tree on the left, editor above the result
+ * panel on the right. Sizes: strings are percentages, numbers are pixels.
+ */
+export function AppLayout({ tree, editor, results }: AppLayoutProps) {
+  return (
+    <Group orientation="horizontal" className="layout" id="layout-main">
+      <Panel id="tree" defaultSize="22" minSize={160} maxSize="50">
+        {tree}
+      </Panel>
+      <Separator className="layout-separator layout-separator--vertical" />
+      <Panel id="work" minSize={320}>
+        <Group orientation="vertical" className="layout" id="layout-work">
+          <Panel id="editor" defaultSize="68" minSize={120}>
+            {editor}
+          </Panel>
+          <Separator className="layout-separator layout-separator--horizontal" />
+          <Panel id="results" defaultSize="32" minSize={80}>
+            {results}
+          </Panel>
+        </Group>
+      </Panel>
+    </Group>
+  );
+}

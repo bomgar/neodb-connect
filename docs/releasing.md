@@ -17,7 +17,8 @@ The [Release workflow](../.github/workflows/release.yml) then:
 - publishes a GitHub Release with the files and `SHA256SUMS` (tags with a `-`, e.g.
   `v1.0.0-rc.1`, become pre-releases),
 - updates the Homebrew cask in `bomgar/homebrew-tap` if the `HOMEBREW_TAP_TOKEN`
-  secret is set (a token allowed to push to that repository),
+  secret is set (a token allowed to push to that repository; not set up yet, so
+  this step is skipped),
 - updates the AUR package `neodb-connect-bin` if the `AUR_SSH_PRIVATE_KEY` secret
   is set (the private key of an SSH key registered with the AUR account).
 

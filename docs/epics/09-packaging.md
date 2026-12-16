@@ -51,19 +51,20 @@ Done: `.deb` built locally and in CI (dependencies, recommends Neovim, desktop
 file, icons); AUR package built from it with `makepkg`, `.SRCINFO` matches
 `makepkg --printsrcinfo`; version recipes incl. pre-releases; release workflow dry
 run: `.deb` and macOS universal app (x86_64 + arm64, ad-hoc signature) built.
-Pending: secrets (tap token, AUR key), first tag, install tests (Linux, macOS by a
-colleague).
+Pending: AUR key, first tag, install tests (Linux, macOS by a colleague).
+Homebrew tap deferred (user): macOS installs from the release zip for now; the
+cask template and the workflow job stay ready (skipped without the token).
 
 - A clean machine with Neovim installed can install and run the app and connect to a
   database; without Neovim, the app explains what is missing.
 - Linux: `apt install ./neodb-connect_X.Y.Z_amd64.deb` and `yay -S
   neodb-connect-bin` work; updates come with the package manager.
-- macOS (tested by a colleague): `brew install --cask bomgar/tap/neodb-connect`
-  installs a starting app on Apple Silicon and Intel.
+- macOS (tested by a colleague): the release zip, installed as in the README,
+  starts on Apple Silicon and Intel (later: via `brew install --cask`).
 
 ## Needs from the user
-- A tap repository `bomgar/homebrew-tap` and a token (`HOMEBREW_TAP_TOKEN`
-  secret) allowed to push to it.
+- Later: a tap repository `bomgar/homebrew-tap` and a token (`HOMEBREW_TAP_TOKEN`
+  secret) allowed to push to it (deferred).
 - An AUR account with the package `neodb-connect-bin` and its SSH key as the
   `AUR_SSH_PRIVATE_KEY` secret.
 - The go-ahead for the first release tag (publishing is outward-facing).

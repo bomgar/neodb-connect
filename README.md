@@ -24,9 +24,12 @@ updates come through your package manager.
   packages are often older than 0.13; install a current Neovim from
   [neovim.io](https://github.com/neovim/neovim/releases) and, if it is not on
   `PATH`, set `nvim = "…"` in the config.
-- **macOS (Homebrew):** `brew install --cask bomgar/tap/neodb-connect` (installs
-  Neovim too). The app is not notarized (no Apple developer account); the cask
-  clears the quarantine flag so it opens normally.
+- **macOS:** install Neovim (`brew install neovim`), download
+  `neodb-connect_<version>_universal.app.zip` (Apple Silicon and Intel), unzip it
+  and move `neodb-connect.app` to `/Applications`. The app is not notarized (no
+  Apple developer account), so clear the quarantine flag once:
+  `xattr -dr com.apple.quarantine /Applications/neodb-connect.app`.
+  (A Homebrew cask is prepared for later.)
 
 ## Running from source
 

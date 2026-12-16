@@ -21,12 +21,6 @@ export type CellMetrics = { width: number; height: number; font: string; textY: 
 /** App theme colors used until Neovim reports its default colors. */
 export type ThemeColors = { foreground: string; background: string };
 
-export const DEFAULT_FONT: FontSpec = {
-  family: 'ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", Menlo, monospace',
-  size: 14,
-  linespace: 0,
-};
-
 /** Measures one cell of the given monospace font. */
 export function measureCell(ctx: DrawContext, font: FontSpec): CellMetrics {
   const css = `${font.size}px ${font.family}`;

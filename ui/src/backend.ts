@@ -156,3 +156,8 @@ export function resizeEditor(width: number, height: number): Promise<void> {
 export function sendEditorMouse(event: MouseInput): Promise<void> {
   return invoke<void>("editor_mouse", { event });
 }
+
+/** Installed fonts with Nerd Font icons, to append to the editor's font list. */
+export function getFontFallbacks(): Promise<string[]> {
+  return invoke<string[]>("editor_font_fallbacks");
+}

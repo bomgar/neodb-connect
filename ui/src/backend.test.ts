@@ -6,6 +6,7 @@ import {
   type EditorStatus,
   type GridFrame,
   getEditorStatus,
+  getFontFallbacks,
   getWorkspaceInfo,
   logToBackend,
   onEditorStatus,
@@ -91,5 +92,10 @@ describe("backend", () => {
       { cmd: "editor_resize", payload: { width: 100, height: 30 } },
       { cmd: "editor_mouse", payload: { event } },
     ]);
+  });
+
+  it("fetches icon font fallbacks", async () => {
+    mockIPC((cmd) => (cmd === "editor_font_fallbacks" ? ["Symbols Nerd Font Mono"] : undefined));
+    await expect(getFontFallbacks()).resolves.toEqual(["Symbols Nerd Font Mono"]);
   });
 });

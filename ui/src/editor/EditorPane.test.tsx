@@ -21,6 +21,7 @@ describe("EditorPane", () => {
       input: () => Promise.resolve(),
       resize: () => Promise.resolve(),
       mouse: () => Promise.resolve(),
+      fontFallbacks: () => Promise.resolve([]),
     };
     render(
       <EditorPane
@@ -44,6 +45,7 @@ describe("EditorPane", () => {
       input: () => Promise.resolve(),
       resize: () => Promise.resolve(),
       mouse: () => Promise.resolve(),
+      fontFallbacks: () => Promise.resolve([]),
     };
     render(
       <EditorPane

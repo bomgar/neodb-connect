@@ -42,6 +42,7 @@ function fakeBackend() {
     .fn<(cols: number, rows: number) => Promise<void>>()
     .mockResolvedValue(undefined);
   const mouse = vi.fn<(event: MouseInput) => Promise<void>>().mockResolvedValue(undefined);
+  let resolveFallbacks: (families: string[]) => void = () => {};
   const backend: EditorBackend = {
     attach: (handler) => {
       onFrame = handler;
@@ -50,8 +51,19 @@ function fakeBackend() {
     input,
     resize,
     mouse,
+    fontFallbacks: () =>
+      new Promise((resolve) => {
+        resolveFallbacks = resolve;
+      }),
   };
-  return { backend, input, resize, mouse, push: (frame: GridFrame) => onFrame?.(frame) };
+  return {
+    backend,
+    input,
+    resize,
+    mouse,
+    push: (frame: GridFrame) => onFrame?.(frame),
+    fallbacks: (families: string[]) => resolveFallbacks(families),
+  };
 }
 
 describe("EditorCanvas", () => {
@@ -127,6 +139,31 @@ describe("EditorCanvas", () => {
       );
       expect(fake.resize).toHaveBeenLastCalledWith(100, 11);
       expect(ctx.font).toContain('"Mono"');
+    });
+  });
+
+  describe("icon fonts", () => {
+    it("appends detected icon fonts to the font list and redraws", async () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      act(() =>
+        fake.push(
+          textFrame(["ab"], { font: { families: ["JetBrains Mono"], size: 12, linespace: 0 } }),
+        ),
+      );
+      ctx.calls.length = 0;
+      await act(async () => fake.fallbacks(["FiraCode Nerd Font Mono"]));
+      expect(ctx.font).toContain('"JetBrains Mono", "FiraCode Nerd Font Mono"');
+      expect(texts(ctx.calls)).toContain("ab");
+    });
+
+    it("ignores an empty result", async () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      act(() => fake.push(textFrame(["ab"])));
+      ctx.calls.length = 0;
+      await act(async () => fake.fallbacks([]));
+      expect(ctx.calls).toEqual([]);
     });
   });
 
@@ -238,6 +275,7 @@ describe("EditorCanvas", () => {
       input: () => Promise.reject("not running"),
       resize: () => Promise.reject("too big"),
       mouse: () => Promise.reject("no mouse"),
+      fontFallbacks: () => Promise.reject("no fonts"),
     };
     render(<EditorCanvas backend={backend} onError={onError} />);
     act(() => onFrame?.(textFrame(["ab"])));
@@ -247,8 +285,9 @@ describe("EditorCanvas", () => {
       clientX: 1,
       clientY: 1,
     });
-    await waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(4));
     expect(onError.mock.calls.map((c) => c[0]).sort()).toEqual([
+      "cannot detect icon fonts: no fonts",
       "cannot resize editor: too big",
       "cannot send input: not running",
       "cannot send mouse event: no mouse",

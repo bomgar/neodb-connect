@@ -109,6 +109,11 @@ Out:
 - Font: `guifont` families (`_` / `\ ` = space) and `:h<size>` in points (× 4/3 →
   CSS px, like terminals); other `guifont` flags are ignored. `linespace` adds
   pixels per row.
+- Icon fonts: the webview does not fall back to system fonts for Private Use Area
+  code points (Nerd Font icons), unlike terminals/Neovide. The backend scans the
+  installed fonts once (`fontdb` + `ttf-parser`, ~70 ms, in the background) for
+  families with Font Awesome / devicons / Material glyphs, preferring width-locked
+  "Nerd Font Mono" variants, and the frontend appends them after the text font(s).
 - Mouse via pointer events (captured during drags) → `nvim_input_mouse` with cell
   coordinates; wheel deltas are accumulated so trackpad pixels become whole steps.
 - IME / dead keys: keydown handles plain keys; composed text comes from

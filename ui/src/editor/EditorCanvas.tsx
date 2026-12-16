@@ -9,21 +9,22 @@ import {
 } from "react";
 import {
   attachEditor,
+  type FontSettings,
   type GridFrame,
+  getFontFallbacks,
   type MouseInput,
   resizeEditor,
   sendEditorInput,
   sendEditorMouse,
 } from "../backend";
 import { describeError } from "../errorForwarding";
-import { fontSpecFrom } from "./font";
+import { DEFAULT_FONT, fontSpecFrom } from "./font";
 import { GridBuffer } from "./gridBuffer";
 import { escapeText, toNvimKey } from "./keys";
 import { buttonName, cellAt, modifierString, WheelAccumulator } from "./mouse";
 import {
   backgroundColor,
   type CellMetrics,
-  DEFAULT_FONT,
   type DrawContext,
   gridPixelSize,
   measureCell,
@@ -37,6 +38,8 @@ export type EditorBackend = {
   input: (keys: string) => Promise<void>;
   resize: (cols: number, rows: number) => Promise<void>;
   mouse: (event: MouseInput) => Promise<void>;
+  /** Installed icon fonts to append to the font list. */
+  fontFallbacks: () => Promise<string[]>;
 };
 
 const defaultBackend: EditorBackend = {
@@ -44,6 +47,7 @@ const defaultBackend: EditorBackend = {
   input: sendEditorInput,
   resize: resizeEditor,
   mouse: sendEditorMouse,
+  fontFallbacks: getFontFallbacks,
 };
 
 function themeColors(element: Element): ThemeColors {
@@ -99,6 +103,8 @@ export function EditorCanvas({
     bufferRef.current = buffer;
     let metrics = measureCell(ctx, DEFAULT_FONT);
     metricsRef.current = metrics;
+    let fontSettings: FontSettings | null = null;
+    let iconFallbacks: string[] = [];
     const colors = themeColors(canvas);
     let requested = { cols: 0, rows: 0 };
     let active = true;
@@ -113,19 +119,12 @@ export function EditorCanvas({
       backend.resize(size.cols, size.rows).catch(report("cannot resize editor"));
     };
 
-    const onFrame = (frame: GridFrame) => {
-      if (!active) {
-        return;
-      }
-      if (frame.font) {
-        metrics = measureCell(ctx, fontSpecFrom(frame.font));
-        metricsRef.current = metrics;
-      }
-      let damage = buffer.apply(frame);
-      if (frame.font) {
-        // New cell size: everything moves.
-        damage = { all: true };
-      }
+    const remeasure = () => {
+      metrics = measureCell(ctx, fontSpecFrom(fontSettings, iconFallbacks));
+      metricsRef.current = metrics;
+    };
+
+    const draw = (damage: ReturnType<GridBuffer["apply"]>) => {
       const ratio = window.devicePixelRatio || 1;
       if (damage.all) {
         const size = gridPixelSize(buffer, metrics);
@@ -142,12 +141,37 @@ export function EditorCanvas({
         input.style.left = `${buffer.cursor.col * metrics.width}px`;
         input.style.top = `${buffer.cursor.row * metrics.height}px`;
       }
+    };
+
+    const onFrame = (frame: GridFrame) => {
+      if (!active) {
+        return;
+      }
+      if (frame.font) {
+        fontSettings = frame.font;
+        remeasure();
+      }
+      const damage = buffer.apply(frame);
+      // A new font means a new cell size: everything moves.
+      draw(frame.font ? { all: true } : damage);
       if (frame.font) {
         requestResize();
       }
     };
 
     backend.attach(onFrame).then(requestResize).catch(report("cannot attach editor"));
+    backend
+      .fontFallbacks()
+      .then((families) => {
+        if (!active || families.length === 0) {
+          return;
+        }
+        iconFallbacks = families;
+        remeasure();
+        draw({ all: true });
+        requestResize();
+      })
+      .catch(report("cannot detect icon fonts"));
     const observer = new ResizeObserver(requestResize);
     observer.observe(container);
     inputRef.current?.focus();

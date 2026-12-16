@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { GridCursor, GridFrame, HlAttrs } from "../backend";
 import { type DrawCall, fakeContext, texts } from "../test/fakeCanvas";
 import { textFrame } from "../test/frames";
+import { DEFAULT_FONT } from "./font";
 import { GridBuffer } from "./gridBuffer";
 import {
   backgroundColor,
-  DEFAULT_FONT,
   fontFor,
   gridPixelSize,
   measureCell,

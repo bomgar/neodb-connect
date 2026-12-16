@@ -2,6 +2,7 @@
 //! tested functions.
 
 use crate::editor::{Editor, EditorStatus, MouseInput};
+use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
 use neodb_nvim::grid::Frame;
 use serde::Deserialize;
@@ -95,6 +96,20 @@ pub async fn editor_mouse(
     event: MouseInput,
 ) -> Result<(), String> {
     editor.mouse(&event).await
+}
+
+/// Installed fonts with Nerd Font icons, to append to the editor's font list.
+///
+/// # Errors
+///
+/// Never; async commands with `State` must return a `Result`.
+#[tauri::command]
+pub async fn editor_font_fallbacks(
+    fonts: tauri::State<'_, IconFonts>,
+) -> Result<Vec<String>, String> {
+    Ok(fonts
+        .get_or_detect(crate::fonts::detect_icon_fallbacks)
+        .await)
 }
 
 /// Forwards a frontend log message (e.g. an uncaught error) to the backend log.

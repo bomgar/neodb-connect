@@ -5,6 +5,7 @@
 pub mod commands;
 pub mod config;
 pub mod editor;
+pub mod fonts;
 pub mod logging;
 pub mod paths;
 pub mod workspace;
@@ -48,6 +49,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(workspace)
         .manage(editor::Editor::default())
+        .manage(fonts::IconFonts::default())
         .invoke_handler(tauri::generate_handler![
             commands::workspace_info,
             commands::editor_status,
@@ -55,6 +57,7 @@ pub fn run() {
             commands::editor_input,
             commands::editor_resize,
             commands::editor_mouse,
+            commands::editor_font_fallbacks,
             commands::log_frontend
         ])
         .setup(move |app| {
@@ -62,6 +65,14 @@ pub fn run() {
                 window.set_title(&title)?;
             }
             let handle = app.handle().clone();
+            // Warm the icon font cache while Neovim starts.
+            let fonts_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                fonts_handle
+                    .state::<fonts::IconFonts>()
+                    .get_or_detect(fonts::detect_icon_fallbacks)
+                    .await;
+            });
             let sink_handle = handle.clone();
             let handler = neodb_nvim::ui::RedrawHandler::new(std::sync::Arc::new(move |frame| {
                 sink_handle.state::<editor::Editor>().send_frame(&frame);

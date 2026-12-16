@@ -1,6 +1,6 @@
 # Epic 07 — Theming
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 The whole app (tree, tabs, tables, dialogs) looks consistent with the active Neovim
@@ -12,23 +12,45 @@ two themes.
 
 ## Scope
 In:
-- Theme token set for the app UI
-- Mapping from Neovim highlight groups / default colors to tokens
+- Theme token set for the app UI (background, surface, text, muted text, border,
+  accent, selection, error, warning, menu, menu selection)
+- **Derived from Neovim highlight groups:** the neodb plugin reads `Normal`,
+  `NormalFloat`, `Comment`, `WinSeparator`, `Title`, `Visual`, `CursorLine`,
+  `Pmenu`, `PmenuSel`, `DiagnosticError`, `DiagnosticWarn` and `'background'`, and
+  sends them on start and on every `:colorscheme`; missing colors fall back to
+  values mixed from the editor's foreground/background
 - Live update on `:colorscheme` change
-- User theme override file (partial overrides)
-- Light/dark handling and sensible fallbacks
+- **Overrides in `config.toml` `[theme]`** (partial, e.g. `accent = "#c4a7e7"`),
+  read at startup; invalid values are reported like other config problems
+- Light/dark: the app follows `'background'`; before Neovim reports, the OS
+  preference (current behaviour)
 
 Out:
+- Fonts: panels keep the system UI font (user's choice)
 - Theme marketplace / bundled theme gallery → backlog
+
+## Slices
+1. **Theme mapping** (app crate) — highlight groups → tokens with fallbacks, merge
+   with `[theme]` overrides; config parsing and validation. Unit tests.
+2. **Plugin & events** — plugin sends highlight groups on attach and `ColorScheme`;
+   `PluginEvent::Theme`; app emits theme events. Real-Neovim test.
+3. **Frontend** — apply tokens as CSS variables (live), styles use the new tokens.
+4. **Docs**
+
+## Progress
+- [ ] Slice 1 — Theme mapping
+- [ ] Slice 2 — Plugin & events
+- [ ] Slice 3 — Frontend
+- [ ] Slice 4 — Docs
 
 ## Validation
 - Switching colorscheme in Neovim restyles the whole app immediately.
-- Overriding a single token in the theme file takes effect without breaking the rest.
-
-## Open questions
-- Override format: section in `~/.config/neodb-connect/config.toml` or a separate
-  theme file next to it?
-- Should overrides also be settable from Lua (e.g. `require("neodb").setup{ theme = … }`)?
+- Overriding a single token in `[theme]` takes effect without breaking the rest.
 
 ## Decisions
-_none yet_
+- **Highlight groups, read by the plugin** (user's choice), sent as an event
+  (live on `:colorscheme`).
+- **Overrides in `config.toml` `[theme]`** (user's choice); one place for app
+  settings, like `[keymaps]`.
+- **No font changes** (user's choice): monospace stays in the editor (and the
+  result grid as today).

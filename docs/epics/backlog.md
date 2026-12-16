@@ -7,6 +7,8 @@ Unordered ideas, to be promoted into epics when relevant.
 - Browse other databases of a PostgreSQL server from one connection
 - Rename a connection (directory) from the UI
 - Connection tree as a Neovim picker
+- Assign / move SQL files that live outside a connection directory
+- Temporary per-buffer connection override
 - Transaction management UI (auto-commit toggle, commit/rollback, pending indicator)
 - Inline data editing in the result grid with generated DML preview
 - Externalized Neovim UI: native popupmenu, cmdline, messages

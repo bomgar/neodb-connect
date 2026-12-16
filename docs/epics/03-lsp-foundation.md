@@ -1,10 +1,12 @@
 # Epic 03 — Language server foundation
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 An in-process SQL language server that the embedded Neovim attaches to automatically
-for SQL buffers, and a clear model of which connection a buffer talks to.
+for SQL buffers, a clear model of which connection a buffer talks to, and the
+tree ↔ editor workflow: open SQL files from the tree, see the active file in the
+tree, create new SQL files.
 
 ## Why
 All SQL features (execution, diagnostics, completion) build on this channel.
@@ -12,30 +14,50 @@ All SQL features (execution, diagnostics, completion) build on this channel.
 ## Scope
 In:
 - Language server running inside the app process, reachable by Neovim's built-in
-  LSP client over a local channel
-- App-owned Lua runtime directory, bundled with the app and prepended to
-  `runtimepath` (moved here from Epic 01)
+  LSP client over a private local socket
+- App-owned Lua runtime (embedded in the app), prepended to `runtimepath`
 - App-injected Lua plugin that starts/attaches the client for SQL buffers (user can
-  still customize keymaps via their config)
-- Document synchronisation
+  still customize keymaps via their config); `:checkhealth neodb`
+- Document synchronisation (the server keeps the open documents)
 - Buffer ↔ connection binding, derived from the file's location: a file in
-  `<connection>/sql/` belongs to that connection; shown in the UI
+  `connections/<id>/sql/` belongs to that connection; shown in the UI and in Neovim
+  (`b:neodb_connection`)
 - **Opening from the tree: double-click** on a SQL file opens it in Neovim and moves
   keyboard focus to the editor. The backend only accepts paths inside the working
   directory and passes the path to Neovim as an argument (never spliced into a
-  command string). Default open command `:drop` (jump to an existing window,
-  otherwise open; never discards unsaved changes); users can override it via the
-  injected plugin, e.g. `require("neodb").setup({ open = "tab drop" })` or a Lua
-  function
-- **Active buffer → app:** the injected plugin notifies the app when the current
-  buffer changes (however it was opened); the tree highlights the file and its
-  connection
-- "New SQL file" on a connection creates the file in its `sql/` directory and opens it
-- Handling SQL files outside any connection directory (ask, or assign/move)
+  command string). Default open command `:drop`; users can override it via
+  `require("neodb").setup({ open = "tab drop" })` or a Lua function
+- **Active buffer → app:** the plugin notifies the app when the current buffer
+  changes (however it was opened); the tree highlights the file and its connection
+- "New SQL file…" on a connection creates the file in its `sql/` directory and
+  opens it
 - Shared in-process state between LSP, DB layer and UI
 
 Out:
 - Actual execution (04), diagnostics (05), completion (06)
+- Assigning / moving SQL files that live outside a connection directory → backlog
+  (they get the language server, but no connection)
+- A temporary per-buffer connection override → backlog
+
+## Slices
+1. **Language server** — `neodb-lsp` crate: `tower-lsp-server` service with document
+   store and binding resolution, custom request `neodb/bufferInfo`, served over a
+   Unix socket.
+2. **Neovim plugin & runtime** — embedded Lua runtime written to a private runtime
+   directory, passed to Neovim; plugin attaches the client to SQL buffers, sets
+   `b:neodb_connection`, offers `open()`, health check.
+3. **Editor ↔ app** — active-buffer notifications to the app, `editor_open_file`
+   with path validation, `connection_new_sql_file`.
+4. **Tree UI** — double-click opens, active file/connection highlighted, "New SQL
+   file…" dialog, editor pane header shows the bound connection.
+5. **CI & docs** — README (plugin options), validation notes.
+
+## Progress
+- [ ] Slice 1 — Language server
+- [ ] Slice 2 — Neovim plugin & runtime
+- [ ] Slice 3 — Editor ↔ app
+- [ ] Slice 4 — Tree UI
+- [ ] Slice 5 — CI & docs
 
 ## Validation
 - Create a SQL file from a tree node → file appears in that connection's `sql/`
@@ -44,11 +66,23 @@ Out:
 - Works with the user's existing LSP setup without conflicts (e.g. they also have
   another SQL LSP configured).
 
-## Open questions
-- Is a temporary override needed (run a file against another connection without
-  moving it)?
-- Which SQL dialect/parsing approach underpins the server (needed in 05/06)?
-- Policy if the user already runs another SQL LSP on these buffers.
-
 ## Decisions
 - Binding follows the directory layout: `<connection>/sql/*.sql` → that connection.
+- **Transport:** the server listens on a Unix socket in a private per-process
+  runtime directory (`$XDG_RUNTIME_DIR/neodb-connect-<pid>/`, else the system temp
+  dir; mode 0700). Neovim connects with `vim.lsp.rpc.connect(<socket path>)`.
+  Paths reach Neovim via environment variables (`NEODB_LSP_SOCKET`,
+  `NEODB_RUNTIME`), never spliced into commands.
+- **LSP crate:** `tower-lsp-server` (maintained async fork of `tower-lsp`).
+- **Lua runtime:** embedded in the binary (`include_str!`) and written to the
+  runtime directory at startup — no resource-path differences between dev and
+  release. `--cmd` prepends it to `runtimepath` (so user config can
+  `require("neodb")`); after startup the app calls `require("neodb")._attach(...)`
+  over RPC, which also works when a plugin manager reset `runtimepath`.
+- **Active buffer:** the plugin uses `rpcnotify` on the UI channel (works for
+  every buffer, not only LSP-attached ones).
+- **Which buffers attach:** every buffer with filetype `sql`. Files outside a
+  connection directory are attached without a connection.
+- **Other SQL language servers** may attach to the same buffers; nothing is
+  disabled (users decide in their config, e.g. `if vim.g.neodb then … end`).
+- **Dialect/parsing** for diagnostics and completion is decided in Epics 05/06.

@@ -235,10 +235,10 @@ export function ResultGrid({
                   }}
                   onClick={() => onSort?.(index)}
                 >
-                  {column.name}
+                  <span className="grid-header-name">{column.name}</span>
                   {sorted && (
                     <span className="grid-sort" aria-hidden="true">
-                      {sorted.descending ? " ▼" : " ▲"}
+                      {sorted.descending ? "▼" : "▲"}
                     </span>
                   )}
                   {grip(index, `resize-${index}`)}

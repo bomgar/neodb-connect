@@ -34,13 +34,20 @@ const MAX_WIDTH = 360;
 const SAMPLE = 200;
 
 /** Column widths in pixels, from the header and a sample of the rows. */
+/** Header names are bold UI text, a little wider per character than the cells. */
+const HEADER_CHAR_WIDTH = 8.5;
+/** Room for the sort indicator (" ▲") next to a header name. */
+export const SORT_INDICATOR_WIDTH = 16;
+
 export function columnWidths(columns: ResultColumn[], rows: Cell[][]): number[] {
   return columns.map((column, i) => {
-    let longest = column.name.length;
+    const header = column.name.length * HEADER_CHAR_WIDTH + SORT_INDICATOR_WIDTH;
+    let longest = 0;
     for (const row of rows.slice(0, SAMPLE)) {
       longest = Math.max(longest, display(row[i] ?? null).length);
     }
-    return Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, longest * CHAR_WIDTH + PADDING)));
+    const content = Math.max(header, longest * CHAR_WIDTH);
+    return Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, content + PADDING)));
   });
 }
 

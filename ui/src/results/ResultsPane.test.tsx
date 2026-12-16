@@ -410,7 +410,7 @@ describe("ResultsPane", () => {
     ]);
     const n = screen.getByRole("columnheader", { name: "n" });
     expect(n).toHaveAttribute("aria-sort", "ascending");
-    expect(n).toHaveTextContent("n ▲");
+    expect(n).toHaveTextContent("n▲");
     expect(screen.getAllByRole("cell").map((c) => c.textContent)).toEqual(["2", "b", "1", "a"]);
     // A failed sort keeps the rows and says why.
     await userEvent.click(screen.getByRole("columnheader", { name: "n" }));

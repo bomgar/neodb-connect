@@ -625,6 +625,7 @@ button.danger {
 }
 
 .grid-header th {
+  position: relative;
   font-weight: 600;
 }
 
@@ -632,7 +633,22 @@ button.danger {
   cursor: pointer;
 }
 
+/* The name gets the ellipsis; the sort indicator always stays visible. */
+.grid-header th:not(.grid-number) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.grid-header-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .grid-sort {
+  flex: none;
   color: var(--color-accent);
 }
 
@@ -670,9 +686,6 @@ button.danger {
 }
 
 /* Drag handle on a header cell's right edge. */
-.grid-header th {
-  position: relative;
-}
 
 .grid-resize {
   position: absolute;

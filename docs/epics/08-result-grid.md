@@ -1,6 +1,6 @@
 # Epic 08 — Result grid power features
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 The result panel becomes a productive tool: sort and navigate.
@@ -45,7 +45,9 @@ Done (automated): wrapping (incl. CTEs, VALUES, trailing comments) on real SQLit
 and PostgreSQL; single runs with paging, busy check and cancel; sort cycle,
 indicator, failure keeps rows; vim keys and click cursor; header drag reorder;
 grip clicks do not sort.
-Pending by hand: in the real window; macOS.
+Done (by hand, Linux, real window): sorting on the 200k-row table, grid keys,
+detail view; fixed after review: sort indicator kept visible in narrow columns,
+panel headers of equal height. Pending: macOS.
 
 - Sorting a 200k-row result by a column shows the first page of the whole result
   in that order, and scrolling continues in order.

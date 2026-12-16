@@ -6,6 +6,9 @@ import {
   listConnections,
   type NodeRef,
   onConnectionsChanged,
+  onTreeReveal,
+  type RevealTarget,
+  refreshCatalog,
   type TreeNode,
 } from "../backend";
 import { describeError } from "../errorForwarding";
@@ -16,6 +19,10 @@ export type TreeBackend = {
   children: (node: NodeRef) => Promise<TreeNode[]>;
   disconnect: (id: string) => Promise<void>;
   onChanged: (handler: () => void) => Promise<() => void>;
+  /** Drops cached schema metadata of a connection. */
+  refresh: (id: string) => Promise<void>;
+  /** Requests to show a table or view (e.g. "go to definition" in the editor). */
+  onReveal: (handler: (target: RevealTarget) => void) => Promise<() => void>;
 };
 
 export const defaultTreeBackend: TreeBackend = {
@@ -23,7 +30,17 @@ export const defaultTreeBackend: TreeBackend = {
   children: connectionChildren,
   disconnect: disconnectConnection,
   onChanged: onConnectionsChanged,
+  refresh: refreshCatalog,
+  onReveal: onTreeReveal,
 };
+
+/** Keys of the nodes from a connection down to a relation. */
+export function revealKeys(target: RevealTarget): { open: string[]; relation: string } {
+  const root = connectionKey(target.connectionId);
+  const schema = `${root}/s:${target.schema}`;
+  const group = `${schema}/g:${target.kind}`;
+  return { open: [root, schema, group], relation: `${group}/r:${target.relation}` };
+}
 
 /**
  * State of the connection tree. Children load lazily: any expanded, visible node
@@ -36,6 +53,8 @@ export function useConnectionTree(backend: TreeBackend = defaultTreeBackend) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [children, setChildren] = useState<ReadonlyMap<string, ChildState>>(new Map());
   const [selected, setSelected] = useState<string | null>(null);
+  // A revealed row to scroll into view once it is loaded.
+  const [revealing, setRevealing] = useState<string | null>(null);
   // Bumped whenever a key's cache entry is dropped, so late results are ignored.
   const generations = useRef(new Map<string, number>());
   const active = useRef(true);
@@ -121,6 +140,30 @@ export function useConnectionTree(backend: TreeBackend = defaultTreeBackend) {
     };
   }, [backend, reloadList, invalidate]);
 
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    backend
+      .onReveal((target) => {
+        const { open, relation } = revealKeys(target);
+        setExpanded((current) => new Set([...current, ...open]));
+        setSelected(relation);
+        setRevealing(relation);
+      })
+      .then((u) => {
+        if (alive) {
+          unlisten = u;
+        } else {
+          u();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [backend]);
+
   const setOpen = useCallback((row: Row, open: boolean) => {
     if (!row.ref) {
       return;
@@ -138,10 +181,15 @@ export function useConnectionTree(backend: TreeBackend = defaultTreeBackend) {
 
   const refreshConnection = useCallback(
     (id: string) => {
-      invalidate((key) => isWithin(key, connectionKey(id)));
-      reloadList();
+      backend
+        .refresh(id)
+        .catch(() => {})
+        .finally(() => {
+          invalidate((key) => isWithin(key, connectionKey(id)));
+          reloadList();
+        });
     },
-    [invalidate, reloadList],
+    [backend, invalidate, reloadList],
   );
 
   const disconnect = useCallback(
@@ -172,6 +220,9 @@ export function useConnectionTree(backend: TreeBackend = defaultTreeBackend) {
     refreshConnection,
     disconnect,
     reload: reloadList,
+    /** Key of a revealed row waiting to be scrolled into view. */
+    revealing,
+    revealDone: () => setRevealing(null),
   };
 }
 

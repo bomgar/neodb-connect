@@ -1,4 +1,4 @@
-import type { ConnectionSummary, NodeRef, TreeNode } from "../backend";
+import type { ConnectionSummary, NodeRef, RevealTarget, TreeNode } from "../backend";
 import type { TreeBackend } from "../tree/useConnectionTree";
 
 export function summary(id: string, overrides: Partial<ConnectionSummary> = {}): ConnectionSummary {
@@ -49,6 +49,8 @@ export function fakeTreeBackend(
   children: (ref: NodeRef) => Promise<TreeNode[]> = (ref) => Promise.resolve(defaultChildren(ref)),
 ) {
   let onChanged: (() => void) | undefined;
+  let onReveal: ((target: RevealTarget) => void) | undefined;
+  const refreshed: string[] = [];
   const calls: NodeRef[] = [];
   const disconnected: string[] = [];
   let list = connections;
@@ -68,6 +70,16 @@ export function fakeTreeBackend(
         onChanged = undefined;
       });
     },
+    refresh: (id) => {
+      refreshed.push(id);
+      return Promise.resolve();
+    },
+    onReveal: (handler) => {
+      onReveal = handler;
+      return Promise.resolve(() => {
+        onReveal = undefined;
+      });
+    },
   };
   return {
     backend,
@@ -77,5 +89,7 @@ export function fakeTreeBackend(
       list = next;
     },
     fireChanged: () => onChanged?.(),
+    fireReveal: (target: RevealTarget) => onReveal?.(target),
+    refreshed,
   };
 }

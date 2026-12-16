@@ -383,3 +383,19 @@ pub async fn query_cancel(
     execution.cancel_connection(&id).await;
     Ok(())
 }
+
+/// Forgets a connection's schema catalog so completion and hover reload it.
+///
+/// # Errors
+///
+/// Invalid id.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn catalog_refresh(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+) -> Result<(), String> {
+    let id = ConnectionId::new(&connection_id)?;
+    execution.refresh_catalog(&id);
+    Ok(())
+}

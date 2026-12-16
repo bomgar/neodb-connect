@@ -150,6 +150,34 @@ struct FakeExecutor {
     /// Checks fail as if the database were unreachable; the notice comes once.
     unreachable: std::sync::atomic::AtomicBool,
     notified: std::sync::atomic::AtomicBool,
+    /// Tables revealed in the tree: (connection, schema, relation).
+    revealed: Mutex<Vec<(String, String, String)>>,
+}
+
+fn test_catalog() -> neodb_db::driver::catalog::Catalog {
+    use neodb_db::driver::RelationKind;
+    use neodb_db::driver::catalog::{Catalog, ColumnInfo, RelationInfo, SchemaCatalog};
+    let column = |name: &str, data_type: &str| ColumnInfo {
+        name: name.into(),
+        data_type: data_type.into(),
+        nullable: true,
+        primary_key: false,
+        default: None,
+        comment: None,
+    };
+    Catalog {
+        schemas: vec![SchemaCatalog {
+            name: "shop".into(),
+            relations: vec![RelationInfo {
+                name: "users".into(),
+                kind: RelationKind::Table,
+                comment: None,
+                columns: vec![column("id", "bigint"), column("name", "text")],
+            }],
+        }],
+        functions: Vec::new(),
+        search_path: vec!["shop".into()],
+    }
 }
 
 impl Executor for FakeExecutor {
@@ -186,6 +214,28 @@ impl Executor for FakeExecutor {
             .push(connection.as_str().to_owned());
         self.cancel.notify_one();
         Box::pin(async {})
+    }
+
+    fn catalog(
+        &self,
+        connection: &ConnectionId,
+    ) -> BoxFuture<'_, Result<Arc<neodb_db::driver::catalog::Catalog>, String>> {
+        let offline = connection.as_str() == "offline";
+        Box::pin(async move {
+            if offline {
+                Err("cannot connect".to_owned())
+            } else {
+                Ok(Arc::new(test_catalog()))
+            }
+        })
+    }
+
+    fn reveal(&self, connection: &ConnectionId, schema: &str, relation: &str) {
+        self.revealed.lock().unwrap().push((
+            connection.as_str().to_owned(),
+            schema.to_owned(),
+            relation.to_owned(),
+        ));
     }
 
     /// `frm` is a syntax error at its position, `missing` an unknown table.
@@ -248,6 +298,7 @@ fn checking_context(
         documents: documents.clone(),
         executor,
         check_delay: delay,
+        analysis: Arc::new(neodb_lsp::analysis::tolerant::Tolerant),
     }
 }
 
@@ -283,6 +334,12 @@ async fn initialize_reports_capabilities() {
     assert_eq!(result["capabilities"]["textDocumentSync"], 1);
     assert_eq!(result["capabilities"]["positionEncoding"], "utf-16");
     assert_eq!(result["capabilities"]["codeActionProvider"], true);
+    assert_eq!(
+        result["capabilities"]["completionProvider"]["triggerCharacters"],
+        json!(["."])
+    );
+    assert_eq!(result["capabilities"]["hoverProvider"], true);
+    assert_eq!(result["capabilities"]["definitionProvider"], true);
     assert_eq!(
         result["capabilities"]["executeCommandProvider"]["commands"],
         json!(["neodb.run", "neodb.cancel"])
@@ -897,4 +954,117 @@ async fn runs_trigger_a_fresh_check() {
         *f.executor.checked.lock().unwrap(),
         ["select 1", "select 1"]
     );
+}
+
+fn at(uri: &str, line: u32, character: u32) -> Value {
+    json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
+}
+
+#[tokio::test]
+async fn completes_columns_of_an_alias() {
+    let text = "select u. from users u";
+    let mut f = fixture("pg", text).await;
+    let items = f
+        .client
+        .request("textDocument/completion", at(&f.uri, 0, 9))
+        .await;
+    let labels: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["id", "name"]);
+    assert_eq!(items[0]["detail"], "bigint · u");
+    assert_eq!(items[0]["kind"], 5); // Field
+}
+
+#[tokio::test]
+async fn completion_without_a_catalog_still_offers_keywords() {
+    let mut f = fixture("offline", "sel").await;
+    let items = f
+        .client
+        .request("textDocument/completion", at(&f.uri, 0, 3))
+        .await;
+    let labels: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"SELECT"));
+    // Unbound files get nothing.
+    let mut loose = fixture_unbound().await;
+    let none = loose
+        .0
+        .request("textDocument/completion", at(&loose.1, 0, 0))
+        .await;
+    assert_eq!(none, Value::Null);
+}
+
+/// A client with one open file outside any connection: (client, uri, dir).
+async fn fixture_unbound() -> (
+    Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin>,
+    String,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = Documents::new(dir.path());
+    let mut client = connect(context(&docs));
+    client.initialize().await;
+    let uri = uri(&dir.path().join("loose.sql"));
+    client
+        .notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": "select 1"}}),
+        )
+        .await;
+    eventually(|| docs.get(&uri).is_some()).await;
+    (client, uri, dir)
+}
+
+#[tokio::test]
+async fn hovers_columns_and_reveals_tables() {
+    let text = "select u.name from users u";
+    let mut f = fixture("pg", text).await;
+    let hover = f
+        .client
+        .request("textDocument/hover", at(&f.uri, 0, 10))
+        .await;
+    assert_eq!(hover["contents"]["kind"], "markdown");
+    assert_eq!(
+        hover["contents"]["value"],
+        "**shop.users.name**\n\n`name` text\n"
+    );
+    assert_eq!(
+        hover["range"],
+        json!({"start": {"line": 0, "character": 9}, "end": {"line": 0, "character": 13}})
+    );
+    // Nothing to say about keywords.
+    let nothing = f
+        .client
+        .request("textDocument/hover", at(&f.uri, 0, 2))
+        .await;
+    assert_eq!(nothing, Value::Null);
+
+    // Definition on the table name reveals it; the cursor stays on the name.
+    let definition = f
+        .client
+        .request("textDocument/definition", at(&f.uri, 0, 21))
+        .await;
+    assert_eq!(definition["uri"], f.uri);
+    assert_eq!(
+        definition["range"]["start"],
+        json!({"line": 0, "character": 19})
+    );
+    assert_eq!(
+        *f.executor.revealed.lock().unwrap(),
+        [("pg".to_owned(), "shop".to_owned(), "users".to_owned())]
+    );
+    // A keyword has no definition.
+    let none = f
+        .client
+        .request("textDocument/definition", at(&f.uri, 0, 1))
+        .await;
+    assert_eq!(none, Value::Null);
 }

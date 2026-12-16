@@ -391,3 +391,62 @@ async fn checks_statements_without_running_them() {
     assert_eq!(problem.severity, Severity::Warning);
     assert!(problem.position.is_some());
 }
+
+#[tokio::test]
+async fn loads_the_catalog() {
+    let session = require_session!();
+    let schema = format!("neodb_cat_{}", std::process::id());
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.users (id bigint primary key, name text not null default 'x', note varchar(20))"
+        ),
+        format!("comment on table {schema}.users is 'People'"),
+        format!("comment on column {schema}.users.name is 'Full name'"),
+        format!("create view {schema}.names as select name from {schema}.users"),
+        format!("create function {schema}.twice(n int) returns int language sql as 'select n * 2'"),
+    ] {
+        session.execute(&sql, 1).await.unwrap();
+    }
+    let catalog = session.catalog().await.unwrap();
+    assert!(
+        catalog.search_path.iter().any(|s| s == "public"),
+        "{:?}",
+        catalog.search_path
+    );
+    let (_, users) = catalog.relation(Some(&schema), "users").unwrap();
+    assert_eq!(users.comment.as_deref(), Some("People"));
+    let names: Vec<&str> = users.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "name", "note"]);
+    let name = &users.columns[1];
+    assert_eq!(name.data_type, "text");
+    assert!(!name.nullable);
+    assert_eq!(name.default.as_deref(), Some("'x'::text"));
+    assert_eq!(name.comment.as_deref(), Some("Full name"));
+    assert!(users.columns[0].primary_key);
+    assert!(!users.columns[1].primary_key);
+    assert_eq!(users.columns[2].data_type, "character varying(20)");
+    let (_, view) = catalog.relation(Some(&schema), "names").unwrap();
+    assert_eq!(view.kind, RelationKind::View);
+    assert_eq!(view.columns.len(), 1);
+    let twice = catalog
+        .functions
+        .iter()
+        .find(|f| f.name == "twice" && f.schema == schema)
+        .unwrap();
+    assert_eq!(twice.arguments, "n integer");
+    assert_eq!(twice.result, "integer");
+    // Built-ins are there, internal ones are not.
+    assert!(
+        catalog
+            .functions
+            .iter()
+            .any(|f| f.name == "lower" && f.schema == "pg_catalog")
+    );
+    assert!(!catalog.functions.iter().any(|f| f.name == "int4in"));
+    session
+        .execute(&format!("drop schema {schema} cascade"), 1)
+        .await
+        .unwrap();
+}

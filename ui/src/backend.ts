@@ -385,3 +385,24 @@ export function fetchResultPage(connectionId: string, resultId: number): Promise
 export function cancelQuery(connectionId: string): Promise<void> {
   return invoke<void>("query_cancel", { connectionId });
 }
+
+// ---- Schema catalog & reveal ----------------------------------------------------
+
+/** Forgets a connection's schema catalog (completion and hover reload it). */
+export function refreshCatalog(connectionId: string): Promise<void> {
+  return invoke<void>("catalog_refresh", { connectionId });
+}
+
+/** Mirrors `execution::RevealTarget`: a table or view to show in the tree. */
+export type RevealTarget = {
+  connectionId: string;
+  schema: string;
+  relation: string;
+  kind: RelationKind;
+};
+
+export const TREE_REVEAL_EVENT = "tree-reveal";
+
+export function onTreeReveal(handler: (target: RevealTarget) => void): Promise<UnlistenFn> {
+  return listen<RevealTarget>(TREE_REVEAL_EVENT, (event) => handler(event.payload));
+}

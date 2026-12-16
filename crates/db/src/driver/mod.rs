@@ -2,6 +2,7 @@
 //! (enum dispatch): adding an engine means adding a variant, and the compiler
 //! points at everything that needs handling.
 
+pub mod catalog;
 mod pg_exec;
 mod postgres;
 mod result;
@@ -10,7 +11,7 @@ mod sqlite_exec;
 
 pub use result::{
     Cell, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_PAGE_SIZE, Outcome, Page, Problem,
-    ResultColumn, Severity, page_size,
+    ResultColumn, Severity, command_of, page_size,
 };
 
 use crate::config::PostgresConfig;
@@ -200,6 +201,19 @@ impl Session {
         match self {
             Self::Postgres(s) => s.check(sql).await,
             Self::Sqlite(s) => s.check(sql).await,
+        }
+    }
+
+    /// The whole schema catalog: schemas, tables/views with columns, functions and
+    /// the search path (on the metadata connection).
+    ///
+    /// # Errors
+    ///
+    /// A metadata query failed.
+    pub async fn catalog(&self) -> Result<catalog::Catalog, DbError> {
+        match self {
+            Self::Postgres(s) => s.catalog().await,
+            Self::Sqlite(s) => s.catalog().await,
         }
     }
 

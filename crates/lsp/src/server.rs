@@ -1,13 +1,17 @@
 //! The language server: document synchronisation, buffer information, and running
 //! SQL (commands, code actions, progress, diagnostics).
 
+use crate::analysis::SqlAnalysis;
+use crate::analysis::tolerant::Tolerant;
 use crate::diagnostics::{DocumentDiagnostics, RunFailure};
 use crate::documents::Documents;
 use crate::execute::{
     CANCEL_COMMAND, CancelArgs, CheckUnavailable, Executor, PlannedStatement, RUN_COMMAND, RunArgs,
     RunMode, RunOutcome, RunRequest, plan,
 };
+use crate::intelligence;
 use crate::position::Encoding;
+use crate::position::offset_of;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -21,6 +25,11 @@ use tower_lsp_server::ls_types::{
     DidOpenTextDocumentParams, ExecuteCommandOptions, ExecuteCommandParams, InitializeParams,
     InitializeResult, InitializedParams, LSPAny, MessageType, ProgressToken, ServerCapabilities,
     ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
+};
+use tower_lsp_server::ls_types::{
+    CompletionOptions, CompletionParams, CompletionResponse, Documentation, GotoDefinitionParams,
+    GotoDefinitionResponse, Hover, HoverContents, HoverParams, HoverProviderCapability, Location,
+    MarkedString, OneOf, Range,
 };
 use tower_lsp_server::{Client, LanguageServer, LspService};
 
@@ -53,6 +62,8 @@ pub struct Context {
     pub executor: Arc<dyn Executor>,
     /// How long typing must pause before statements are checked.
     pub check_delay: Duration,
+    /// How SQL around the cursor is understood (replaceable).
+    pub analysis: Arc<dyn SqlAnalysis>,
 }
 
 /// The usual [`Context::check_delay`].
@@ -66,6 +77,7 @@ impl Context {
             documents,
             executor,
             check_delay: CHECK_DELAY,
+            analysis: Arc::new(Tolerant),
         }
     }
 }
@@ -126,6 +138,24 @@ impl Shared {
         self.client
             .publish_diagnostics(parsed, diagnostics, Some(document.version))
             .await;
+    }
+
+    /// Text, connection, dialect and byte offset for a position in a document.
+    fn locate(
+        &self,
+        uri: &str,
+        position: tower_lsp_server::ls_types::Position,
+    ) -> Option<(
+        String,
+        neodb_db::config::ConnectionId,
+        neodb_db::split::Dialect,
+        usize,
+    )> {
+        let document = self.context.documents.get(uri)?;
+        let connection = document.connection?;
+        let dialect = self.context.executor.dialect(&connection).ok()?;
+        let offset = offset_of(&document.text, position, self.encoding());
+        Some((document.text, connection, dialect, offset))
     }
 
     /// Checks the document's statements once typing has paused.
@@ -432,6 +462,12 @@ impl LanguageServer for Backend {
                     TextDocumentSyncKind::FULL,
                 )),
                 code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+                completion_provider: Some(CompletionOptions {
+                    trigger_characters: Some(vec![".".to_owned()]),
+                    ..CompletionOptions::default()
+                }),
+                hover_provider: Some(HoverProviderCapability::Simple(true)),
+                definition_provider: Some(OneOf::Left(true)),
                 execute_command_provider: Some(ExecuteCommandOptions {
                     commands: vec![RUN_COMMAND.to_owned(), CANCEL_COMMAND.to_owned()],
                     ..ExecuteCommandOptions::default()
@@ -485,6 +521,111 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri.as_str();
         self.shared.context.documents.close(uri);
         self.shared.state().remove(uri);
+    }
+
+    async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let position = params.text_document_position;
+        let Some((text, connection, dialect, offset)) = self
+            .shared
+            .locate(position.text_document.uri.as_str(), position.position)
+        else {
+            return Ok(None);
+        };
+        let context = self
+            .shared
+            .context
+            .analysis
+            .completion_context(&text, offset, dialect);
+        let items = match self.shared.context.executor.catalog(&connection).await {
+            Ok(catalog) => intelligence::complete(&context, &catalog, dialect),
+            // Without a catalog, keywords still help.
+            Err(_) => intelligence::complete(
+                &context,
+                &neodb_db::driver::catalog::Catalog::default(),
+                dialect,
+            ),
+        };
+        Ok(Some(CompletionResponse::Array(items)))
+    }
+
+    async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
+        let position = params.text_document_position_params;
+        let Some((text, connection, dialect, offset)) = self
+            .shared
+            .locate(position.text_document.uri.as_str(), position.position)
+        else {
+            return Ok(None);
+        };
+        let Some(reference) = self
+            .shared
+            .context
+            .analysis
+            .reference_at(&text, offset, dialect)
+        else {
+            return Ok(None);
+        };
+        let Ok(catalog) = self.shared.context.executor.catalog(&connection).await else {
+            return Ok(None);
+        };
+        let Some(resolved) = intelligence::resolve(&reference, &catalog) else {
+            return Ok(None);
+        };
+        let encoding = self.shared.encoding();
+        Ok(
+            intelligence::hover(&resolved, &reference, &catalog).map(|doc| Hover {
+                contents: match doc {
+                    Documentation::MarkupContent(m) => HoverContents::Markup(m),
+                    Documentation::String(s) => HoverContents::Scalar(MarkedString::String(s)),
+                },
+                range: Some(Range::new(
+                    crate::position::position_of(&text, reference.range.start, encoding),
+                    crate::position::position_of(&text, reference.range.end, encoding),
+                )),
+            }),
+        )
+    }
+
+    /// Reveals the table in the tree; the "location" is the name itself, so the
+    /// cursor stays where it is.
+    async fn goto_definition(
+        &self,
+        params: GotoDefinitionParams,
+    ) -> Result<Option<GotoDefinitionResponse>> {
+        let position = params.text_document_position_params;
+        let uri = position.text_document.uri.clone();
+        let Some((text, connection, dialect, offset)) =
+            self.shared.locate(uri.as_str(), position.position)
+        else {
+            return Ok(None);
+        };
+        let Some(reference) = self
+            .shared
+            .context
+            .analysis
+            .reference_at(&text, offset, dialect)
+        else {
+            return Ok(None);
+        };
+        let Ok(catalog) = self.shared.context.executor.catalog(&connection).await else {
+            return Ok(None);
+        };
+        let Some((schema, relation)) = intelligence::resolve(&reference, &catalog)
+            .and_then(|r| intelligence::relation_target(&r))
+        else {
+            return Ok(None);
+        };
+        self.shared
+            .context
+            .executor
+            .reveal(&connection, &schema, &relation);
+        let encoding = self.shared.encoding();
+        Ok(Some(GotoDefinitionResponse::Scalar(Location {
+            uri,
+            range: Range::new(
+                crate::position::position_of(&text, reference.range.start, encoding),
+                crate::position::position_of(&text, reference.range.start, encoding),
+            ),
+        })))
     }
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {

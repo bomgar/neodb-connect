@@ -311,3 +311,37 @@ async fn checks_statements_without_running_them() {
     let problem = session.check("select (1").await.unwrap().unwrap();
     assert_eq!(problem.severity, Severity::Error, "{}", problem.message);
 }
+
+#[tokio::test]
+async fn loads_the_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    session
+        .execute(
+            "create view cheap as select id, name from items where price < 2",
+            1,
+        )
+        .await
+        .unwrap();
+    let catalog = session.catalog().await.unwrap();
+    assert_eq!(catalog.search_path, ["main"]);
+    let main = catalog.schema("main").unwrap();
+    let names: Vec<&str> = main.relations.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["cheap", "items", "numbers"]);
+    let (schema, items) = catalog.relation(None, "items").unwrap();
+    assert_eq!(schema, "main");
+    let id = &items.columns[0];
+    assert_eq!(
+        (id.name.as_str(), id.data_type.as_str(), id.primary_key),
+        ("id", "integer", true)
+    );
+    assert_eq!(items.columns.len(), 6);
+    assert_eq!(
+        catalog.relation(None, "cheap").unwrap().1.kind,
+        neodb_db::driver::RelationKind::View
+    );
+    // Functions are listed where this SQLite build supports it.
+    if !catalog.functions.is_empty() {
+        assert!(catalog.functions.iter().any(|f| f.name == "lower"));
+    }
+}

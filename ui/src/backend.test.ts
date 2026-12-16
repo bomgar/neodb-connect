@@ -23,8 +23,11 @@ import {
   onConnectionsChanged,
   onEditorStatus,
   onQueryEvent,
+  onTreeReveal,
   openFile,
   type QueryEvent,
+  type RevealTarget,
+  refreshCatalog,
   resizeEditor,
   restartEditor,
   saveConnection,
@@ -217,5 +220,23 @@ describe("backend", () => {
       { cmd: "result_fetch", payload: { connectionId: "pg", resultId: 7 } },
       { cmd: "query_cancel", payload: { connectionId: "pg" } },
     ]);
+  });
+
+  it("refreshes catalogs and delivers reveal requests", async () => {
+    const calls: unknown[] = [];
+    mockIPC(
+      (cmd, payload) => {
+        calls.push({ cmd, payload });
+      },
+      { shouldMockEvents: true },
+    );
+    await refreshCatalog("pg");
+    expect(calls).toEqual([{ cmd: "catalog_refresh", payload: { connectionId: "pg" } }]);
+    const seen: RevealTarget[] = [];
+    const unlisten = await onTreeReveal((t) => seen.push(t));
+    const target = { connectionId: "pg", schema: "shop", relation: "orders", kind: "table" };
+    await emit("tree-reveal", target);
+    unlisten();
+    expect(seen).toEqual([target]);
   });
 });

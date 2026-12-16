@@ -129,6 +129,73 @@ impl SqliteSession {
         .map_err(|e| DbError(e.to_string()))?
     }
 
+    pub async fn catalog(&self) -> Result<super::catalog::Catalog, DbError> {
+        use super::catalog::{Catalog, ColumnInfo, FunctionInfo, SchemaCatalog};
+        let mut schemas = Vec::new();
+        for name in self.schemas().await? {
+            let mut relations = Vec::new();
+            for relation in self.relations(&name).await? {
+                let sql = format!(
+                    "pragma {}.table_info({})",
+                    quote_ident(&name),
+                    quote_ident(&relation.name)
+                );
+                let columns = self
+                    .with_conn(move |c| {
+                        let mut stmt = c.prepare(&sql)?;
+                        stmt.query_map([], |r| {
+                            let data_type: String = r.get(2)?;
+                            Ok(ColumnInfo {
+                                name: r.get(1)?,
+                                data_type: if data_type.is_empty() {
+                                    "any".to_owned()
+                                } else {
+                                    data_type.to_lowercase()
+                                },
+                                nullable: r.get::<_, i64>(3)? == 0,
+                                default: r.get(4)?,
+                                primary_key: r.get::<_, i64>(5)? > 0,
+                                comment: None,
+                            })
+                        })?
+                        .collect()
+                    })
+                    .await?;
+                relations.push(super::catalog::RelationInfo {
+                    name: relation.name,
+                    kind: relation.kind,
+                    comment: None,
+                    columns,
+                });
+            }
+            schemas.push(SchemaCatalog { name, relations });
+        }
+        // Built-in functions, where SQLite can list them.
+        let functions = self
+            .with_conn(|c| {
+                let mut stmt = c.prepare(
+                    "select distinct name from pragma_function_list \
+                     where name not like 'sqlite\\_%' escape '\\' order by name",
+                )?;
+                stmt.query_map([], |r| {
+                    Ok(FunctionInfo {
+                        schema: String::new(),
+                        name: r.get(0)?,
+                        arguments: String::new(),
+                        result: String::new(),
+                    })
+                })?
+                .collect()
+            })
+            .await
+            .unwrap_or_default();
+        Ok(Catalog {
+            schemas,
+            functions,
+            search_path: vec!["main".to_owned()],
+        })
+    }
+
     pub async fn server_version(&self) -> Result<String, DbError> {
         self.with_conn(|c| {
             c.query_row("select sqlite_version()", [], |r| r.get::<_, String>(0))

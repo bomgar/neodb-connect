@@ -193,6 +193,120 @@ impl PgSession {
         }
     }
 
+    pub async fn catalog(&self) -> Result<super::catalog::Catalog, DbError> {
+        use super::catalog::{Catalog, ColumnInfo, RelationInfo, SchemaCatalog};
+        let mut schemas: Vec<SchemaCatalog> = self
+            .schemas()
+            .await?
+            .into_iter()
+            .map(|name| SchemaCatalog {
+                name,
+                relations: Vec::new(),
+            })
+            .collect();
+        let rows = self
+            .strings(
+                "select n.nspname::text, c.relname::text, c.relkind::text, \
+                 obj_description(c.oid, 'pg_class'), a.attname::text, \
+                 format_type(a.atttypid, a.atttypmod), not a.attnotnull, \
+                 coalesce(a.attnum = any(i.indkey), false), \
+                 pg_get_expr(d.adbin, d.adrelid), col_description(c.oid, a.attnum) \
+                 from pg_catalog.pg_class c \
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
+                 left join pg_catalog.pg_attribute a \
+                   on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped \
+                 left join pg_catalog.pg_index i on i.indrelid = c.oid and i.indisprimary \
+                 left join pg_catalog.pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum \
+                 where c.relkind in ('r', 'p', 'f', 'v', 'm') \
+                   and n.nspname not like 'pg\\_%' and n.nspname <> 'information_schema' \
+                 order by n.nspname, c.relname, a.attnum",
+                &[],
+            )
+            .await?;
+        for row in &rows {
+            let schema_name: String = row.get(0);
+            let relation_name: String = row.get(1);
+            let Some(schema) = schemas.iter_mut().find(|s| s.name == schema_name) else {
+                continue;
+            };
+            if schema
+                .relations
+                .last()
+                .is_none_or(|r| r.name != relation_name)
+            {
+                let kind: String = row.get(2);
+                schema.relations.push(RelationInfo {
+                    name: relation_name,
+                    kind: if matches!(kind.as_str(), "v" | "m") {
+                        RelationKind::View
+                    } else {
+                        RelationKind::Table
+                    },
+                    comment: row.get(3),
+                    columns: Vec::new(),
+                });
+            }
+            let column: Option<String> = row.get(4);
+            if let (Some(name), Some(relation)) = (column, schema.relations.last_mut()) {
+                relation.columns.push(ColumnInfo {
+                    name,
+                    data_type: row.get::<_, Option<String>>(5).unwrap_or_default(),
+                    nullable: row.get::<_, Option<bool>>(6).unwrap_or(true),
+                    primary_key: row.get(7),
+                    default: row.get(8),
+                    comment: row.get(9),
+                });
+            }
+        }
+        Ok(Catalog {
+            schemas,
+            functions: self.functions().await?,
+            search_path: self.search_path().await?,
+        })
+    }
+
+    /// Callable functions (user schemas and `pg_catalog`, without internal ones).
+    async fn functions(&self) -> Result<Vec<super::catalog::FunctionInfo>, DbError> {
+        use super::catalog::FunctionInfo;
+        Ok(self
+            .strings(
+                "select n.nspname::text, p.proname::text, \
+                 pg_get_function_identity_arguments(p.oid), \
+                 coalesce(pg_get_function_result(p.oid), '') \
+                 from pg_catalog.pg_proc p \
+                 join pg_catalog.pg_namespace n on n.oid = p.pronamespace \
+                 where p.prokind in ('f', 'a', 'w') \
+                   and (n.nspname = 'pg_catalog' \
+                        or (n.nspname not like 'pg\\_%' and n.nspname <> 'information_schema')) \
+                   and not ('internal'::regtype::oid = any(p.proargtypes)) \
+                   and not ('cstring'::regtype::oid = any(p.proargtypes)) \
+                   and p.prorettype not in ('internal'::regtype, 'trigger'::regtype, \
+                        'cstring'::regtype, \
+                        'event_trigger'::regtype, 'language_handler'::regtype, \
+                        'fdw_handler'::regtype, 'index_am_handler'::regtype, \
+                        'table_am_handler'::regtype, 'tsm_handler'::regtype) \
+                 order by p.proname, n.nspname",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|r| FunctionInfo {
+                schema: r.get(0),
+                name: r.get(1),
+                arguments: r.get(2),
+                result: r.get(3),
+            })
+            .collect())
+    }
+
+    async fn search_path(&self) -> Result<Vec<String>, DbError> {
+        Ok(self
+            .strings("select current_schemas(false)::text[]", &[])
+            .await?
+            .first()
+            .map_or_else(Vec::new, |r| r.get(0)))
+    }
+
     pub async fn server_version(&self) -> Result<String, DbError> {
         let rows = self.strings("show server_version", &[]).await?;
         let version: String = rows.first().map_or_else(String::new, |r| r.get(0));

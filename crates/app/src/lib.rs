@@ -99,6 +99,7 @@ pub fn run() {
             commands::connection_test,
             commands::result_fetch,
             commands::query_cancel,
+            commands::catalog_refresh,
             commands::log_frontend
         ])
         .setup(move |app| {
@@ -208,12 +209,15 @@ fn language_context(
     results: &config::ResultsConfig,
     events: Arc<Mutex<Option<AppHandle>>>,
 ) -> (Arc<execution::Execution>, neodb_lsp::Context) {
-    let execution = Arc::new(execution::Execution::new(
-        Arc::clone(connections) as Arc<dyn execution::Sessions>,
-        query_event_sink(events),
-        results.page_size,
-        results.idle_timeout(),
-    ));
+    let execution = Arc::new(
+        execution::Execution::new(
+            Arc::clone(connections) as Arc<dyn execution::Sessions>,
+            query_event_sink(Arc::clone(&events)),
+            results.page_size,
+            results.idle_timeout(),
+        )
+        .with_reveal(reveal_sink(events)),
+    );
     let context = neodb_lsp::Context::new(
         documents.clone(),
         Arc::clone(&execution) as Arc<dyn neodb_lsp::execute::Executor>,
@@ -232,6 +236,21 @@ fn query_event_sink(handle: Arc<Mutex<Option<AppHandle>>>) -> execution::EventSi
             && let Err(err) = handle.emit(execution::QUERY_EVENT, event)
         {
             tracing::error!("cannot publish a query event: {err}");
+        }
+    })
+}
+
+/// Forwards "reveal in tree" requests to the webview.
+fn reveal_sink(handle: Arc<Mutex<Option<AppHandle>>>) -> execution::RevealSink {
+    Arc::new(move |target| {
+        let handle = handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(handle) = handle
+            && let Err(err) = handle.emit(execution::REVEAL_EVENT, target)
+        {
+            tracing::error!("cannot publish a reveal request: {err}");
         }
     })
 }

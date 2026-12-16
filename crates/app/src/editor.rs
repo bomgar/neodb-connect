@@ -1104,6 +1104,7 @@ mod tests {
                 documents: documents.clone(),
                 executor: execution,
                 check_delay: std::time::Duration::from_millis(50),
+                analysis: Arc::new(neodb_lsp::analysis::tolerant::Tolerant),
             },
         )
         .unwrap();
@@ -1246,6 +1247,38 @@ mod tests {
         .await;
         assert!(diagnostic.starts_with("neodb:0:9:"), "{diagnostic}");
         assert!(diagnostic.contains("syntax error"), "{diagnostic}");
+
+        // Completion, hover and definition through Neovim's own LSP client.
+        lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'select q. from t q;' })").await;
+        let request = |method: &str, character: u32| {
+            format!(
+                "local client = vim.lsp.get_clients({{ bufnr = 0, name = 'neodb' }})[1]; \
+                 local params = {{ textDocument = {{ uri = vim.uri_from_bufnr(0) }}, \
+                                   position = {{ line = 0, character = {character} }} }}; \
+                 local response = client:request_sync('{method}', params, 5000, 0); \
+                 return vim.json.encode(response and response.result or vim.NIL)"
+            )
+        };
+        let completion = wait_for("completion", async || {
+            let result = lua(&request("textDocument/completion", 9)).await;
+            result
+                .as_str()
+                .filter(|r| r.contains("\"label\":\"x\""))
+                .map(str::to_owned)
+        })
+        .await;
+        assert!(
+            completion.contains("\"detail\":\"int · q\""),
+            "{completion}"
+        );
+        let hover = lua(&request("textDocument/hover", 15)).await;
+        assert!(
+            hover
+                .as_str()
+                .unwrap_or_default()
+                .contains("**main.t** · table"),
+            "{hover}"
+        );
         editor.set_session(None).await;
     }
 
@@ -1274,6 +1307,18 @@ mod tests {
         ) -> neodb_lsp::execute::BoxFuture<'_, ()> {
             Box::pin(async {})
         }
+
+        fn catalog(
+            &self,
+            _: &neodb_db::config::ConnectionId,
+        ) -> neodb_lsp::execute::BoxFuture<
+            '_,
+            Result<Arc<neodb_db::driver::catalog::Catalog>, String>,
+        > {
+            Box::pin(async { Err("no catalog in this test".to_owned()) })
+        }
+
+        fn reveal(&self, _: &neodb_db::config::ConnectionId, _: &str, _: &str) {}
 
         fn check(
             &self,

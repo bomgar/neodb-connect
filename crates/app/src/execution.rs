@@ -4,6 +4,7 @@
 
 use crate::connections::Connections;
 use neodb_db::config::{ConnectionId, Engine};
+use neodb_db::driver::catalog::Catalog;
 use neodb_db::driver::{ExecError, Outcome, Page, Session};
 use neodb_db::split::Dialect;
 use neodb_lsp::execute::{
@@ -147,7 +148,32 @@ pub struct Execution {
     open_results: OpenResults,
     /// When checking SQL last failed to reach a connection.
     check_failures: Mutex<HashMap<ConnectionId, Instant>>,
+    /// Schema catalogs, loaded once per connection (shared by concurrent requests).
+    catalogs: Mutex<HashMap<ConnectionId, Arc<tokio::sync::OnceCell<Arc<Catalog>>>>>,
+    reveal: RevealSink,
 }
+
+/// A table or view to show in the connection tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealTarget {
+    pub connection_id: String,
+    pub schema: String,
+    pub relation: String,
+    pub kind: neodb_db::driver::RelationKind,
+}
+
+/// Tauri event carrying a [`RevealTarget`].
+pub const REVEAL_EVENT: &str = "tree-reveal";
+
+/// Receives reveal requests (the Tauri glue forwards them to the webview).
+pub type RevealSink = Arc<dyn Fn(RevealTarget) + Send + Sync>;
+
+/// Commands whose statements may change the schema; a run containing one makes
+/// the connection's catalog reload.
+const SCHEMA_COMMANDS: &[&str] = &[
+    "CREATE", "ALTER", "DROP", "COMMENT", "RENAME", "ATTACH", "DETACH",
+];
 
 /// After a connection could not be reached for checking, wait this long before
 /// trying again (typing must not cause a connect attempt per keystroke).
@@ -196,6 +222,8 @@ impl Execution {
             running: Arc::default(),
             open_results: Arc::default(),
             check_failures: Mutex::default(),
+            catalogs: Mutex::default(),
+            reveal: Arc::new(|_| {}),
         }
     }
 
@@ -257,6 +285,39 @@ impl Execution {
             }
             _ => false,
         }
+    }
+
+    /// Sets where reveal requests go.
+    #[must_use]
+    pub fn with_reveal(mut self, reveal: RevealSink) -> Self {
+        self.reveal = reveal;
+        self
+    }
+
+    /// The connection's schema catalog, loaded on first use and cached.
+    ///
+    /// # Errors
+    ///
+    /// Connecting or loading failed (a recently failed connection is not retried).
+    pub async fn catalog_of(&self, connection: &ConnectionId) -> Result<Arc<Catalog>, String> {
+        if lock(&self.check_failures)
+            .get(connection)
+            .is_some_and(|at| at.elapsed() < CHECK_RETRY)
+        {
+            return Err(format!("{connection} is not reachable"));
+        }
+        let cell = Arc::clone(lock(&self.catalogs).entry(connection.clone()).or_default());
+        cell.get_or_try_init(|| async {
+            let session = self.sessions.session(connection).await?;
+            session.catalog().await.map(Arc::new).map_err(|e| e.0)
+        })
+        .await
+        .cloned()
+    }
+
+    /// Forgets a connection's catalog; it reloads on next use.
+    pub fn refresh_catalog(&self, connection: &ConnectionId) {
+        lock(&self.catalogs).remove(connection);
     }
 
     fn id(&self) -> u64 {
@@ -440,6 +501,13 @@ impl Execution {
             .run_statements(&request, &session, run_id, &cancelled, &progress)
             .await;
         lock(&self.running).remove(&request.connection);
+        if request
+            .statements
+            .iter()
+            .any(|sql| SCHEMA_COMMANDS.contains(&neodb_db::driver::command_of(sql).as_str()))
+        {
+            self.refresh_catalog(&request.connection);
+        }
         let status = match outcome {
             RunOutcome::Completed => RunStatus::Completed,
             RunOutcome::Cancelled => RunStatus::Cancelled,
@@ -515,6 +583,30 @@ impl Executor for Execution {
     ) -> BoxFuture<'_, Result<Vec<Option<Problem>>, CheckUnavailable>> {
         let connection = connection.clone();
         Box::pin(async move { self.check_statements(&connection, statements).await })
+    }
+
+    fn catalog(&self, connection: &ConnectionId) -> BoxFuture<'_, Result<Arc<Catalog>, String>> {
+        let connection = connection.clone();
+        Box::pin(async move { self.catalog_of(&connection).await })
+    }
+
+    fn reveal(&self, connection: &ConnectionId, schema: &str, relation: &str) {
+        // The kind decides the tree group; the catalog is loaded when this is asked.
+        let kind = lock(&self.catalogs)
+            .get(connection)
+            .and_then(|cell| cell.get().cloned())
+            .and_then(|catalog| {
+                catalog
+                    .relation(Some(schema), relation)
+                    .map(|(_, r)| r.kind)
+            })
+            .unwrap_or(neodb_db::driver::RelationKind::Table);
+        (self.reveal)(RevealTarget {
+            connection_id: connection.to_string(),
+            schema: schema.to_owned(),
+            relation: relation.to_owned(),
+            kind,
+        });
     }
 }
 
@@ -1035,6 +1127,63 @@ mod tests {
                 .check(&id("db"), vec!["select 1".into()])
                 .await
                 .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn caches_catalogs_and_reloads_after_schema_changes() {
+        let f = fixture(10);
+        let db = id("db");
+        let first = f.execution.catalog_of(&db).await.unwrap();
+        assert!(first.relation(None, "n").is_some());
+        let again = f.execution.catalog_of(&db).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "cached");
+        // Plain queries keep the cache; DDL drops it.
+        let (progress, _) = sink();
+        f.execution
+            .run(request("db", &["select 1"]), progress.clone())
+            .await;
+        assert!(Arc::ptr_eq(
+            &first,
+            &f.execution.catalog_of(&db).await.unwrap()
+        ));
+        f.execution
+            .run(request("db", &["create table fresh (x int)"]), progress)
+            .await;
+        let reloaded = f.execution.catalog_of(&db).await.unwrap();
+        assert!(reloaded.relation(None, "fresh").is_some());
+        // An explicit refresh also reloads.
+        f.execution.refresh_catalog(&db);
+        assert!(!Arc::ptr_eq(
+            &reloaded,
+            &f.execution.catalog_of(&db).await.unwrap()
+        ));
+        assert!(f.execution.catalog(&id("down")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reveals_with_the_relation_kind() {
+        let revealed: Arc<Mutex<Vec<RevealTarget>>> = Arc::default();
+        let record = Arc::clone(&revealed);
+        let f = fixture(10);
+        let execution = Arc::try_unwrap(f.execution)
+            .ok()
+            .unwrap()
+            .with_reveal(Arc::new(move |t| record.lock().unwrap().push(t)));
+        let (progress, _) = sink();
+        execution
+            .run(request("db", &["create view v as select 1"]), progress)
+            .await;
+        execution.catalog_of(&id("db")).await.unwrap();
+        execution.reveal(&id("db"), "main", "v");
+        execution.reveal(&id("db"), "main", "unknown");
+        let revealed = revealed.lock().unwrap().clone();
+        assert_eq!(revealed[0].kind, neodb_db::driver::RelationKind::View);
+        assert_eq!(revealed[0].relation, "v");
+        assert_eq!(revealed[1].kind, neodb_db::driver::RelationKind::Table);
+        assert_eq!(
+            serde_json::to_value(&revealed[0]).unwrap()["connectionId"],
+            "db"
         );
     }
 

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type MouseEvent, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
 import type { ActiveBuffer } from "../backend";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { RowIcon } from "./icons";
@@ -70,6 +70,15 @@ export function ConnectionTree({
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; row: Row } | null>(null);
   const { rows } = tree;
+
+  // Scroll a revealed row into view once its parents have loaded.
+  const { revealing, revealDone } = tree;
+  useEffect(() => {
+    if (revealing && rows.some((r) => r.key === revealing)) {
+      document.getElementById(rowDomId(revealing))?.scrollIntoView?.({ block: "center" });
+      revealDone();
+    }
+  }, [revealing, rows, revealDone]);
 
   if (tree.listError) {
     return (

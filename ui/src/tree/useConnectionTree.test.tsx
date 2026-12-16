@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { TreeNode } from "../backend";
 import { defaultChildren, fakeTreeBackend, summary } from "../test/treeBackend";
 import type { Row } from "./model";
-import { useConnectionTree } from "./useConnectionTree";
+import { revealKeys, useConnectionTree } from "./useConnectionTree";
 
 function row(rows: Row[], key: string): Row {
   const found = rows.find((r) => r.key === key);
@@ -128,5 +128,35 @@ describe("useConnectionTree", () => {
     await waitFor(() => expect(result.current.loaded).toBe(true));
     unmount();
     fake.fireChanged();
+  });
+
+  it("reveals a relation: expands its parents and selects it", async () => {
+    const fake = fakeTreeBackend();
+    const { result } = renderHook(() => useConnectionTree(fake.backend));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    act(() =>
+      fake.fireReveal({ connectionId: "local", schema: "main", relation: "users", kind: "table" }),
+    );
+    const key = "c:local/s:main/g:table/r:users";
+    await waitFor(() => expect(result.current.rows.map((r) => r.key)).toContain(key));
+    expect(result.current.selected).toBe(key);
+    expect(result.current.revealing).toBe(key);
+    act(() => result.current.revealDone());
+    expect(result.current.revealing).toBeNull();
+    expect(revealKeys({ connectionId: "c", schema: "s", relation: "v", kind: "view" })).toEqual({
+      open: ["c:c", "c:c/s:s", "c:c/s:s/g:view"],
+      relation: "c:c/s:s/g:view/r:v",
+    });
+  });
+
+  it("refreshes the catalog with the tree", async () => {
+    const fake = fakeTreeBackend();
+    const { result } = renderHook(() => useConnectionTree(fake.backend));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    act(() => result.current.expand(row(result.current.rows, "c:local")));
+    await waitFor(() => expect(fake.calls).toHaveLength(1));
+    act(() => result.current.refreshConnection("local"));
+    await waitFor(() => expect(fake.calls).toHaveLength(2));
+    expect(fake.refreshed).toEqual(["local"]);
   });
 });

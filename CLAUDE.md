@@ -96,11 +96,14 @@ crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connec
   src/files.rs      # validation of files the frontend opens or creates
 crates/db/          # neodb-db: connection.toml schema, working-dir store, keychain secrets,
                     #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite),
-                    #   statement splitter (split.rs), paged execution on a separate connection
+                    #   statement splitter (split.rs), paged execution on a separate connection,
+                    #   schema catalog (driver/catalog.rs)
 crates/lsp/         # neodb-lsp: in-process language server (tower-lsp-server), document store,
                     #   connection binding from file location, Unix socket listener,
                     #   neodb.run/neodb.cancel commands, code actions (execute.rs), live checks
-                    #   + run failures merged per document (diagnostics.rs);
+                    #   + run failures merged per document (diagnostics.rs); SQL analysis behind
+                    #   the `SqlAnalysis` trait (analysis/, tolerant token-based impl), completion/
+                    #   hover/definition from analysis + catalog (intelligence.rs);
                     #   the app implements its `Executor` trait
 crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
   runtime/          # the embedded `neodb` Lua plugin (lua/neodb/init.lua, health.lua)

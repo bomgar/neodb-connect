@@ -1,6 +1,6 @@
 # Epic 06 — Schema-aware SQL intelligence
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 Completion, hover and navigation informed by the live schema of the bound connection.
@@ -42,13 +42,22 @@ Out:
 5. **Docs**
 
 ## Progress
-- [ ] Slice 1 — Catalog
-- [ ] Slice 2 — Analysis
-- [ ] Slice 3 — LSP features
-- [ ] Slice 4 — App & tree
-- [ ] Slice 5 — Docs
+- [x] Slice 1 — Catalog
+- [x] Slice 2 — Analysis
+- [x] Slice 3 — LSP features
+- [x] Slice 4 — App & tree
+- [x] Slice 5 — Docs
 
 ## Validation
+Done (automated): catalog from real SQLite and PostgreSQL (columns with types,
+keys, defaults, comments; views; functions without internal ones; search path);
+tolerant analysis on incomplete SQL (aliases, FROM lists, joins, subquery scopes,
+CTEs incl. `*`, derived tables, INSERT targets, quoting, only the statement at the
+cursor); completion/hover/definition resolution; protocol tests; app (catalog
+cache, reload after DDL and on refresh, reveal with kind); end to end in real
+Neovim: completion after `q.` and hover on a table; tree reveal and refresh.
+Pending by hand: in the real window with your completion plugin; macOS.
+
 - `SELECT u.| FROM users u` completes columns of `users` in the user's completion UI.
 - Hover over a column shows its type.
 - Go to definition on a table name reveals it in the tree.
@@ -62,3 +71,11 @@ Out:
   connection's context menu (user's choice) and automatically after DDL runs.
 - **Definition reveals in the tree** (user's choice).
 - **Formatting deferred** (user's choice).
+- **Definition returns the name's own position** (so the cursor stays) and asks the
+  app to reveal the table; a table has no file to jump to.
+- **Completion leaves filtering to the client:** all candidates for the context
+  are returned, with sort order (columns before keywords in expressions, keywords
+  first at a statement start) and quoting where a name needs it.
+- **Unqualified names resolve via the search path, then any schema** with that
+  name.
+

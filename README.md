@@ -154,6 +154,19 @@ They are regular Neovim diagnostics (`]d`, `[d`, `vim.diagnostic.config`). Openi
 a SQL file connects in the background; if the connection fails, you are told once
 and it is retried later.
 
+### Completion, hover, go to definition
+
+Completion knows the schema of the file's connection: keywords, schemas, tables and
+views, columns (also through aliases, CTEs and subqueries) and functions; typing
+`.` after a table alias or schema completes its members. Hover shows a table's or
+column's type, keys, default and comment. Go to definition on a table name shows it
+in the connection tree. These are standard LSP features, so your completion plugin
+and keymaps (`K`, `gd`, …) work as usual.
+
+The schema is loaded once per connection and reloaded after statements that change
+it (`CREATE`, `ALTER`, `DROP`, …). For changes made elsewhere, use **Refresh** in
+the connection's context menu.
+
 ### Running SQL
 
 In a SQL file that belongs to a connection:

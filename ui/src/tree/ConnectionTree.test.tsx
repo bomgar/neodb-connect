@@ -224,7 +224,10 @@ describe("ConnectionTree", () => {
     fireEvent.keyDown(screen.getByRole("tree"), { key: "F10", shiftKey: true });
     expect(screen.getByRole("menuitem", { name: "Refresh connection" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: "Refresh connection" }));
+    // The tree reloads once the catalog refresh is done.
+    await waitFor(() => expect(fake.calls.filter((c) => c.kind === "connection")).toHaveLength(2));
     await waitFor(() => expect(items()).toHaveLength(3));
+    expect(fake.refreshed).toEqual(["a"]);
     fireEvent.keyDown(screen.getByRole("tree"), { key: "F10" });
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.keyDown(screen.getByRole("tree"), { key: "ContextMenu" });

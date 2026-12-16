@@ -174,6 +174,15 @@ pub trait Executor: Send + Sync + 'static {
     /// Cancels the run on a connection, if one is running.
     fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()>;
 
+    /// The schema catalog of a connection (cached by the app; may connect).
+    fn catalog(
+        &self,
+        connection: &ConnectionId,
+    ) -> BoxFuture<'_, Result<std::sync::Arc<neodb_db::driver::catalog::Catalog>, String>>;
+
+    /// Shows a table or view in the connection tree.
+    fn reveal(&self, connection: &ConnectionId, schema: &str, relation: &str);
+
     /// Checks statements without running them (one result per statement).
     fn check(
         &self,

@@ -7,10 +7,12 @@ pub mod config;
 pub mod connections;
 pub mod editor;
 pub mod execution;
+pub mod export;
 pub mod files;
 pub mod fonts;
 pub mod logging;
 pub mod paths;
+pub mod result_settings;
 pub mod runtime_dir;
 pub mod theme;
 pub mod watcher;
@@ -80,6 +82,18 @@ pub fn run() {
         .manage(documents)
         .manage(execution)
         .manage(Arc::clone(&theme))
+        .manage(Arc::new(export::Exports::new(
+            Arc::clone(&connections) as Arc<dyn execution::Sessions>
+        )))
+        .manage(Arc::new(result_settings::ResultSettingsStore::load(
+            loaded.dirs.state.join("state.toml"),
+            result_settings::ResultSettings {
+                copy_format: loaded.config.results.copy_format,
+                header: loaded.config.results.header,
+            },
+        )))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(handlers())
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -136,6 +150,12 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::catalog_refresh,
         commands::theme_current,
         commands::result_sort,
+        commands::result_settings,
+        commands::result_settings_set,
+        commands::copy_rows,
+        commands::copy_text,
+        commands::result_export,
+        commands::export_cancel,
         commands::log_frontend
     ]
 }

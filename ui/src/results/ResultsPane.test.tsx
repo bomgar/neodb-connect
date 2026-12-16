@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
 import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
-import { ResultsPane } from "./ResultsPane";
+import { exportName, ResultsPane } from "./ResultsPane";
 import { useQueryResults } from "./useQueryResults";
 
 function Harness({
@@ -58,7 +58,7 @@ describe("ResultsPane", () => {
     });
     expect(screen.getAllByText("Running…").length).toBeGreaterThan(0);
     expect(screen.getByText("pg")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel query" }));
     expect(fake.cancels).toEqual(["pg"]);
     fake.push(
       {
@@ -70,7 +70,7 @@ describe("ResultsPane", () => {
       },
       { type: "runFinished", runId: 1, status: "cancelled" },
     );
-    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel query" })).not.toBeInTheDocument();
     expect(screen.getByText("Cancelled")).toBeInTheDocument();
   });
 
@@ -462,5 +462,117 @@ describe("ResultsPane", () => {
     // A drop without a drag changes nothing.
     fireEvent.drop(screen.getByRole("columnheader", { name: "n" }));
     expect(headers()).toEqual(["", "name", "n"]);
+  });
+
+  it("copies a cell's value, selected rows and ctrl-selected columns", async () => {
+    const { fake } = await setup();
+    fake.push(
+      startRun(["select n, name from t"]),
+      rows(0, [
+        ["1", "a"],
+        ["2", null],
+        ["3", "c"],
+      ]),
+      {
+        type: "runFinished",
+        runId: 1,
+        status: "completed",
+      },
+    );
+    const copy = screen.getByRole("button", { name: "Copy" });
+    expect(copy).toBeDisabled();
+    // A single cell: its plain value.
+    await userEvent.click(screen.getByText("a"));
+    expect(screen.getByText("1 cell selected")).toBeInTheDocument();
+    await userEvent.click(copy);
+    expect(fake.copied).toEqual([{ type: "text", text: "a" }]);
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+    // Rows by their numbers (shift extends), in the copy format.
+    const numbers = () => screen.getAllByRole("rowheader");
+    await userEvent.click(numbers()[0] as HTMLElement);
+    fireEvent.click(numbers()[1] as HTMLElement, { shiftKey: true });
+    expect(screen.getByText("2 rows selected")).toBeInTheDocument();
+    const grid = screen.getByRole("table").parentElement as HTMLElement;
+    fireEvent.keyDown(grid, { key: "y" });
+    expect(fake.copied[1]).toEqual({
+      type: "rows",
+      format: "tsv",
+      header: true,
+      columns: [NUMBER_COLUMN, TEXT_COLUMN],
+      rows: [
+        ["1", "a"],
+        ["2", null],
+      ],
+    });
+    // Ctrl-click on a header selects the column instead of sorting.
+    fireEvent.click(screen.getByRole("columnheader", { name: "name" }), { ctrlKey: true });
+    expect(fake.sorts).toEqual([]);
+    expect(screen.getByText("1 column selected")).toBeInTheDocument();
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    expect(fake.copied[2]).toMatchObject({ columns: [TEXT_COLUMN], rows: [["a"], [null], ["c"]] });
+    // Shift+J extends a row selection from the cursor.
+    await userEvent.click(screen.getByText("1", { selector: "td" }));
+    fireEvent.keyDown(grid, { key: "J" });
+    fireEvent.keyDown(grid, { key: "J" });
+    expect(screen.getByText("3 rows selected")).toBeInTheDocument();
+    fireEvent.keyDown(grid, { key: "ArrowUp", shiftKey: true });
+    expect(screen.getByText("2 rows selected")).toBeInTheDocument();
+  });
+
+  it("changes and remembers the copy format and header choice", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n, name from t"]), rows(0, [["1", "a"]]));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Copy format" }), "csv");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Header row" }));
+    expect(fake.settingChanges).toEqual([{ copyFormat: "csv" }, { header: false }]);
+    await userEvent.click(screen.getAllByRole("rowheader")[0] as HTMLElement);
+    await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(fake.copied[0]).toMatchObject({ format: "csv", header: false });
+  });
+
+  it("exports with progress, can cancel, and reports the result", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n, name from t"]), rows(0, [["1", "a"]]));
+    await userEvent.click(screen.getByRole("button", { name: "CSV" }));
+    expect(fake.exports[0]?.request).toMatchObject({
+      connectionId: "pg",
+      sql: "select n, name from t",
+      format: "csv",
+      header: true,
+      name: "q",
+    });
+    act(() => fake.exports[0]?.progress(20_000));
+    expect(screen.getByText("Exporting… 20,000 rows")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "JSON" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel export" }));
+    expect(fake.exportCancels).toHaveLength(1);
+    await fake.finishExport(new Error("Export cancelled"));
+    expect(screen.getByText("Error: Export cancelled")).toBeInTheDocument();
+    // A finished export, and one whose save dialog was cancelled.
+    await userEvent.click(screen.getByRole("button", { name: "TSV" }));
+    await fake.finishExport({ rows: 25_001, elapsedMs: 900, path: "/tmp/q.tsv" });
+    expect(screen.getByText("Exported 25,001 rows to /tmp/q.tsv")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "JSON" }));
+    await fake.finishExport(null);
+    expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();
+  });
+
+  it("offers Cancel query in the toolbar while the run goes on", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select 1", "select pg_sleep(10)"]), rows(0, [["1", "a"]]), {
+      type: "statementStarted",
+      runId: 1,
+      index: 1,
+    });
+    await userEvent.click(screen.getByRole("tab", { name: /1: select 1/ }));
+    const toolbar = screen.getByRole("toolbar", { name: "Result actions" });
+    await userEvent.click(within(toolbar).getByRole("button", { name: "Cancel query" }));
+    expect(fake.cancels).toEqual(["pg"]);
+  });
+
+  it("names exports after the SQL file", () => {
+    expect(exportName("/w/connections/pg/sql/orders.sql")).toBe("orders");
+    expect(exportName("C:\\w\\Report.SQL")).toBe("Report");
+    expect(exportName(null)).toBe("result");
   });
 });

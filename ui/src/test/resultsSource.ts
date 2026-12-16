@@ -1,5 +1,14 @@
 import { act } from "@testing-library/react";
-import type { Page, QueryEvent, ResultColumn, SingleResult } from "../backend";
+import type {
+  Cell,
+  ExportFormat,
+  ExportSummary,
+  Page,
+  QueryEvent,
+  ResultColumn,
+  ResultSettings,
+  SingleResult,
+} from "../backend";
 import type { ResultsSource } from "../results/useQueryResults";
 
 /** A controllable results source for tests. */
@@ -10,6 +19,21 @@ export function fakeResultsSource() {
   const sorts: { connectionId: string; sql: string; column: number | null; descending: boolean }[] =
     [];
   let sortResults: (SingleResult | Error)[] = [];
+  let settings: ResultSettings = { copyFormat: "tsv", header: true };
+  const settingChanges: Partial<ResultSettings>[] = [];
+  const copied: (
+    | { type: "text"; text: string }
+    | {
+        type: "rows";
+        format: ExportFormat;
+        header: boolean;
+        columns: ResultColumn[];
+        rows: Cell[][];
+      }
+  )[] = [];
+  const exports: { request: Record<string, unknown>; progress: (rows: number) => void }[] = [];
+  const exportCancels: number[] = [];
+  let finishExport: ((summary: ExportSummary | null | Error) => void) | undefined;
   let pages: (Page | Error)[] = [];
   let unsubscribed = 0;
   const source: ResultsSource = {
@@ -37,6 +61,30 @@ export function fakeResultsSource() {
       };
       return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
     },
+    getSettings: () => Promise.resolve(settings),
+    setSettings: (change) => {
+      settingChanges.push(change);
+      settings = { ...settings, ...change };
+      return Promise.resolve(settings);
+    },
+    copyRows: (format, header, columns, rows) => {
+      copied.push({ type: "rows", format, header, columns, rows });
+      return Promise.resolve();
+    },
+    copyText: (text) => {
+      copied.push({ type: "text", text });
+      return Promise.resolve();
+    },
+    exportResult: (request, progress) => {
+      exports.push({ request, progress });
+      return new Promise((resolve, reject) => {
+        finishExport = (summary) => (summary instanceof Error ? reject(summary) : resolve(summary));
+      });
+    },
+    cancelExport: (id) => {
+      exportCancels.push(id);
+      return Promise.resolve();
+    },
   };
   return {
     source,
@@ -55,6 +103,14 @@ export function fakeResultsSource() {
     fetches,
     cancels,
     sorts,
+    settingChanges,
+    copied,
+    exports,
+    exportCancels,
+    finishExport: (summary: ExportSummary | null | Error) =>
+      act(async () => {
+        finishExport?.(summary);
+      }),
     unsubscribedCount: () => unsubscribed,
   };
 }

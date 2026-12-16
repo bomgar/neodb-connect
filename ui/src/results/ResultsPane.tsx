@@ -11,7 +11,9 @@ import {
   tabLabel,
 } from "./model";
 import { ResultGrid } from "./ResultGrid";
+import { ResultToolbar } from "./ResultToolbar";
 import { RowDetail } from "./RowDetail";
+import { type CopyPayload, NO_SELECTION, type Selection } from "./selection";
 import type { QueryResults } from "./useQueryResults";
 
 export type ResultsPaneProps = {
@@ -48,60 +50,104 @@ function RowsView({
   statement,
   index,
   results,
+  name,
 }: {
   run: RunState;
   statement: StatementState;
   index: number;
   results: QueryResults;
+  /** Base name for exported files. */
+  name: string;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState(false);
+  const [selection, setSelection] = useState<Selection>(NO_SELECTION);
+  const [notice, setNotice] = useState<string | null>(null);
   const columns = statement.columns ?? [];
+  const [order, setOrder] = useState<number[]>(() => columns.map((_, i) => i));
   const row = selected === null ? undefined : statement.rows[selected];
+  const copy = (payload: CopyPayload) => {
+    results.copy(payload).then(
+      () => setNotice("Copied"),
+      (err: unknown) => setNotice(`Copy failed: ${String(err)}`),
+    );
+  };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: Escape closes the detail view from anywhere inside.
-    <div
-      className="result-rows"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && detail) {
-          setDetail(false);
-        }
-      }}
-    >
-      <ResultGrid
-        columns={columns}
-        rows={statement.rows}
-        more={statement.more}
-        loadingMore={statement.loadingMore}
-        selected={selected}
-        onSelect={setSelected}
-        onOpen={(i) => {
-          setSelected(i);
-          setDetail(true);
-        }}
-        sort={statement.sort}
-        onSort={(column) => {
-          if (!statement.sorting) {
-            results.sort(
-              run.runId,
-              index,
-              run.connectionId,
-              statement.sql,
-              nextSort(statement.sort, column),
-            );
-          }
-        }}
-        onLoadMore={() => {
-          if (statement.resultId !== null) {
-            results.loadMore(run.runId, index, run.connectionId, statement.resultId);
-          }
-        }}
+    <div className="result-set">
+      <ResultToolbar
+        run={run}
+        statement={statement}
+        results={results}
+        name={name}
+        selection={selection}
+        order={order}
+        notice={notice}
+        onNotice={setNotice}
+        onCopy={copy}
       />
-      {detail && row && selected !== null && (
-        <RowDetail columns={columns} row={row} index={selected} onClose={() => setDetail(false)} />
-      )}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape closes the detail view from anywhere inside. */}
+      <div
+        className="result-rows"
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && detail) {
+            setDetail(false);
+          }
+        }}
+      >
+        <ResultGrid
+          columns={columns}
+          rows={statement.rows}
+          more={statement.more}
+          loadingMore={statement.loadingMore}
+          selected={selected}
+          onSelect={setSelected}
+          onOpen={(i) => {
+            setSelected(i);
+            setDetail(true);
+          }}
+          sort={statement.sort}
+          onSort={(column) => {
+            if (!statement.sorting) {
+              results.sort(
+                run.runId,
+                index,
+                run.connectionId,
+                statement.sql,
+                nextSort(statement.sort, column),
+              );
+            }
+          }}
+          onLoadMore={() => {
+            if (statement.resultId !== null) {
+              results.loadMore(run.runId, index, run.connectionId, statement.resultId);
+            }
+          }}
+          order={order}
+          onOrder={setOrder}
+          selection={selection}
+          onSelection={(next) => {
+            setSelection(next);
+            setNotice(null);
+          }}
+          onCopy={copy}
+        />
+        {detail && row && selected !== null && (
+          <RowDetail
+            columns={columns}
+            row={row}
+            index={selected}
+            onClose={() => setDetail(false)}
+          />
+        )}
+      </div>
     </div>
   );
+}
+
+/** The file name stem for exports: the SQL file's name without extension. */
+export function exportName(path: string | null): string {
+  const file = path?.split(/[\\/]/).pop() ?? "";
+  return file.replace(/\.sql$/i, "") || "result";
 }
 
 function StatementView({
@@ -109,11 +155,13 @@ function StatementView({
   statement,
   index,
   results,
+  name,
 }: {
   run: RunState;
   statement: StatementState;
   index: number;
   results: QueryResults;
+  name: string;
 }) {
   switch (statement.status) {
     case "pending":
@@ -140,6 +188,7 @@ function StatementView({
           statement={statement}
           index={index}
           results={results}
+          name={name}
         />
       );
   }
@@ -177,7 +226,13 @@ function RunView({
       )}
       <div className="result-body" role="tabpanel">
         {statement && (
-          <StatementView run={run} statement={statement} index={run.selected} results={results} />
+          <StatementView
+            run={run}
+            statement={statement}
+            index={run.selected}
+            results={results}
+            name={exportName(path)}
+          />
         )}
       </div>
       {statement && (
@@ -199,16 +254,7 @@ export function ResultsPane({ results, active }: ResultsPaneProps) {
   const shown = results.state.buffers[bufferKey(active.path)];
   const detail = shown ? (
     <span className="results-detail">
-      <span>{shown.kind === "run" ? shown.run.connectionId : shown.connectionId}</span>
-      {shown.kind === "run" && shown.run.status === "running" && (
-        <button
-          type="button"
-          className="pane-button"
-          onClick={() => results.cancel(shown.run.connectionId)}
-        >
-          Cancel
-        </button>
-      )}
+      {shown.kind === "run" ? shown.run.connectionId : shown.connectionId}
     </span>
   ) : undefined;
   return (

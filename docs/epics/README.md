@@ -18,7 +18,7 @@ Status values: `planned` · `refining` · `in progress` · `validating` · `done
 | 07 | [Theming](07-theming.md) | 01 | done (revisit) |
 | 08 | [Result grid power features](08-result-grid.md) | 04 | done |
 | 09 | [Packaging & distribution](09-packaging.md) | 01–04 | validating |
-| 10 | [Result toolbar, export & copy formats](10-result-toolbar-export.md) | 04 | in progress |
+| 10 | [Result toolbar, export & copy formats](10-result-toolbar-export.md) | 04 | validating |
 | 11 | [Default schema](11-default-schema.md) | 02, 05, 06 | planned |
 | 12 | [Query history](12-query-history.md) | 04 | planned |
 | — | [Backlog / later](backlog.md) | – | – |

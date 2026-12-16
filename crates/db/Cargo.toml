@@ -13,6 +13,8 @@ native-tls = "0.2.18"
 postgres-native-tls = "0.5.3"
 rusqlite = { version = "0.44.0", features = ["bundled", "column_decltype"] }
 serde = { version = "1.0.230", features = ["derive"] }
+# preserve_order: JSON columns keep their key order when exported compactly.
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt", "sync", "time", "macros"] }
 tokio-postgres = "0.7.19"

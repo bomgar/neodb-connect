@@ -95,10 +95,12 @@ crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connec
   src/runtime_dir.rs # private per-process dir: LSP socket + Lua runtime (stale ones cleaned)
   src/files.rs      # validation of files the frontend opens or creates
   src/theme.rs      # theme tokens from Neovim highlight groups + [theme] overrides
+  src/export.rs     # export to a file: re-run on a separate session, stream pages
+  src/result_settings.rs # copy format/header: [results] defaults + state.toml
 crates/db/          # neodb-db: connection.toml schema, working-dir store, keychain secrets,
                     #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite),
                     #   statement splitter (split.rs), paged execution on a separate connection,
-                    #   schema catalog (driver/catalog.rs)
+                    #   schema catalog (driver/catalog.rs), CSV/TSV/JSON Lines writers (export.rs)
 crates/lsp/         # neodb-lsp: in-process language server (tower-lsp-server), document store,
                     #   connection binding from file location, Unix socket listener,
                     #   neodb.run/neodb.cancel commands, code actions (execute.rs), live checks

@@ -1,6 +1,6 @@
 # Epic 10 — Result toolbar, export & copy formats
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 A small button bar above the result set: run controls (Cancel), export of the
@@ -35,6 +35,15 @@ Out:
 - Inline editing → backlog
 
 ## Validation
+Done (automated): writers (quoting rules per format, exact numbers and key order in
+JSON Lines, unique keys, streaming in chunks); export against real SQLite (25 001
+rows in pages with progress, JSON/TSV without header, failures and cancel leave no
+file); settings (defaults, remembered, broken state file); selection model; toolbar
+(copy cell/rows/columns, format and header, export progress/cancel/result, Cancel
+query).
+Pending by hand: clipboard and save dialog in the real window; pasting into a
+spreadsheet; macOS.
+
 - Select rows, copy, paste into a spreadsheet: columns and rows land correctly with
   TSV; switching the copy format to CSV changes what is pasted.
 - Export a large result (more rows than loaded) to CSV and TSV; the files open
@@ -54,11 +63,11 @@ Out:
 5. **Docs**
 
 ## Progress
-- [ ] Slice 1 — Formats
-- [ ] Slice 2 — Export
-- [ ] Slice 3 — Settings
-- [ ] Slice 4 — Toolbar & selection UI
-- [ ] Slice 5 — Docs
+- [x] Slice 1 — Formats
+- [x] Slice 2 — Export
+- [x] Slice 3 — Settings
+- [x] Slice 4 — Toolbar & selection UI
+- [x] Slice 5 — Docs
 
 ## Decisions
 - **Export re-runs the statement and streams to the file** (user's choice): no
@@ -77,4 +86,11 @@ Out:
 - **Remembered settings in `$XDG_STATE_HOME/neodb-connect/state.toml`**; the app
   never writes `config.toml`.
 - **Column selection with Ctrl-click on a header** (plain click sorts since epic 08).
+- **Copy and save dialog run in the backend** (Tauri clipboard and dialog plugins):
+  the frontend never names a file to write, and needs no plugin permissions.
+- **Exports write to `<file>.partial`** and rename when complete: a failed or
+  cancelled export leaves nothing behind.
+- **TSV quoting** only for tabs, line breaks or a leading quote (as spreadsheets
+  read TSV); CSV quotes per RFC 4180 and ends lines with CRLF.
+- **The toolbar's Cancel replaces the one in the panel header.**
 

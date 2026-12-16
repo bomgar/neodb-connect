@@ -1,14 +1,26 @@
-import { useCallback, useEffect, useReducer } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import {
+  type Cell,
+  cancelExport,
   cancelQuery,
+  copyRows,
+  copyText,
+  type ExportFormat,
+  type ExportSummary,
+  exportResult,
   fetchResultPage,
+  getResultSettings,
   onQueryEvent,
   type Page,
   type QueryEvent,
+  type ResultColumn,
+  type ResultSettings,
   type SingleResult,
+  setResultSettings,
   sortResult,
 } from "../backend";
 import { EMPTY_RESULTS, type ResultsState, resultsReducer, type SortOrder } from "./model";
+import type { CopyPayload } from "./selection";
 
 /** Where results come from (the backend; a fake in tests). */
 export type ResultsSource = {
@@ -21,6 +33,17 @@ export type ResultsSource = {
     column: number | null,
     descending: boolean,
   ) => Promise<SingleResult>;
+  getSettings: () => Promise<ResultSettings>;
+  setSettings: (change: Partial<ResultSettings>) => Promise<ResultSettings>;
+  copyRows: (
+    format: ExportFormat,
+    header: boolean,
+    columns: ResultColumn[],
+    rows: Cell[][],
+  ) => Promise<void>;
+  copyText: (text: string) => Promise<void>;
+  exportResult: typeof exportResult;
+  cancelExport: (exportId: number) => Promise<void>;
 };
 
 const backendSource: ResultsSource = {
@@ -28,7 +51,18 @@ const backendSource: ResultsSource = {
   fetch: fetchResultPage,
   cancel: cancelQuery,
   sort: sortResult,
+  getSettings: getResultSettings,
+  setSettings: setResultSettings,
+  copyRows,
+  copyText,
+  exportResult,
+  cancelExport,
 };
+
+/** Defaults until the backend's settings arrive. */
+export const DEFAULT_SETTINGS: ResultSettings = { copyFormat: "tsv", header: true };
+
+let nextExportId = 1;
 
 export type QueryResults = {
   state: ResultsState;
@@ -43,6 +77,20 @@ export type QueryResults = {
     sql: string,
     sort: SortOrder | null,
   ) => void;
+  /** Copy format and header choice (remembered app-wide). */
+  settings: ResultSettings;
+  changeSettings: (change: Partial<ResultSettings>) => void;
+  /** Puts a selection on the clipboard (rows/columns in the copy format). */
+  copy: (payload: CopyPayload) => Promise<void>;
+  /**
+   * Exports a statement's result to a file chosen in a save dialog; resolves to
+   * the summary, or null if no file was chosen.
+   */
+  exportStatement: (
+    request: { connectionId: string; sql: string; format: ExportFormat; name: string },
+    onProgress: (rows: number) => void,
+  ) => { id: number; done: Promise<ExportSummary | null> };
+  cancelExport: (id: number) => void;
 };
 
 /** Collects query results per buffer from the backend's events. */
@@ -110,5 +158,69 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
     [source],
   );
 
-  return { state, select, loadMore, cancel, sort };
+  const [settings, setSettings] = useState<ResultSettings>(DEFAULT_SETTINGS);
+  useEffect(() => {
+    let active = true;
+    source
+      .getSettings()
+      .then((loaded) => active && setSettings(loaded))
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [source]);
+
+  const changeSettings = useCallback(
+    (change: Partial<ResultSettings>) => {
+      setSettings((current) => ({ ...current, ...change }));
+      source
+        .setSettings(change)
+        .then(setSettings)
+        .catch(() => {});
+    },
+    [source],
+  );
+
+  const copy = useCallback(
+    (payload: CopyPayload) =>
+      payload.type === "text"
+        ? source.copyText(payload.text)
+        : source.copyRows(settings.copyFormat, settings.header, payload.columns, payload.rows),
+    [source, settings],
+  );
+
+  const exportStatement = useCallback(
+    (
+      request: { connectionId: string; sql: string; format: ExportFormat; name: string },
+      onProgress: (rows: number) => void,
+    ) => {
+      const id = nextExportId++;
+      const done = source.exportResult(
+        { ...request, header: settings.header, exportId: id },
+        onProgress,
+      );
+      return { id, done };
+    },
+    [source, settings],
+  );
+
+  const cancelExportById = useCallback(
+    (id: number) => {
+      source.cancelExport(id).catch(() => {});
+    },
+    [source],
+  );
+
+  return {
+    state,
+    select,
+    loadMore,
+    cancel,
+    sort,
+    settings,
+    changeSettings,
+    copy,
+    exportStatement,
+    cancelExport: cancelExportById,
+  };
 }

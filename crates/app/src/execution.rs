@@ -119,6 +119,8 @@ pub type EventSink = Arc<dyn Fn(QueryEvent) + Send + Sync>;
 /// Where a session comes from (the connection manager; a fake in tests).
 pub trait Sessions: Send + Sync + 'static {
     fn session<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Arc<Session>, String>>;
+    /// A session of its own (for exports).
+    fn separate<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Session, String>>;
     /// # Errors
     ///
     /// The connection does not exist or its config is invalid.
@@ -128,6 +130,10 @@ pub trait Sessions: Send + Sync + 'static {
 impl Sessions for Connections {
     fn session<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Arc<Session>, String>> {
         Box::pin(Connections::session(self, id.as_str()))
+    }
+
+    fn separate<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Session, String>> {
+        Box::pin(self.connect_separate(id))
     }
 
     fn dialect(&self, id: &ConnectionId) -> Result<Dialect, String> {
@@ -719,6 +725,19 @@ mod tests {
                     })
                     .await
                     .cloned()
+            })
+        }
+
+        fn separate<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Session, String>> {
+            Box::pin(async move {
+                if id.as_str().starts_with("down") {
+                    return Err("connection refused".into());
+                }
+                Session::connect(&ConnectTarget::Sqlite {
+                    path: self.path.clone(),
+                })
+                .await
+                .map_err(|e| e.0)
             })
         }
 

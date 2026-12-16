@@ -283,6 +283,20 @@ impl Connections {
         result
     }
 
+    /// A new session of its own (not shared, not cached), e.g. for an export
+    /// that must not disturb the shared session's open result.
+    ///
+    /// # Errors
+    ///
+    /// The config is invalid, the password cannot be resolved or connecting fails.
+    pub async fn connect_separate(&self, id: &ConnectionId) -> Result<Session, String> {
+        let config = self.store.load(id).map_err(store_err)?;
+        let password = self.resolve_password(id, &config).await?;
+        Session::connect(&self.target(id, &config, password))
+            .await
+            .map_err(|e| e.0)
+    }
+
     async fn connect_new(&self, id: &ConnectionId) -> Result<Arc<Session>, String> {
         let config = self.store.load(id).map_err(store_err)?;
         let password = self.resolve_password(id, &config).await?;

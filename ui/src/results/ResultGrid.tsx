@@ -16,6 +16,16 @@ import {
   visibleRange,
 } from "./grid";
 import type { SortOrder } from "./model";
+import {
+  type CopyPayload,
+  copyPayload,
+  isColumnSelected,
+  isRowSelected,
+  NO_SELECTION,
+  type Selection,
+  selectColumn,
+  selectRow,
+} from "./selection";
 
 export type ResultGridProps = {
   columns: ResultColumn[];
@@ -33,6 +43,14 @@ export type ResultGridProps = {
   sort?: SortOrder | null;
   /** A header was clicked (column = index in `columns`). */
   onSort?: (column: number) => void;
+  /** Rows, columns or a cell selected for copying. */
+  selection?: Selection;
+  onSelection?: (selection: Selection) => void;
+  /** `y` or Ctrl+C in the grid. */
+  onCopy?: (payload: CopyPayload) => void;
+  /** Display order (column indices left to right), if the parent keeps it. */
+  order?: number[];
+  onOrder?: (order: number[]) => void;
 };
 
 /** Key of the row-number column in the resized widths. */
@@ -57,6 +75,11 @@ export function ResultGrid({
   onOpen,
   sort = null,
   onSort,
+  selection = NO_SELECTION,
+  onSelection,
+  onCopy,
+  order: orderProp,
+  onOrder,
 }: ResultGridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -64,7 +87,12 @@ export function ResultGrid({
   // Widths the user dragged, by column index (in `columns`).
   const [resized, setResized] = useState<Record<number, number>>({});
   // Display order: position → index in `columns`.
-  const [order, setOrder] = useState<number[]>(() => columns.map((_, i) => i));
+  const [ownOrder, setOwnOrder] = useState<number[]>(() => columns.map((_, i) => i));
+  const order = orderProp ?? ownOrder;
+  const setOrder = (next: number[]) => {
+    setOwnOrder(next);
+    onOrder?.(next);
+  };
   // Cursor column (display position); the row is `selected`.
   const [cursorCol, setCursorCol] = useState(0);
   const pendingG = useRef(false);
@@ -131,6 +159,32 @@ export function ResultGrid({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "y" || ((e.ctrlKey || e.metaKey) && e.key === "c")) {
+      const payload = copyPayload(selection, columns, rows, shown);
+      if (payload) {
+        e.preventDefault();
+        onCopy?.(payload);
+      }
+      return;
+    }
+    // Shift+J/K or Shift+arrows extend a row selection from the cursor.
+    if (
+      rows.length > 0 &&
+      (e.key === "J" ||
+        e.key === "K" ||
+        (e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp")))
+    ) {
+      e.preventDefault();
+      const from = selected ?? 0;
+      const down = e.key === "J" || e.key === "ArrowDown";
+      const to = Math.max(0, Math.min(rows.length - 1, from + (down ? 1 : -1)));
+      const base: Selection =
+        selection.type === "rows" ? selection : { type: "rows", rows: [from], anchor: from };
+      onSelection?.(selectRow(base, to, { shift: true, toggle: false }));
+      onSelect?.(to);
+      reveal({ row: to, col: cursorCol });
+      return;
+    }
     const cursor = selected === null ? null : { row: selected, col: cursorCol };
     const pageRows = Math.floor(height / ROW_HEIGHT);
     const action = keyAction(e, cursor, rows.length, shown.length, pageRows, pendingG.current);
@@ -140,6 +194,11 @@ export function ResultGrid({
         e.preventDefault();
         setCursorCol(action.cursor.col);
         onSelect?.(action.cursor.row);
+        onSelection?.({
+          type: "cell",
+          row: action.cursor.row,
+          column: shown[action.cursor.col] ?? 0,
+        });
         reveal(action.cursor);
         break;
       case "open":
@@ -219,7 +278,15 @@ export function ResultGrid({
                   scope="col"
                   title={column.dataType || undefined}
                   aria-sort={sorted ? (sorted.descending ? "descending" : "ascending") : undefined}
-                  className={onSort ? "grid-sortable" : undefined}
+                  aria-selected={isColumnSelected(selection, index) || undefined}
+                  className={
+                    [
+                      onSort ? "grid-sortable" : "",
+                      isColumnSelected(selection, index) ? "grid-col--selected" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
                   draggable
                   onDragStart={(e) => {
                     dragFrom.current = position;
@@ -233,7 +300,20 @@ export function ResultGrid({
                     }
                     dragFrom.current = null;
                   }}
-                  onClick={() => onSort?.(index)}
+                  onClick={(e) => {
+                    if (e.ctrlKey || e.metaKey || (e.shiftKey && selection.type === "columns")) {
+                      onSelection?.(
+                        selectColumn(
+                          selection,
+                          index,
+                          { shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey },
+                          shown,
+                        ),
+                      );
+                    } else {
+                      onSort?.(index);
+                    }
+                  }}
                 >
                   <span className="grid-header-name">{column.name}</span>
                   {sorted && (
@@ -254,7 +334,8 @@ export function ResultGrid({
             if (rowIndex % 2 === 1) {
               classes.push("grid-row--alt");
             }
-            if (rowIndex === selected) {
+            const rowSelected = isRowSelected(selection, rowIndex);
+            if (rowSelected || (selection.type === "none" && rowIndex === selected)) {
               classes.push("grid-row--selected");
             }
             return (
@@ -262,12 +343,26 @@ export function ResultGrid({
                 key={rowIndex}
                 className={classes.join(" ")}
                 aria-rowindex={rowIndex + 2}
-                aria-selected={rowIndex === selected}
+                aria-selected={rowSelected || rowIndex === selected}
                 style={{ top: rowIndex * ROW_HEIGHT, gridTemplateColumns: template }}
                 onClick={(e) => {
-                  const col = (e.target as HTMLElement).closest("td")?.dataset.col;
+                  const target = e.target as HTMLElement;
+                  const col = target.closest("td")?.dataset.col;
                   if (col !== undefined) {
                     setCursorCol(Number(col));
+                    onSelection?.({
+                      type: "cell",
+                      row: rowIndex,
+                      column: shown[Number(col)] ?? 0,
+                    });
+                  } else if (target.closest("th")) {
+                    // The row number selects whole rows (shift extends, ctrl toggles).
+                    onSelection?.(
+                      selectRow(selection, rowIndex, {
+                        shift: e.shiftKey,
+                        toggle: e.ctrlKey || e.metaKey,
+                      }),
+                    );
                   }
                   onSelect?.(rowIndex);
                 }}
@@ -281,10 +376,13 @@ export function ResultGrid({
                   const cell = row[index] ?? null;
                   const text = display(cell);
                   const cursor = rowIndex === selected && position === cursorCol;
+                  const extra = `${cursor ? " cell--cursor" : ""}${
+                    isColumnSelected(selection, index) ? " cell--selected" : ""
+                  }`;
                   return (
                     <td
                       key={index}
-                      className={`${cellClass(cell, column)}${cursor ? " cell--cursor" : ""}`}
+                      className={`${cellClass(cell, column)}${extra}`}
                       title={cell !== null && text.length > 40 ? cell : undefined}
                       data-col={position}
                     >

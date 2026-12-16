@@ -430,3 +430,122 @@ pub async fn result_sort(
     };
     execution.run_one(&id, &statement).await
 }
+
+/// The copy/export settings (config defaults + remembered choices).
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn result_settings(
+    settings: tauri::State<'_, Arc<crate::result_settings::ResultSettingsStore>>,
+) -> crate::result_settings::ResultSettings {
+    settings.current()
+}
+
+/// Remembers a changed copy format and/or header choice.
+///
+/// # Errors
+///
+/// The state file cannot be written.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn result_settings_set(
+    settings: tauri::State<'_, Arc<crate::result_settings::ResultSettingsStore>>,
+    copy_format: Option<neodb_db::export::Format>,
+    header: Option<bool>,
+) -> Result<crate::result_settings::ResultSettings, String> {
+    settings.update(copy_format, header)
+}
+
+/// Copies rows (or columns) to the clipboard in a format.
+///
+/// # Errors
+///
+/// The clipboard is not available.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes arguments by value.
+pub fn copy_rows(
+    app: tauri::AppHandle,
+    format: neodb_db::export::Format,
+    header: bool,
+    columns: Vec<neodb_db::driver::ResultColumn>,
+    rows: Vec<Vec<neodb_db::driver::Cell>>,
+) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let text = neodb_db::export::format_rows(format, &columns, &rows, header);
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+/// Copies plain text (a single cell's value) to the clipboard.
+///
+/// # Errors
+///
+/// The clipboard is not available.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes arguments by value.
+pub fn copy_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+/// Asks where to save, then exports a statement's result there (re-run and
+/// streamed). `None` if the save dialog was cancelled.
+///
+/// # Errors
+///
+/// Invalid id, or the export failed or was cancelled.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // One flat command for the frontend.
+pub async fn result_export(
+    app: tauri::AppHandle,
+    exports: tauri::State<'_, Arc<crate::export::Exports>>,
+    connection_id: String,
+    sql: String,
+    format: neodb_db::export::Format,
+    header: bool,
+    name: String,
+    export_id: u64,
+    on_progress: Channel<u64>,
+) -> Result<Option<crate::export::ExportSummary>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let connection = ConnectionId::new(&connection_id)?;
+    let (chosen, picked) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Export result")
+        .set_file_name(crate::export::suggested_name(&name, format))
+        .add_filter(format.extension().to_uppercase(), &[format.extension()])
+        .save_file(move |path| {
+            let _ = chosen.send(path);
+        });
+    let Some(path) = picked.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let request = crate::export::ExportRequest {
+        connection,
+        sql,
+        format,
+        header,
+        path,
+    };
+    exports
+        .export(export_id, &request, move |rows| {
+            let _ = on_progress.send(rows);
+        })
+        .await
+        .map(Some)
+}
+
+/// Cancels a running export.
+///
+/// # Errors
+///
+/// Never; async Tauri commands with state must return a `Result`.
+#[tauri::command]
+pub async fn export_cancel(
+    exports: tauri::State<'_, Arc<crate::export::Exports>>,
+    export_id: u64,
+) -> Result<(), String> {
+    exports.cancel(export_id).await;
+    Ok(())
+}

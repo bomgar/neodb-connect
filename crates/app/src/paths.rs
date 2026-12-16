@@ -16,6 +16,8 @@ pub struct BaseDirs {
     pub config: PathBuf,
     /// `$XDG_DATA_HOME/neodb-connect`, default `~/.local/share/neodb-connect`.
     pub data: PathBuf,
+    /// `$XDG_STATE_HOME/neodb-connect`, default `~/.local/state/neodb-connect`.
+    pub state: PathBuf,
 }
 
 /// The home directory could not be determined.
@@ -47,6 +49,7 @@ impl BaseDirs {
         Ok(Self {
             config: base("XDG_CONFIG_HOME", &[".config"]).join(APP_DIR),
             data: base("XDG_DATA_HOME", &[".local", "share"]).join(APP_DIR),
+            state: base("XDG_STATE_HOME", &[".local", "state"]).join(APP_DIR),
             home,
         })
     }
@@ -108,6 +111,10 @@ mod tests {
             dirs.config_file(),
             PathBuf::from("/home/u/.config/neodb-connect/config.toml")
         );
+        assert_eq!(
+            dirs.state,
+            PathBuf::from("/home/u/.local/state/neodb-connect")
+        );
     }
 
     #[test]
@@ -116,8 +123,10 @@ mod tests {
             ("HOME", "/home/u"),
             ("XDG_CONFIG_HOME", "/cfg"),
             ("XDG_DATA_HOME", "/data"),
+            ("XDG_STATE_HOME", "/state"),
         ]))
         .unwrap();
+        assert_eq!(dirs.state, PathBuf::from("/state/neodb-connect"));
         assert_eq!(dirs.config, PathBuf::from("/cfg/neodb-connect"));
         assert_eq!(dirs.data, PathBuf::from("/data/neodb-connect"));
     }

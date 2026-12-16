@@ -394,6 +394,68 @@ export function sortResult(
   return invoke<SingleResult>("result_sort", { connectionId, sql, column, descending });
 }
 
+/** Mirrors `export::Format`. */
+export type ExportFormat = "csv" | "tsv" | "json";
+
+/** Mirrors `result_settings::ResultSettings`. */
+export type ResultSettings = { copyFormat: ExportFormat; header: boolean };
+
+export function getResultSettings(): Promise<ResultSettings> {
+  return invoke<ResultSettings>("result_settings");
+}
+
+export function setResultSettings(change: {
+  copyFormat?: ExportFormat;
+  header?: boolean;
+}): Promise<ResultSettings> {
+  return invoke<ResultSettings>("result_settings_set", {
+    copyFormat: change.copyFormat ?? null,
+    header: change.header ?? null,
+  });
+}
+
+/** Copies rows to the clipboard in a format (formatted by the backend). */
+export function copyRows(
+  format: ExportFormat,
+  header: boolean,
+  columns: ResultColumn[],
+  rows: Cell[][],
+): Promise<void> {
+  return invoke<void>("copy_rows", { format, header, columns, rows });
+}
+
+/** Copies plain text to the clipboard. */
+export function copyText(text: string): Promise<void> {
+  return invoke<void>("copy_text", { text });
+}
+
+/** Mirrors `export::ExportSummary`. */
+export type ExportSummary = { rows: number; elapsedMs: number; path: string };
+
+/**
+ * Asks where to save, then exports the statement's result (re-run, streamed);
+ * `null` when the save dialog was cancelled.
+ */
+export function exportResult(
+  request: {
+    connectionId: string;
+    sql: string;
+    format: ExportFormat;
+    header: boolean;
+    name: string;
+    exportId: number;
+  },
+  onProgress: (rows: number) => void,
+): Promise<ExportSummary | null> {
+  const channel = new Channel<number>();
+  channel.onmessage = onProgress;
+  return invoke<ExportSummary | null>("result_export", { ...request, onProgress: channel });
+}
+
+export function cancelExport(exportId: number): Promise<void> {
+  return invoke<void>("export_cancel", { exportId });
+}
+
 /** Cancels the query running on a connection. */
 export function cancelQuery(connectionId: string): Promise<void> {
   return invoke<void>("query_cancel", { connectionId });

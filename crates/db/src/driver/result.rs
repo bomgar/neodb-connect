@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 /// How a column's values should be shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ColumnKind {
     Number,
@@ -15,7 +15,7 @@ pub enum ColumnKind {
 }
 
 /// A column of a result set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultColumn {
     pub name: String,

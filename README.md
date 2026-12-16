@@ -67,6 +67,8 @@ cancel = "<C-F2>"           # normal mode: cancel the running query
 page_size = 500             # rows fetched at once (more load on scroll), max 10000
 idle_close_secs = 60        # close a partly read result after this long without
                             # scrolling (frees database locks); 0 keeps it open
+copy_format = "tsv"         # default copy format: tsv, csv or json (JSON Lines)
+header = true               # default: column names as first line when copying/exporting
 
 # Theme overrides (colors otherwise come from your Neovim colorscheme).
 # Tokens: bg, surface, fg, muted, border, accent, selection, error, warning_fg,
@@ -222,11 +224,20 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   cursor, `0` `$` first/last column, `gg` `G` first/last row, `Ctrl-d` `Ctrl-u`
   half a page, `Enter` or `o` (or a double-click) opens the row details. Drag a
   header to reorder columns, drag its right edge to resize.
+- **Copy:** select a cell (click), rows (click row numbers; Shift extends, Ctrl
+  toggles; `Shift-J`/`Shift-K` from the cursor) or columns (Ctrl-click headers),
+  then `y`, `Ctrl+C` or the toolbar's Copy. Rows and columns are copied in the
+  toolbar's format (TSV pastes into spreadsheets; CSV; JSON Lines) with or without a
+  header row; a single cell copies just its value. The choice is remembered
+  (`~/.local/state/neodb-connect/state.toml`); the defaults are in `[results]`.
+- **Export:** the toolbar's CSV / TSV / JSON buttons ask for a file, run the
+  statement again and stream all rows into it (results of any size; progress and
+  Cancel in the toolbar). JSON is JSON Lines: one compact object per row.
 - **Errors** are shown in the panel and as a diagnostic on the failing statement,
   at the position the database reports. It stays until you edit that statement or
   run again.
 - **Progress** is reported through LSP progress (e.g. `vim.lsp.status()` in your
-  statusline); the panel has a Cancel button.
+  statusline); the panel's toolbar has a Cancel button.
 - **Transactions:** every statement commits on its own, unless your SQL starts a
   transaction (`BEGIN` … `COMMIT`/`ROLLBACK`); each connection keeps one session
   for running SQL.

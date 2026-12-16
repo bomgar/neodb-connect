@@ -1,10 +1,11 @@
 # Epic 02 — Connections & database tree
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 Users can create, edit, test and delete connections to PostgreSQL and SQLite, and
-browse them in a tree (connection → database/schema → tables/views → columns, …).
+browse them in a tree (connection → schema → tables/views → columns), next to the
+connection's SQL files.
 
 ## Why
 Needed before anything can execute; also introduces the driver abstraction that later
@@ -13,22 +14,46 @@ databases plug into.
 ## Scope
 In:
 - Connection model stored as TOML in the working directory, one subdirectory per
-  connection (layout in CLAUDE.md); hand-editable, reloaded when changed on disk
-- Each connection directory has a `sql/` subdirectory for its SQL files; the tree
-  lists them under the connection, next to the database objects
+  connection; hand-editable, reloaded when changed on disk
+- Each connection directory has a `sql/` subdirectory; the tree lists its SQL files
+  under the connection, next to the database objects
 - The connection directories are watched: files created, renamed or deleted outside
   the tree (including `:w new.sql` in Neovim) appear immediately
-- Secrets never written to the TOML (the directory may be committed to git): OS
-  keychain / secret service, optionally environment variable references
+- Secrets never written to the TOML: OS keychain / secret service, or an
+  environment variable reference
 - Driver abstraction with PostgreSQL and SQLite implementations
-- Connect / disconnect / test connection
+- Connect / disconnect / test connection, with clear errors
 - Lazy-loading metadata tree; refresh
-- Connection dialog UI
+- Connection dialog UI: create, edit, test, delete
 
 Out:
-- SSH tunnels, SSL client certs advanced options → backlog
+- SSH tunnels, client certificates, `verify-full` TLS → backlog
 - Other database engines → backlog
+- Browsing other databases of a PostgreSQL server (one database per connection)
+- Renaming a connection's directory from the UI (display name is editable)
+- Opening SQL files from the tree (Epic 03)
 - Tree actions beyond basic ones (DDL generation, data editing) → later
+
+## Slices
+1. **Connection files** — `neodb-db` crate: TOML schema (parse, validate, write
+   preserving comments), working-directory store (list, read, save, delete,
+   SQL files), secret store (keychain + in-memory for tests).
+2. **Drivers & metadata** — driver abstraction; PostgreSQL (`tokio-postgres`) and
+   SQLite (`rusqlite`) sessions: connect/test, schemas, tables/views, columns.
+3. **Backend wiring** — connection manager (lazy metadata sessions), Tauri commands
+   for the tree and connection CRUD, file watcher → change events.
+4. **Tree UI** — lazy tree with connection status, SQL files, columns, keyboard
+   navigation, context menu (connect, disconnect, refresh, edit, delete).
+5. **Connection dialog** — create/edit/test/delete, password to the keychain.
+6. **CI & docs** — PostgreSQL service in CI, README, validation notes.
+
+## Progress
+- [ ] Slice 1 — Connection files
+- [ ] Slice 2 — Drivers & metadata
+- [ ] Slice 3 — Backend wiring
+- [ ] Slice 4 — Tree UI
+- [ ] Slice 5 — Connection dialog
+- [ ] Slice 6 — CI & docs
 
 ## Validation
 - Add a local Postgres and a SQLite file, both show a browsable tree.
@@ -37,13 +62,44 @@ Out:
 - Creating a connection in the UI produces the expected directory and TOML file;
   editing the TOML by hand is picked up by the app.
 
-## Open questions
-- TOML schema (field names, per-engine options, how a secret reference looks)?
-- Directory name = connection id? Rename semantics?
-- Connection pooling vs. one session per editor buffer (matters for transactions,
-  `SET` statements, temp tables)?
-- Should the tree also be accessible from inside Neovim (e.g. a picker), or UI-only?
-
 ## Decisions
 - Connections are TOML files in the working directory, one subdirectory per
   connection, with a `sql/` subdirectory for that connection's SQL files.
+- **Layout:** `<working_dir>/connections/<id>/connection.toml` and
+  `<working_dir>/connections/<id>/sql/*.sql`. The **directory name is the connection
+  id** (letters, digits, `-`, `_`, `.`; not starting with `.`). An optional `name`
+  is the display name. Renaming = renaming the directory by hand (the keychain
+  entry is keyed by path, so the password must be entered again).
+- **TOML schema** (engine-tagged):
+  ```toml
+  name = "Local Postgres"   # optional, defaults to the id
+  engine = "postgres"       # or "sqlite"
+  host = "localhost"        # postgres: host, port (5432), database, user, ssl_mode
+  port = 5432
+  database = "app"
+  user = "app"
+  ssl_mode = "prefer"       # disable | prefer | require
+  password = "keyring"      # "keyring" (default) | "none" | { env = "VAR" }
+
+  # engine = "sqlite"
+  # path = "app.db"         # absolute, ~/…, or relative to the connection dir
+  ```
+  Unknown keys are rejected (typos surface). A literal password is rejected with a
+  hint to use the keychain or an env var.
+- **Editing preserves the file:** the app updates TOML with `toml_edit`, keeping the
+  user's comments and formatting.
+- **Secrets:** `keyring-core` with the native stores (macOS Keychain,
+  Secret Service via zbus on Linux); service `neodb-connect`, account = absolute
+  connection directory. Tests use an in-memory store.
+- **Drivers:** `tokio-postgres` (+ native-tls; `prefer`/`require` like libpq, no
+  certificate verification yet) and `rusqlite` (bundled SQLite). Chosen over
+  `sqlx` because Epic 04 needs real query cancellation, multi-statement scripts
+  and text-mode results for arbitrary types.
+- **Sessions:** one lazily opened *metadata* session per connection for the tree.
+  Execution will use one session per SQL buffer (Epic 04), so `SET`, temp tables
+  and transactions stay per editor buffer.
+- **Tree is UI-only**; a Neovim picker is backlog.
+- **Delete** removes `connection.toml` and the keychain entry; SQL files are kept
+  (the directory is removed only if nothing else is left).
+- **Tests:** SQLite in-process; PostgreSQL against a real server when
+  `NEODB_TEST_POSTGRES_URL` is set (CI runs a PostgreSQL service on Linux).

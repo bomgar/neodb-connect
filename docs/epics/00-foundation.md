@@ -1,6 +1,6 @@
 # Epic 00 — Project foundation & app shell
 
-**Status:** in progress
+**Status:** done
 
 ## Goal
 A runnable Tauri application on macOS and Linux that reads its config, resolves the
@@ -61,7 +61,7 @@ Each slice ends in something runnable and is committed separately.
 - [x] Slice 2 — Quality gate (Rust 85% / frontend 100% line coverage at completion)
 - [x] Slice 3 — Layout
 - [x] Slice 4 — Config & working directory (Rust 93% / frontend 100%)
-- [ ] Slice 5 — CI
+- [x] Slice 5 — CI (GitHub Actions, green on Linux + macOS)
 
 ## Validation (demo)
 - `just dev` with no config shows `~/.local/share/neodb-connect` in title and status
@@ -107,4 +107,6 @@ _none — ready to implement_
   must be absolute or `~/...`; anything else is reported and the default is used.
 - Tauri keeps webview data in `$XDG_DATA_HOME/dev.neodb.connect` (from the bundle
   identifier), separate from our working directory.
+- CI: Linux runs `just check` + coverage table in the job summary; macOS runs
+  `just lint test`; both build. pnpm pinned via `packageManager`.
 - Minimum Neovim version: **0.13** (recorded here, enforced in Epic 01).

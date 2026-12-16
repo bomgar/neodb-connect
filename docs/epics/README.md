@@ -8,7 +8,7 @@ Status values: `planned` · `refining` · `in progress` · `validating` · `done
 
 | # | Epic | Depends on | Status |
 |---|---|---|---|
-| 00 | [Project foundation & app shell](00-foundation.md) | – | in progress |
+| 00 | [Project foundation & app shell](00-foundation.md) | – | done |
 | 01 | [Embedded Neovim editor](01-embedded-neovim.md) | 00 | planned |
 | 02 | [Connections & database tree](02-connections-tree.md) | 00 | planned |
 | 03 | [Language server foundation](03-lsp-foundation.md) | 01, 02 | planned |

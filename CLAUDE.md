@@ -137,8 +137,12 @@ just lint           # clippy (-D warnings), biome, tsc
 just test           # all tests (test-rust / test-ui for one side)
 just coverage       # tests with coverage, fails below 70% (reports in coverage/)
 just coverage-html  # browse Rust coverage
+just coverage-summary  # markdown coverage table (after `just coverage`)
 just check          # everything CI runs — run before committing
 ```
+
+CI: `.github/workflows/ci.yml` (GitHub Actions). Linux runs `just check`, macOS runs
+`just lint test`; both build.
 
 Logging: `NEODB_LOG=debug just dev` (tracing directive syntax, default `info`).
 Sandbox a dev run: `XDG_CONFIG_HOME=/tmp/x/cfg XDG_DATA_HOME=/tmp/x/data just dev`, or

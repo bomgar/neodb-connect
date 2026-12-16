@@ -88,6 +88,10 @@ crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connec
   src/{paths,config,workspace,logging}.rs  # tested logic
   src/editor.rs     # embedded Neovim lifecycle (start/restart/exit), EditorStatus, input
   src/fonts.rs      # detects installed Nerd Fonts as icon fallbacks
+  src/connections.rs # connection manager: tree children, sessions, save/delete/test
+  src/watcher.rs    # debounced watcher on <working_dir>/connections
+crates/db/          # neodb-db: connection.toml schema, working-dir store, keychain secrets,
+                    #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite)
 crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
   tests/            # integration tests against a real headless nvim (needs 0.13+)
   tauri.conf.json   # Tauri config; frontend dist = ui/dist
@@ -95,6 +99,8 @@ crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (n
 package.json        # frontend deps + scripts (pnpm); vite.config.ts, tsconfig.json at root
 ui/                 # React + TypeScript frontend (Vite root)
   src/backend.ts    # the only place that calls Tauri commands (typed wrappers)
+  src/tree/         # connection tree (model, state hook, component)
+  src/connections/  # connections pane, dialog, form helpers
   src/test/         # test setup and fixtures
 docs/epics/         # the plan
 justfile            # single entry point for all tasks
@@ -144,12 +150,20 @@ just coverage-summary  # markdown coverage table (after `just coverage`)
 just check          # everything CI runs — run before committing
 ```
 
-CI: `.github/workflows/ci.yml` (GitHub Actions). Linux runs `just check`, macOS runs
-`just lint test`; both build.
+CI: `.github/workflows/ci.yml` (GitHub Actions, shared setup in
+`.github/actions/setup`). Linux runs `just check` with a PostgreSQL service, macOS
+runs `just lint test`; both build.
 
 Logging: `NEODB_LOG=debug just dev` (tracing directive syntax, default `info`).
 Sandbox a dev run: `XDG_CONFIG_HOME=/tmp/x/cfg XDG_DATA_HOME=/tmp/x/data just dev`, or
 just `NEODB_WORKING_DIR=/tmp/demo just dev` to only redirect the working directory.
+PostgreSQL integration tests run when `NEODB_TEST_POSTGRES_URL` is set (CI sets it).
+Locally, e.g.:
+`docker run -d --rm --network host --name neodb-test-pg -e POSTGRES_PASSWORD=neodb -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 postgres:17 -c port=54329 -c listen_addresses=127.0.0.1`
+then `NEODB_TEST_POSTGRES_URL=postgres://postgres:neodb@127.0.0.1:54329/postgres just test`
+(host networking because rootless/bridged container networking fails on some
+machines; `scram` so wrong passwords are actually rejected).
+
 When driving a dev run from scripts, identify the app's processes by exact name or
 parent (`pgrep -x neodb-connect`, `pgrep -P <pid>`), never with `pgrep -f <pattern>`:
 the pattern also matches the shell running the script.

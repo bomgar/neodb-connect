@@ -1,6 +1,6 @@
 # Epic 02 — Connections & database tree
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 Users can create, edit, test and delete connections to PostgreSQL and SQLite, and
@@ -53,9 +53,19 @@ Out:
 - [x] Slice 3 — Backend wiring
 - [x] Slice 4 — Tree UI
 - [x] Slice 5 — Connection dialog
-- [ ] Slice 6 — CI & docs
+- [x] Slice 6 — CI & docs
 
 ## Validation
+Done (automated): TOML parsing/validation/comment-preserving writes, store
+operations, keychain store (mock backend), SQLite metadata, PostgreSQL metadata and
+wrong-password error against a real PostgreSQL 17 (locally and in CI), connection
+manager (tree, sessions, save/delete/test, reconcile), watcher, tree UI (keyboard,
+context menu, lazy loading, change events), dialog (create/edit/test/save/delete).
+Done (by hand, Linux): app starts with the platform keychain and a sandboxed
+working directory with SQLite, PostgreSQL and broken connections.
+Pending by hand: browsing the tree, the dialogs and keychain persistence across a
+restart in the real window; macOS keychain.
+
 - Add a local Postgres and a SQLite file, both show a browsable tree.
 - Wrong password gives a clear error; credentials survive app restart without
   appearing in the config file.

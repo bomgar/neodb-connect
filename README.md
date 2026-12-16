@@ -4,7 +4,7 @@ A database client in the spirit of DBeaver / DataGrip whose editor is a real,
 embedded **Neovim** with your own configuration. SQL features (execution,
 diagnostics, completion) will be provided through a built-in language server.
 
-> **Status:** early development. The embedded editor works; database connections,
+> **Status:** early development. The embedded editor and the connection tree work;
 > query execution and results are next. See [`docs/epics/`](docs/epics/README.md).
 
 ## Requirements
@@ -46,6 +46,44 @@ Environment variables:
 |---|---|
 | `NEODB_WORKING_DIR` | Use another working directory for this run |
 | `NEODB_LOG` | Log filter, e.g. `debug` (default `info`) |
+
+## Connections
+
+Connections live in the working directory, one folder per connection:
+
+```
+~/.local/share/neodb-connect/connections/
+└── local-pg/
+    ├── connection.toml
+    └── sql/            # SQL files of this connection (shown in the tree)
+```
+
+Create them with the **+** button in the Connections pane, or write the file by
+hand (changes are picked up immediately):
+
+```toml
+name = "Local Postgres"      # optional display name
+engine = "postgres"
+host = "localhost"
+port = 5432
+database = "app"             # defaults to the user name
+user = "app"
+ssl_mode = "prefer"          # disable | prefer | require
+password = "keyring"         # "keyring" | "none" | { env = "PGPASSWORD" }
+```
+
+```toml
+engine = "sqlite"
+path = "app.db"              # relative to the connection folder, ~/…, or absolute
+```
+
+Passwords are never written to `connection.toml`: they go to the OS keychain
+(macOS Keychain, Secret Service on Linux) or come from an environment variable,
+so the working directory can be put under version control.
+
+The tree shows each connection's SQL files and, once connected, its schemas,
+tables, views and columns. Right-click (or Shift+F10) a connection to connect,
+disconnect, refresh, edit or delete it. Deleting keeps the SQL files.
 
 ## Neovim integration
 

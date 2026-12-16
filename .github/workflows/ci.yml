@@ -17,74 +17,55 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+  # The full gate (what `just check` runs), with PostgreSQL integration tests and
+  # the coverage report.
+  linux:
+    name: Check (Linux)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: neodb
+          # Require passwords over TCP so authentication errors can be tested.
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      NEODB_TEST_POSTGRES_URL: postgres://postgres:neodb@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
 
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev
-
-      # Integration tests start a real headless Neovim (minimum 0.13).
-      - name: Install Neovim
-        env:
-          NVIM_VERSION: v0.13.0
-        run: |
-          case "${RUNNER_OS}-${RUNNER_ARCH}" in
-            Linux-X64) asset=nvim-linux-x86_64 ;;
-            Linux-ARM64) asset=nvim-linux-arm64 ;;
-            macOS-X64) asset=nvim-macos-x86_64 ;;
-            macOS-ARM64) asset=nvim-macos-arm64 ;;
-            *) echo "unsupported runner ${RUNNER_OS}-${RUNNER_ARCH}"; exit 1 ;;
-          esac
-          curl -fsSL "https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/${asset}.tar.gz" \
-            | tar -xz -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/${asset}/bin" >> "${GITHUB_PATH}"
-          "${RUNNER_TEMP}/${asset}/bin/nvim" --version | head -1
-
-      # rust-toolchain.toml selects the toolchain and components.
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just,cargo-llvm-cov
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-
-      - run: just install
-
-      # Linux runs the full gate (what `just check` runs) and reports coverage.
       - name: Check (format, lint, tests, coverage gate)
-        if: runner.os == 'Linux'
         run: just check
 
       - name: Coverage summary
-        if: runner.os == 'Linux' && !cancelled() && hashFiles('coverage/ui/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('coverage/ui/coverage-summary.json') != '' }}
         run: |
           echo "## Coverage" >> "$GITHUB_STEP_SUMMARY"
           just coverage-summary >> "$GITHUB_STEP_SUMMARY"
 
-      # macOS: lint and tests without coverage (the gate is platform-independent).
+      - name: Build
+        run: |
+          pnpm build
+          cargo build --workspace --locked
+
+  # Lint and tests without coverage (the gate is platform-independent). GitHub
+  # offers no service containers on macOS, so PostgreSQL tests skip here.
+  macos:
+    name: Check (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
       - name: Lint and test
-        if: runner.os == 'macOS'
         run: just lint test
 
       - name: Build

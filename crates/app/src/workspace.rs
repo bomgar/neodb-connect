@@ -91,24 +91,38 @@ pub fn ensure_dir(dir: &Path, problems: &mut Vec<String>) {
     }
 }
 
+/// Everything resolved at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    pub info: WorkspaceInfo,
+    /// The config in effect (defaults if the file was missing or invalid).
+    pub config: AppConfig,
+    pub dirs: BaseDirs,
+}
+
 /// Full startup resolution: base dirs, config file, override, directory creation.
 ///
 /// # Errors
 ///
 /// Fails only if the home directory cannot be determined.
-pub fn load(var: impl Fn(&str) -> Option<OsString>) -> Result<WorkspaceInfo, NoHomeDir> {
+pub fn load(var: impl Fn(&str) -> Option<OsString>) -> Result<Loaded, NoHomeDir> {
     let dirs = BaseDirs::from_env(&var)?;
     let config_file = dirs.config_file();
     let loaded = config::load(&config_file);
     let mut problems: Vec<String> = loaded.problem.into_iter().collect();
     let (working_dir, source) = resolve(&dirs, &loaded.config, var(WORKING_DIR_ENV), &mut problems);
     ensure_dir(&working_dir, &mut problems);
-    Ok(WorkspaceInfo {
+    let info = WorkspaceInfo {
         working_dir: paths::display_path(&working_dir, &dirs.home),
         working_dir_path: working_dir,
         working_dir_source: source,
         config_file: paths::display_path(&config_file, &dirs.home),
         problems,
+    };
+    Ok(Loaded {
+        info,
+        config: loaded.config,
+        dirs,
     })
 }
 
@@ -124,6 +138,7 @@ mod tests {
     fn config(working_dir: Option<&str>) -> AppConfig {
         AppConfig {
             working_dir: working_dir.map(str::to_owned),
+            ..AppConfig::default()
         }
     }
 
@@ -222,7 +237,7 @@ mod tests {
     #[test]
     fn load_without_config_creates_default_dir() {
         let home = tempfile::tempdir().unwrap();
-        let info = load(env_in(home.path(), &[])).unwrap();
+        let info = load(env_in(home.path(), &[])).unwrap().info;
         assert_eq!(info.working_dir, "~/.local/share/neodb-connect");
         assert_eq!(info.working_dir_source, WorkingDirSource::Default);
         assert_eq!(info.config_file, "~/.config/neodb-connect/config.toml");
@@ -235,8 +250,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let cfg = home.path().join(".config/neodb-connect");
         std::fs::create_dir_all(&cfg).unwrap();
-        std::fs::write(cfg.join("config.toml"), "working_dir = \"~/work\"").unwrap();
-        let info = load(env_in(home.path(), &[])).unwrap();
+        std::fs::write(
+            cfg.join("config.toml"),
+            "working_dir = \"~/work\"\nnvim = \"~/bin/nvim\"",
+        )
+        .unwrap();
+        let loaded = load(env_in(home.path(), &[])).unwrap();
+        assert_eq!(loaded.config.nvim.as_deref(), Some("~/bin/nvim"));
+        assert_eq!(loaded.dirs.home, home.path());
+        let info = loaded.info;
         assert_eq!(info.working_dir, "~/work");
         assert_eq!(info.working_dir_source, WorkingDirSource::Config);
         assert!(home.path().join("work").is_dir());
@@ -248,7 +270,7 @@ mod tests {
         let cfg = home.path().join(".config/neodb-connect");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("config.toml"), "nonsense").unwrap();
-        let info = load(env_in(home.path(), &[])).unwrap();
+        let info = load(env_in(home.path(), &[])).unwrap().info;
         assert_eq!(info.working_dir_source, WorkingDirSource::Default);
         assert_eq!(info.problems.len(), 1);
     }
@@ -261,7 +283,8 @@ mod tests {
             home.path(),
             &[(WORKING_DIR_ENV, target.display().to_string())],
         ))
-        .unwrap();
+        .unwrap()
+        .info;
         assert_eq!(info.working_dir_source, WorkingDirSource::Env);
         assert_eq!(info.working_dir, "~/demo");
         assert!(target.is_dir());

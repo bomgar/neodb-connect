@@ -1,6 +1,7 @@
 //! Tauri commands callable from the frontend. Keep these as thin wrappers around
 //! tested functions.
 
+use crate::editor::{Editor, EditorStatus};
 use crate::workspace::WorkspaceInfo;
 use serde::Deserialize;
 
@@ -30,6 +31,15 @@ pub fn log_frontend_message(level: FrontendLogLevel, message: &str) {
 #[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
 pub fn workspace_info(state: tauri::State<'_, WorkspaceInfo>) -> WorkspaceInfo {
     state.inner().clone()
+}
+
+/// Returns the current status of the embedded Neovim. Changes are also pushed as
+/// [`crate::editor::STATUS_EVENT`] events.
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn editor_status(editor: tauri::State<'_, Editor>) -> EditorStatus {
+    editor.status()
 }
 
 /// Forwards a frontend log message (e.g. an uncaught error) to the backend log.

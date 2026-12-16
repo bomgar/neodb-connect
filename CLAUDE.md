@@ -87,6 +87,9 @@ Cargo.toml          # Rust workspace (members: crates/*); shared lints
 crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connect_lib`)
   src/lib.rs        # startup glue only; commands.rs = Tauri commands (thin wrappers)
   src/{paths,config,workspace,logging}.rs  # tested logic
+  src/editor.rs     # launches embedded Neovim, EditorStatus for the UI
+crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
+  tests/            # integration tests against a real headless nvim (needs 0.13+)
   tauri.conf.json   # Tauri config; frontend dist = ui/dist
   capabilities/     # Tauri permission sets
 package.json        # frontend deps + scripts (pnpm); vite.config.ts, tsconfig.json at root
@@ -123,7 +126,7 @@ must be compatible with it (no GPL-only crates/packages).
 
 ## Commands
 
-Requirements: rustup (toolchain + components come from `rust-toolchain.toml`),
+Requirements: Neovim 0.13+ (also for the tests), rustup (toolchain + components come from `rust-toolchain.toml`),
 `cargo install cargo-llvm-cov`, Node ≥ 22.12 (`.node-version` pins 24), pnpm, `just`,
 on Linux the WebKitGTK 4.1 dev packages.
 

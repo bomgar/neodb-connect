@@ -1,4 +1,6 @@
 import { getWorkspaceInfo, type WorkspaceInfo } from "./backend";
+import { EditorPane } from "./editor/EditorPane";
+import { type EditorStatusSource, useEditorStatus } from "./editor/useEditorStatus";
 import { AppLayout } from "./layout/AppLayout";
 import { Pane } from "./layout/Pane";
 import { ProblemsBanner } from "./status/ProblemsBanner";
@@ -7,6 +9,7 @@ import { useWorkspace, type WorkspaceState } from "./workspace/useWorkspace";
 
 export type AppProps = {
   loadWorkspace?: () => Promise<WorkspaceInfo>;
+  editorStatus?: EditorStatusSource;
 };
 
 function problemsOf(workspace: WorkspaceState): string[] {
@@ -20,8 +23,9 @@ function problemsOf(workspace: WorkspaceState): string[] {
   }
 }
 
-export function App({ loadWorkspace = getWorkspaceInfo }: AppProps) {
+export function App({ loadWorkspace = getWorkspaceInfo, editorStatus }: AppProps) {
   const workspace = useWorkspace(loadWorkspace);
+  const editor = useEditorStatus(editorStatus);
   return (
     <div className="app">
       <ProblemsBanner problems={problemsOf(workspace)} />
@@ -32,11 +36,7 @@ export function App({ loadWorkspace = getWorkspaceInfo }: AppProps) {
               <p className="placeholder">No connections yet</p>
             </Pane>
           }
-          editor={
-            <Pane title="Editor">
-              <p className="placeholder">Neovim will live here</p>
-            </Pane>
-          }
+          editor={<EditorPane status={editor} />}
           results={
             <Pane title="Results">
               <p className="placeholder">Run a query to see results</p>

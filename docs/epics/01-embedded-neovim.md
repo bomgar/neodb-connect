@@ -54,6 +54,13 @@ Out:
 5. **Exit & polish** — exit/crash detection with restart, responsiveness check on
    Linux (WebKitGTK) and macOS, documentation.
 
+## Progress
+- [x] Slice 1 — Process skeleton
+- [ ] Slice 2 — Text on screen
+- [ ] Slice 3 — Highlights, cursor, modes
+- [ ] Slice 4 — Mouse, resize, fonts
+- [ ] Slice 5 — Exit & polish
+
 ## Validation
 - Open the app, edit a file with the user's normal config, plugins and keymaps work.
 - `:echo g:neodb` shows the flag; a config snippet `if vim.g.neodb then ... end` works.
@@ -76,3 +83,12 @@ Out:
 - Font: **`vim.o.guifont`**, like Neovide.
 - Exit/crash: **restart prompt** in the editor pane.
 - Slicing: **walking skeleton first**.
+- New crate `crates/nvim` (`neodb-nvim`): discovery, version probe, session. The app
+  crate's `editor` module turns it into an `EditorStatus` for the UI.
+- `config.toml` key `nvim` (absolute or `~/...`) is used strictly — a wrong path is
+  an error, not a silent fallback to another binary.
+- Status delivery pattern: backend keeps the latest value (command `editor_status`)
+  and pushes changes (event `editor-status`); the frontend subscribes first, then
+  fetches, and ignores a fetch result older than an event.
+- Tests start a real headless Neovim with isolated `XDG_*` dirs; CI installs the
+  Neovim 0.13.0 release on Linux and macOS.

@@ -11,6 +11,8 @@ use std::path::Path;
 pub struct AppConfig {
     /// Where connections and SQL files live. Absolute or `~/...`.
     pub working_dir: Option<String>,
+    /// Path to the `nvim` executable. Absolute or `~/...`; searched when unset.
+    pub nvim: Option<String>,
 }
 
 /// Outcome of loading the config: the config to use, and a problem to report if the
@@ -70,6 +72,12 @@ mod tests {
     fn parses_working_dir() {
         let config = parse("working_dir = \"~/dbs\"\n").unwrap();
         assert_eq!(config.working_dir.as_deref(), Some("~/dbs"));
+    }
+
+    #[test]
+    fn parses_nvim_path() {
+        let config = parse("nvim = \"/opt/nvim/bin/nvim\"").unwrap();
+        assert_eq!(config.nvim.as_deref(), Some("/opt/nvim/bin/nvim"));
     }
 
     #[test]

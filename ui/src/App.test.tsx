@@ -1,32 +1,33 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
+import { fakeEditorSource } from "./test/editorSource";
 import { workspaceInfo } from "./test/fixtures";
 
 const never = () => new Promise<never>(() => {});
 
 describe("App", () => {
   it.each(["Connections", "Editor", "Results"])("shows the %s pane", (name) => {
-    render(<App loadWorkspace={never} />);
+    render(<App loadWorkspace={never} editorStatus={fakeEditorSource().source} />);
     expect(screen.getByRole("region", { name })).toBeInTheDocument();
   });
 
   it("shows the working directory once loaded", async () => {
     const load = () => Promise.resolve(workspaceInfo({ workingDir: "~/dbs" }));
-    render(<App loadWorkspace={load} />);
+    render(<App loadWorkspace={load} editorStatus={fakeEditorSource().source} />);
     expect(await screen.findByText("~/dbs")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows startup problems", async () => {
     const load = () => Promise.resolve(workspaceInfo({ problems: ["config file is invalid"] }));
-    render(<App loadWorkspace={load} />);
+    render(<App loadWorkspace={load} editorStatus={fakeEditorSource().source} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("config file is invalid");
   });
 
   it("shows when the workspace cannot be loaded", async () => {
     const load = () => Promise.reject("backend gone");
-    render(<App loadWorkspace={load} />);
+    render(<App loadWorkspace={load} editorStatus={fakeEditorSource().source} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Cannot load workspace: backend gone",
     );
@@ -39,9 +40,18 @@ describe("App", () => {
       new Promise<ReturnType<typeof workspaceInfo>>((r) => {
         resolve = r;
       });
-    const { unmount } = render(<App loadWorkspace={load} />);
+    const { unmount } = render(
+      <App loadWorkspace={load} editorStatus={fakeEditorSource().source} />,
+    );
     unmount();
     resolve(workspaceInfo());
     await Promise.resolve();
+  });
+
+  it("shows the editor status in the editor pane", async () => {
+    const fake = fakeEditorSource({ state: "failed", message: "nvim not found" });
+    render(<App loadWorkspace={never} editorStatus={fake.source} />);
+    const editor = screen.getByRole("region", { name: "Editor" });
+    expect(await within(editor).findByText("nvim not found")).toBeInTheDocument();
   });
 });

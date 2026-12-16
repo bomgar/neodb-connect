@@ -1,0 +1,283 @@
+//! The embedded Neovim editor: launching it and tracking its status for the UI.
+
+use crate::paths;
+use neodb_nvim::discovery::{self, SearchContext};
+use neodb_nvim::session::{IgnoreNotifications, LaunchOptions, Session};
+use neodb_nvim::version;
+use serde::Serialize;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Event name used to push [`EditorStatus`] changes to the frontend.
+pub const STATUS_EVENT: &str = "editor-status";
+
+/// Initial grid size until the frontend reports the real pane size (slice 4).
+const INITIAL_SIZE: (u16, u16) = (80, 24);
+
+/// Lifecycle of the embedded Neovim, as shown in the editor pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EditorStatus {
+    Starting,
+    Ready {
+        /// Neovim version (from `nvim --version`).
+        version: String,
+        /// The executable in use, for display.
+        nvim_path: String,
+        /// Neovim's working directory, for display.
+        cwd: String,
+        /// `vim.g.neodb` as read back from Neovim; `None` if it did not answer.
+        neodb_flag: Option<bool>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// Everything needed to launch the editor.
+#[derive(Debug, Clone)]
+pub struct LaunchInput {
+    /// `nvim` from config.toml, unexpanded.
+    pub configured_nvim: Option<String>,
+    pub path_var: Option<OsString>,
+    pub home: PathBuf,
+    pub working_dir: PathBuf,
+    /// Extra environment for the Neovim process.
+    pub env: Vec<(OsString, OsString)>,
+}
+
+/// Finds, version-checks and starts Neovim. Never fails: problems become
+/// [`EditorStatus::Failed`]. On success the running session is returned too.
+pub async fn launch(input: LaunchInput) -> (EditorStatus, Option<Session>) {
+    let failed = |message: String| (EditorStatus::Failed { message }, None);
+    let display = |p: &std::path::Path| paths::display_path(p, &input.home);
+
+    let ctx = SearchContext {
+        configured: input
+            .configured_nvim
+            .as_deref()
+            .map(|raw| paths::expand_home(raw.trim(), &input.home)),
+        path_var: input.path_var.clone(),
+        home: Some(input.home.clone()),
+    };
+    let nvim = match discovery::find(&ctx) {
+        Ok(path) => path,
+        Err(err) => return failed(err.to_string()),
+    };
+    let found_version = match version::probe(&nvim).await {
+        Ok(v) => v,
+        Err(err) => return failed(format!("{}: {err}", display(&nvim))),
+    };
+    let opts = LaunchOptions {
+        nvim: nvim.clone(),
+        cwd: input.working_dir.clone(),
+        width: INITIAL_SIZE.0,
+        height: INITIAL_SIZE.1,
+        env: input.env.clone(),
+    };
+    let session = match Session::start(&opts, IgnoreNotifications).await {
+        Ok(session) => session,
+        Err(err) => return failed(err.to_string()),
+    };
+    let (cwd, neodb_flag) = match session.info().await {
+        Ok(info) => (info.cwd, Some(info.neodb_flag)),
+        Err(err) => {
+            tracing::warn!("nvim started but did not report its state: {err}");
+            (input.working_dir.clone(), None)
+        }
+    };
+    let status = EditorStatus::Ready {
+        version: found_version.to_string(),
+        nvim_path: display(&nvim),
+        cwd: display(&cwd),
+        neodb_flag,
+    };
+    (status, Some(session))
+}
+
+/// Editor state shared between the Tauri commands and the launch task.
+pub struct Editor {
+    status: std::sync::Mutex<EditorStatus>,
+    session: tokio::sync::Mutex<Option<Session>>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            status: std::sync::Mutex::new(EditorStatus::Starting),
+            session: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl Editor {
+    /// The latest status.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the status lock was poisoned by a panicking thread.
+    #[must_use]
+    pub fn status(&self) -> EditorStatus {
+        self.status.lock().expect("editor status lock").clone()
+    }
+
+    /// Replaces the status; returns the new value for publishing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the status lock was poisoned by a panicking thread.
+    pub fn set_status(&self, status: EditorStatus) -> EditorStatus {
+        let mut current = self.status.lock().expect("editor status lock");
+        current.clone_from(&status);
+        status
+    }
+
+    /// Keeps the running session (replacing and killing any previous one).
+    pub async fn set_session(&self, session: Option<Session>) {
+        let mut slot = self.session.lock().await;
+        if let Some(mut old) = std::mem::replace(&mut *slot, session) {
+            old.kill().await;
+        }
+    }
+
+    /// Whether a session is currently held.
+    pub async fn has_session(&self) -> bool {
+        self.session.lock().await.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn input(working_dir: &Path, home: &Path) -> LaunchInput {
+        LaunchInput {
+            configured_nvim: None,
+            path_var: std::env::var_os("PATH"),
+            home: home.to_path_buf(),
+            working_dir: working_dir.to_path_buf(),
+            env: vec![
+                ("XDG_CONFIG_HOME".into(), home.join("config").into()),
+                ("XDG_DATA_HOME".into(), home.join("data").into()),
+                ("XDG_STATE_HOME".into(), home.join("state").into()),
+                ("XDG_CACHE_HOME".into(), home.join("cache").into()),
+            ],
+        }
+    }
+
+    #[test]
+    fn status_serializes_for_frontend() {
+        let ready = EditorStatus::Ready {
+            version: "0.13.0".into(),
+            nvim_path: "/usr/bin/nvim".into(),
+            cwd: "~/w".into(),
+            neodb_flag: Some(true),
+        };
+        let json = serde_json::to_value(&ready).unwrap();
+        assert_eq!(json["state"], "ready");
+        assert_eq!(json["nvimPath"], "/usr/bin/nvim");
+        assert_eq!(json["neodbFlag"], true);
+        assert_eq!(
+            serde_json::to_value(EditorStatus::Starting).unwrap()["state"],
+            "starting"
+        );
+        let failed = serde_json::to_value(EditorStatus::Failed {
+            message: "m".into(),
+        })
+        .unwrap();
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["message"], "m");
+    }
+
+    #[tokio::test]
+    async fn launches_system_nvim_in_working_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let work = home.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let (status, session) = launch(input(&work, home.path())).await;
+        let EditorStatus::Ready {
+            version,
+            cwd,
+            neodb_flag,
+            ..
+        } = status
+        else {
+            panic!("expected Ready, got {status:?}");
+        };
+        assert!(version.starts_with("0.") || version.starts_with('1'));
+        assert_eq!(neodb_flag, Some(true));
+        // Displayed relative to the (temporary) home.
+        assert!(cwd.ends_with("work"), "{cwd}");
+        let mut session = session.expect("session");
+        session.kill().await;
+    }
+
+    #[tokio::test]
+    async fn missing_configured_nvim_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let mut i = input(home.path(), home.path());
+        i.configured_nvim = Some("~/nope/nvim".into());
+        let (status, session) = launch(i).await;
+        let EditorStatus::Failed { message } = status else {
+            panic!("expected Failed, got {status:?}");
+        };
+        assert!(message.contains("nope/nvim"), "{message}");
+        assert!(session.is_none());
+    }
+
+    #[tokio::test]
+    async fn unusable_nvim_fails_with_path_in_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let fake = home.path().join("nvim");
+        std::fs::write(&fake, "#!/bin/sh\necho 'NVIM v0.9.5'\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut i = input(home.path(), home.path());
+        i.configured_nvim = Some(fake.display().to_string());
+        let (status, _) = launch(i).await;
+        let EditorStatus::Failed { message } = status else {
+            panic!("expected Failed, got {status:?}");
+        };
+        assert!(message.starts_with("~/nvim: "), "{message}");
+        assert!(message.contains("too old"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn spawn_failure_in_missing_working_dir_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let (status, session) = launch(input(&home.path().join("missing"), home.path())).await;
+        assert!(
+            matches!(&status, EditorStatus::Failed { message } if message.starts_with("cannot start nvim")),
+            "{status:?}"
+        );
+        assert!(session.is_none());
+    }
+
+    #[tokio::test]
+    async fn editor_state_tracks_status_and_session() {
+        let editor = Editor::default();
+        assert_eq!(editor.status(), EditorStatus::Starting);
+        let failed = EditorStatus::Failed {
+            message: "x".into(),
+        };
+        assert_eq!(editor.set_status(failed.clone()), failed);
+        assert_eq!(editor.status(), failed);
+        assert!(!editor.has_session().await);
+
+        let home = tempfile::tempdir().unwrap();
+        let (_, first) = launch(input(home.path(), home.path())).await;
+        let first_pid = first.as_ref().and_then(Session::pid).expect("pid");
+        editor.set_session(first).await;
+        assert!(editor.has_session().await);
+        // Replacing kills the previous process.
+        editor.set_session(None).await;
+        assert!(!editor.has_session().await);
+        // On Linux the process entry disappears once killed and reaped.
+        assert!(!Path::new(&format!("/proc/{first_pid}")).exists());
+    }
+}

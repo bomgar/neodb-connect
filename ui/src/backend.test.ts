@@ -1,6 +1,13 @@
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
-import { getWorkspaceInfo, logToBackend } from "./backend";
+import {
+  type EditorStatus,
+  getEditorStatus,
+  getWorkspaceInfo,
+  logToBackend,
+  onEditorStatus,
+} from "./backend";
 import { workspaceInfo } from "./test/fixtures";
 
 afterEach(() => {
@@ -27,5 +34,20 @@ describe("backend", () => {
     expect(payloads).toEqual([
       { cmd: "log_frontend", payload: { level: "warn", message: "careful" } },
     ]);
+  });
+
+  it("fetches the editor status via the editor_status command", async () => {
+    mockIPC((cmd) => (cmd === "editor_status" ? { state: "starting" } : undefined));
+    await expect(getEditorStatus()).resolves.toEqual({ state: "starting" });
+  });
+
+  it("delivers editor-status events to subscribers until unsubscribed", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const seen: EditorStatus[] = [];
+    const unlisten = await onEditorStatus((status) => seen.push(status));
+    await emit("editor-status", { state: "failed", message: "x" });
+    unlisten();
+    await emit("editor-status", { state: "starting" });
+    expect(seen).toEqual([{ state: "failed", message: "x" }]);
   });
 });

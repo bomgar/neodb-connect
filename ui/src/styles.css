@@ -132,3 +132,32 @@ body,
   margin: 0;
   padding-left: 18px;
 }
+
+.editor-error {
+  margin: 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--color-warning-fg);
+  background: var(--color-warning-bg);
+  color: var(--color-warning-fg);
+}
+
+.editor-error p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+
+.editor-info {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 12px;
+}
+
+.editor-info dt {
+  color: var(--color-muted);
+}
+
+.editor-info dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+}

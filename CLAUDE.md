@@ -90,9 +90,14 @@ crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connec
   src/fonts.rs      # detects installed Nerd Fonts as icon fallbacks
   src/connections.rs # connection manager: tree children, sessions, save/delete/test
   src/watcher.rs    # debounced watcher on <working_dir>/connections
+  src/runtime_dir.rs # private per-process dir: LSP socket + Lua runtime (stale ones cleaned)
+  src/files.rs      # validation of files the frontend opens or creates
 crates/db/          # neodb-db: connection.toml schema, working-dir store, keychain secrets,
                     #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite)
+crates/lsp/         # neodb-lsp: in-process language server (tower-lsp-server), document store,
+                    #   connection binding from file location, Unix socket listener
 crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
+  runtime/          # the embedded `neodb` Lua plugin (lua/neodb/init.lua, health.lua)
   tests/            # integration tests against a real headless nvim (needs 0.13+)
   tauri.conf.json   # Tauri config; frontend dist = ui/dist
   capabilities/     # Tauri permission sets

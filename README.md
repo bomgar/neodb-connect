@@ -4,8 +4,8 @@ A database client in the spirit of DBeaver / DataGrip whose editor is a real,
 embedded **Neovim** with your own configuration. SQL features (execution,
 diagnostics, completion) will be provided through a built-in language server.
 
-> **Status:** early development. The embedded editor and the connection tree work;
-> query execution and results are next. See [`docs/epics/`](docs/epics/README.md).
+> **Status:** early development. The embedded editor, the connection tree and the
+> SQL language server connection work; query execution and results are next. See [`docs/epics/`](docs/epics/README.md).
 
 ## Requirements
 
@@ -85,6 +85,10 @@ The tree shows each connection's SQL files and, once connected, its schemas,
 tables, views and columns. Right-click (or Shift+F10) a connection to connect,
 disconnect, refresh, edit or delete it. Deleting keeps the SQL files.
 
+**Double-click a SQL file** to open it in Neovim; **New SQL file…** (context menu of
+a connection or its SQL files) creates one and opens it. The file shown in Neovim
+and its connection are highlighted in the tree, however you opened it.
+
 ## Neovim integration
 
 Your normal Neovim config is loaded. Before it runs, the app sets
@@ -105,6 +109,23 @@ end
 - **Mouse and IME:** clicks, drags and scrolling are forwarded when `mouse` is
   enabled (Neovim's default); dead keys and input methods are supported.
 - **Quitting Neovim** (`:qa`) or a crash keeps the app open and offers a restart.
+
+### The `neodb` plugin and language server
+
+The app ships a small Lua plugin (`require("neodb")`) and a built-in SQL language
+server named `neodb`, which attaches to every buffer with filetype `sql`. A file's
+connection follows from where it lives (`connections/<id>/sql/`); the plugin
+stores it in `b:neodb_connection`, e.g. for your statusline. Other SQL language
+servers you configure keep working alongside.
+
+```lua
+if vim.g.neodb then
+  -- How files are opened from the tree: an Ex command (default "drop") or a function.
+  require("neodb").setup({ open = "tab drop" })
+end
+```
+
+`:checkhealth neodb` shows whether the plugin and the language server are attached.
 
 ## License
 

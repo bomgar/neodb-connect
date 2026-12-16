@@ -99,7 +99,8 @@ crates/db/          # neodb-db: connection.toml schema, working-dir store, keych
                     #   statement splitter (split.rs), paged execution on a separate connection
 crates/lsp/         # neodb-lsp: in-process language server (tower-lsp-server), document store,
                     #   connection binding from file location, Unix socket listener,
-                    #   neodb.run/neodb.cancel commands, code actions, diagnostics (execute.rs);
+                    #   neodb.run/neodb.cancel commands, code actions (execute.rs), live checks
+                    #   + run failures merged per document (diagnostics.rs);
                     #   the app implements its `Executor` trait
 crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
   runtime/          # the embedded `neodb` Lua plugin (lua/neodb/init.lua, health.lua)

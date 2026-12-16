@@ -261,3 +261,53 @@ async fn closing_the_open_result_frees_the_table() {
     other.execute("delete from numbers", []).unwrap();
     session.close_result().await; // Again: no-op.
 }
+
+#[tokio::test]
+async fn checks_statements_without_running_them() {
+    use neodb_db::driver::{Problem, Severity};
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    assert_eq!(session.check("select n from numbers").await.unwrap(), None);
+    // Nothing runs: the delete is only compiled.
+    assert_eq!(session.check("delete from numbers").await.unwrap(), None);
+    let (_, page) = rows(
+        session
+            .execute("select count(*) from numbers", 1)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(cells(&page.rows[0]), [Some("1200")]);
+
+    let sql = "select * frm numbers";
+    let Some(Problem {
+        message,
+        position,
+        severity,
+    }) = session.check(sql).await.unwrap()
+    else {
+        panic!("syntax error expected");
+    };
+    assert_eq!(severity, Severity::Error);
+    assert!(message.contains("syntax error"), "{message}");
+    assert_eq!(position, sql.find("frm"));
+
+    let problem = session
+        .check("select nope from numbers")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(problem.severity, Severity::Warning);
+    assert!(
+        problem.message.contains("no such column"),
+        "{}",
+        problem.message
+    );
+    let problem = session
+        .check("select * from missing")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(problem.severity, Severity::Warning);
+    let problem = session.check("select (1").await.unwrap().unwrap();
+    assert_eq!(problem.severity, Severity::Error, "{}", problem.message);
+}

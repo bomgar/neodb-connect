@@ -2,7 +2,9 @@
 
 use neodb_db::config::ConnectionId;
 use neodb_db::split::Dialect;
-use neodb_lsp::execute::{BoxFuture, Executor, ProgressSink, RunOutcome, RunRequest};
+use neodb_lsp::execute::{
+    BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest, Severity,
+};
 use neodb_lsp::{Context, Documents};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -100,6 +102,16 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
         }
     }
 
+    /// Waits for published diagnostics with exactly `count` entries.
+    async fn diagnostics_with(&mut self, count: usize) -> Value {
+        loop {
+            let published = self.expect("textDocument/publishDiagnostics").await;
+            if published["diagnostics"].as_array().map(Vec::len) == Some(count) {
+                return published;
+            }
+        }
+    }
+
     async fn notify(&mut self, method: &str, params: Value) {
         self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
             .await;
@@ -133,6 +145,11 @@ struct FakeExecutor {
     block: std::sync::atomic::AtomicBool,
     cancelled: Mutex<Vec<String>>,
     cancel: tokio::sync::Notify,
+    /// Every statement handed to `check`.
+    checked: Mutex<Vec<String>>,
+    /// Checks fail as if the database were unreachable; the notice comes once.
+    unreachable: std::sync::atomic::AtomicBool,
+    notified: std::sync::atomic::AtomicBool,
 }
 
 impl Executor for FakeExecutor {
@@ -170,16 +187,67 @@ impl Executor for FakeExecutor {
         self.cancel.notify_one();
         Box::pin(async {})
     }
+
+    /// `frm` is a syntax error at its position, `missing` an unknown table.
+    fn check(
+        &self,
+        _: &ConnectionId,
+        statements: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<Option<Problem>>, CheckUnavailable>> {
+        Box::pin(async move {
+            use std::sync::atomic::Ordering;
+            if self.unreachable.load(Ordering::SeqCst) {
+                let first = !self.notified.swap(true, Ordering::SeqCst);
+                return Err(CheckUnavailable {
+                    notice: first.then(|| "cannot connect".to_owned()),
+                });
+            }
+            self.checked
+                .lock()
+                .unwrap()
+                .extend(statements.iter().cloned());
+            Ok(statements
+                .iter()
+                .map(|sql| {
+                    if let Some(at) = sql.find("frm") {
+                        Some(Problem {
+                            message: "syntax error at or near \"frm\"".into(),
+                            position: Some(at),
+                            severity: Severity::Error,
+                        })
+                    } else if sql.contains("missing") {
+                        Some(Problem {
+                            message: "relation \"missing\" does not exist".into(),
+                            position: None,
+                            severity: Severity::Warning,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect())
+        })
+    }
 }
 
 fn context(documents: &Documents) -> Context {
     context_with(documents, Arc::new(FakeExecutor::default()))
 }
 
+/// Live checks effectively off (tests about other things see no check results).
 fn context_with(documents: &Documents, executor: Arc<FakeExecutor>) -> Context {
+    checking_context(documents, executor, Duration::from_secs(3600))
+}
+
+fn checking_context(
+    documents: &Documents,
+    executor: Arc<FakeExecutor>,
+    delay: Duration,
+) -> Context {
     Context {
         documents: documents.clone(),
         executor,
+        check_delay: delay,
     }
 }
 
@@ -314,14 +382,29 @@ async fn fixture(
     connection: &str,
     text: &str,
 ) -> Fixture<Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin>> {
+    fixture_with(
+        connection,
+        text,
+        Duration::from_secs(3600),
+        FakeExecutor::default(),
+    )
+    .await
+}
+
+async fn fixture_with(
+    connection: &str,
+    text: &str,
+    check_delay: Duration,
+    executor: FakeExecutor,
+) -> Fixture<Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin>> {
     let dir = tempfile::tempdir().unwrap();
     let file = dir
         .path()
         .join(format!("connections/{connection}/sql/q.sql"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let docs = Documents::new(dir.path());
-    let executor = Arc::new(FakeExecutor::default());
-    let mut client = connect(context_with(&docs, Arc::clone(&executor)));
+    let executor = Arc::new(executor);
+    let mut client = connect(checking_context(&docs, Arc::clone(&executor), check_delay));
     let result = client
         .initialize_with(serde_json::from_str(CAPABILITIES).unwrap())
         .await;
@@ -653,4 +736,165 @@ async fn rejects_unknown_commands_and_bad_arguments() {
             }
         }
     }
+}
+
+const CHECKED_SQL: &str = "select 1;\nselect * frm t;\nselect x from missing;\n";
+
+#[tokio::test]
+async fn checks_statements_while_typing() {
+    let mut f = fixture_with(
+        "pg",
+        CHECKED_SQL,
+        Duration::from_millis(20),
+        FakeExecutor::default(),
+    )
+    .await;
+    let published = f.client.diagnostics_with(2).await;
+    let diagnostics = published["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics[0]["severity"], 1);
+    assert_eq!(
+        diagnostics[0]["range"],
+        json!({"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 12}})
+    );
+    assert_eq!(diagnostics[1]["severity"], 2);
+    assert_eq!(
+        diagnostics[1]["message"],
+        "relation \"missing\" does not exist"
+    );
+    assert_eq!(published["version"], 1);
+
+    // Fixing the typo re-checks only the changed statement.
+    let fixed = CHECKED_SQL.replace("frm", "from");
+    f.client
+        .notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": f.uri, "version": 2}, "contentChanges": [{"text": fixed}]}),
+        )
+        .await;
+    let published = f.client.diagnostics_with(1).await;
+    assert_eq!(published["diagnostics"][0]["severity"], 2);
+    assert_eq!(published["version"], 2);
+    let checked = f.executor.checked.lock().unwrap().clone();
+    assert_eq!(
+        checked,
+        [
+            "select 1",
+            "select * frm t",
+            "select x from missing",
+            "select * from t"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reports_an_unreachable_database_once() {
+    let executor = FakeExecutor::default();
+    executor
+        .unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut f = fixture_with("pg", "select 1", Duration::from_millis(10), executor).await;
+    let message = f.client.expect("window/showMessage").await;
+    assert_eq!(message["message"], "cannot connect");
+    assert_eq!(message["type"], 2);
+    for version in 2..4 {
+        f.client
+            .notify(
+                "textDocument/didChange",
+                json!({"textDocument": {"uri": f.uri, "version": version}, "contentChanges": [{"text": format!("select {version}")}]}),
+            )
+            .await;
+        // No diagnostics from the failed check, and no second message.
+        let published = f.client.expect("textDocument/publishDiagnostics").await;
+        assert_eq!(published["diagnostics"], json!([]));
+    }
+    assert!(
+        f.client
+            .skipped
+            .iter()
+            .all(|m| m["method"] != "window/showMessage")
+    );
+}
+
+#[tokio::test]
+async fn run_failures_stay_until_their_statement_changes() {
+    let mut f = fixture_with(
+        "pg",
+        "select 1;\nselect boom;\n",
+        Duration::from_millis(10),
+        FakeExecutor::default(),
+    )
+    .await;
+    f.client.diagnostics_with(0).await;
+    *f.executor.outcome.lock().unwrap() = Some(RunOutcome::Failed {
+        index: 1,
+        message: "column \"boom\" does not exist".into(),
+        position: Some(7),
+    });
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(&f.uri, "buffer", json!({})),
+        )
+        .await;
+    let published = f.client.diagnostics_with(1).await;
+    assert_eq!(
+        published["diagnostics"][0]["message"],
+        "column \"boom\" does not exist"
+    );
+    assert_eq!(
+        published["diagnostics"][0]["range"]["start"],
+        json!({"line": 1, "character": 7})
+    );
+
+    // A line above is added: the failure moves with its statement.
+    f.client
+        .notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": f.uri, "version": 2}, "contentChanges": [{"text": "-- note\nselect 1;\nselect boom;\n"}]}),
+        )
+        .await;
+    let published = f.client.diagnostics_with(1).await;
+    assert_eq!(
+        published["diagnostics"][0]["range"]["start"],
+        json!({"line": 2, "character": 7})
+    );
+
+    // Editing the statement drops it.
+    f.client
+        .notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": f.uri, "version": 3}, "contentChanges": [{"text": "-- note\nselect 1;\nselect 2;\n"}]}),
+        )
+        .await;
+    let published = f.client.diagnostics_with(0).await;
+    assert_eq!(published["version"], 3);
+}
+
+#[tokio::test]
+async fn runs_trigger_a_fresh_check() {
+    let mut f = fixture_with(
+        "pg",
+        "select 1",
+        Duration::from_millis(10),
+        FakeExecutor::default(),
+    )
+    .await;
+    f.client.diagnostics_with(0).await;
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(&f.uri, "buffer", json!({})),
+        )
+        .await;
+    // The run may have changed the schema: the same statement is checked again.
+    for _ in 0..200 {
+        if f.executor.checked.lock().unwrap().len() >= 2 {
+            break;
+        }
+        f.client.expect("textDocument/publishDiagnostics").await;
+    }
+    assert_eq!(
+        *f.executor.checked.lock().unwrap(),
+        ["select 1", "select 1"]
+    );
 }

@@ -1,6 +1,6 @@
 //! SQLite sessions via `rusqlite` (bundled SQLite), run on blocking threads.
 
-use super::result::{ExecError, Outcome, Page};
+use super::result::{ExecError, Outcome, Page, Problem, Severity};
 use super::sqlite_exec::SqliteExec;
 use super::{Column, DbError, Relation, RelationKind};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
@@ -17,6 +17,45 @@ pub struct SqliteSession {
 
 fn describe(err: &rusqlite::Error) -> DbError {
     DbError(err.to_string())
+}
+
+/// Turns a failed prepare into a problem with the statement, or an error when the
+/// failure is not about the statement (busy, locked, I/O).
+fn classify(err: &rusqlite::Error) -> Result<Option<Problem>, DbError> {
+    use rusqlite::ErrorCode;
+    let (message, position, code) = match err {
+        rusqlite::Error::SqlInputError {
+            error, msg, offset, ..
+        } => (msg.clone(), usize::try_from(*offset).ok(), error.code),
+        rusqlite::Error::SqliteFailure(error, msg) => (
+            msg.clone().unwrap_or_else(|| error.to_string()),
+            None,
+            error.code,
+        ),
+        other => return Err(describe(other)),
+    };
+    if matches!(
+        code,
+        ErrorCode::DatabaseBusy
+            | ErrorCode::DatabaseLocked
+            | ErrorCode::SystemIoFailure
+            | ErrorCode::OutOfMemory
+            | ErrorCode::CannotOpen
+    ) {
+        return Err(DbError(message));
+    }
+    let syntax = ["syntax error", "incomplete input", "unrecognized token"]
+        .iter()
+        .any(|m| message.contains(m));
+    Ok(Some(Problem {
+        message,
+        position,
+        severity: if syntax {
+            Severity::Error
+        } else {
+            Severity::Warning
+        },
+    }))
 }
 
 /// Quotes an SQL identifier (`"` doubled).
@@ -74,6 +113,20 @@ impl SqliteSession {
         .await
         .map_err(|e| DbError(e.to_string()))?
         .map_err(|e| describe(&e))
+    }
+
+    pub async fn check(&self, sql: &str) -> Result<Option<Problem>, DbError> {
+        let sql = sql.to_owned();
+        let conn = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+            match conn.prepare(&sql) {
+                Ok(_) => Ok(None),
+                Err(err) => classify(&err),
+            }
+        })
+        .await
+        .map_err(|e| DbError(e.to_string()))?
     }
 
     pub async fn server_version(&self) -> Result<String, DbError> {

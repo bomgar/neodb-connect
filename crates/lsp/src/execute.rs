@@ -3,6 +3,7 @@
 
 use crate::position::{Encoding, offset_of, position_of};
 use neodb_db::config::ConnectionId;
+pub use neodb_db::driver::{Problem, Severity};
 use neodb_db::split::{Dialect, split, statement_at};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -172,6 +173,20 @@ pub trait Executor: Send + Sync + 'static {
 
     /// Cancels the run on a connection, if one is running.
     fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()>;
+
+    /// Checks statements without running them (one result per statement).
+    fn check(
+        &self,
+        connection: &ConnectionId,
+        statements: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<Option<Problem>>, CheckUnavailable>>;
+}
+
+/// Why statements could not be checked. `notice` is a message for the user, set
+/// only the first time (a failing connection is not reported on every keystroke).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckUnavailable {
+    pub notice: Option<String>,
 }
 
 /// Name of the diagnostics' source.
@@ -187,24 +202,47 @@ pub fn failure_diagnostic(
     position: Option<usize>,
     encoding: Encoding,
 ) -> Diagnostic {
-    let statement_end = statement.start + statement.sql.len();
-    let (from, to) = match position.filter(|&p| p < statement.sql.len()) {
+    statement_diagnostic(
+        text,
+        statement.start,
+        statement.sql.len(),
+        message,
+        position,
+        DiagnosticSeverity::ERROR,
+        encoding,
+    )
+}
+
+/// A diagnostic for the statement at `start` (`len` bytes) in `text`: at the token
+/// at `position` (byte offset into the statement), or over the whole statement.
+#[must_use]
+pub fn statement_diagnostic(
+    text: &str,
+    start: usize,
+    len: usize,
+    message: &str,
+    position: Option<usize>,
+    severity: DiagnosticSeverity,
+    encoding: Encoding,
+) -> Diagnostic {
+    let statement_end = start + len;
+    let (from, to) = match position.filter(|&p| p < len && text.is_char_boundary(start + p)) {
         Some(p) => {
-            let from = statement.start + p;
+            let from = start + p;
             let token = text[from..statement_end]
                 .char_indices()
                 .find(|&(i, c)| i > 0 && !(c.is_alphanumeric() || c == '_'))
                 .map_or(statement_end, |(i, _)| from + i);
             (from, token)
         }
-        None => (statement.start, statement_end),
+        None => (start, statement_end),
     };
     Diagnostic {
         range: Range::new(
             position_of(text, from, encoding),
             position_of(text, to, encoding),
         ),
-        severity: Some(DiagnosticSeverity::ERROR),
+        severity: Some(severity),
         source: Some(DIAGNOSTIC_SOURCE.to_owned()),
         message: message.to_owned(),
         ..Diagnostic::default()

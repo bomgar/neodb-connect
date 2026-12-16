@@ -140,6 +140,20 @@ end
 
 `:checkhealth neodb` shows whether the plugin and the language server are attached.
 
+### Diagnostics while typing
+
+Shortly after you stop typing, the database checks each changed statement
+without running it (PostgreSQL prepares it, SQLite compiles it), so the checks
+match your database exactly:
+
+- syntax errors are **errors**,
+- other problems (unknown table, column, function, …) are **warnings**: the
+  statement may depend on earlier statements of the file that have not run yet.
+
+They are regular Neovim diagnostics (`]d`, `[d`, `vim.diagnostic.config`). Opening
+a SQL file connects in the background; if the connection fails, you are told once
+and it is retried later.
+
 ### Running SQL
 
 In a SQL file that belongs to a connection:
@@ -160,7 +174,8 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   the file they were run from: switching buffers switches the panel. Large results
   load page by page while you scroll.
 - **Errors** are shown in the panel and as a diagnostic on the failing statement,
-  at the position the database reports. The next run in that file clears them.
+  at the position the database reports. It stays until you edit that statement or
+  run again.
 - **Progress** is reported through LSP progress (e.g. `vim.lsp.status()` in your
   statusline); the panel has a Cancel button.
 - **Transactions:** every statement commits on its own, unless your SQL starts a

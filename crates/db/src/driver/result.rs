@@ -116,6 +116,26 @@ impl From<super::DbError> for ExecError {
     }
 }
 
+/// How serious a problem found by [`check`](super::Session::check) is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    /// The statement cannot be parsed.
+    Error,
+    /// It parses, but something else is off (e.g. an unknown table), which may be
+    /// fine once earlier statements have run.
+    Warning,
+}
+
+/// A problem with a statement, found without running it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub message: String,
+    /// Byte offset into the statement text, if the database points somewhere.
+    pub position: Option<usize>,
+    pub severity: Severity,
+}
+
 /// The command of a statement: its first word, uppercased (`SQL` if it does not
 /// start with a word).
 #[must_use]

@@ -6,7 +6,9 @@ use crate::connections::Connections;
 use neodb_db::config::{ConnectionId, Engine};
 use neodb_db::driver::{ExecError, Outcome, Page, Session};
 use neodb_db::split::Dialect;
-use neodb_lsp::execute::{BoxFuture, Executor, ProgressSink, RunOutcome, RunRequest};
+use neodb_lsp::execute::{
+    BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -143,7 +145,13 @@ pub struct Execution {
     running: Arc<Mutex<HashMap<ConnectionId, Running>>>,
     /// The result of each connection that can still fetch rows.
     open_results: OpenResults,
+    /// When checking SQL last failed to reach a connection.
+    check_failures: Mutex<HashMap<ConnectionId, Instant>>,
 }
+
+/// After a connection could not be reached for checking, wait this long before
+/// trying again (typing must not cause a connect attempt per keystroke).
+const CHECK_RETRY: Duration = Duration::from_secs(30);
 
 /// How often a cancel is repeated while the run has not stopped (a cancel that
 /// lands between two statements finds nothing to stop).
@@ -187,6 +195,7 @@ impl Execution {
             next_id: AtomicU64::new(1),
             running: Arc::default(),
             open_results: Arc::default(),
+            check_failures: Mutex::default(),
         }
     }
 
@@ -441,6 +450,50 @@ impl Execution {
     }
 }
 
+impl Execution {
+    /// Checks statements on the connection's metadata session, connecting if
+    /// needed. A connection that cannot be reached is reported once and retried
+    /// after [`CHECK_RETRY`].
+    async fn check_statements(
+        &self,
+        connection: &ConnectionId,
+        statements: Vec<String>,
+    ) -> Result<Vec<Option<Problem>>, CheckUnavailable> {
+        let silent = CheckUnavailable { notice: None };
+        if lock(&self.check_failures)
+            .get(connection)
+            .is_some_and(|at| at.elapsed() < CHECK_RETRY)
+        {
+            return Err(silent);
+        }
+        let session = match self.sessions.session(connection).await {
+            Ok(session) => session,
+            Err(err) => {
+                let first = lock(&self.check_failures)
+                    .insert(connection.clone(), Instant::now())
+                    .is_none();
+                return Err(CheckUnavailable {
+                    notice: first.then(|| {
+                        format!("SQL in {connection} files is not checked: cannot connect ({err})")
+                    }),
+                });
+            }
+        };
+        let mut problems = Vec::with_capacity(statements.len());
+        for sql in &statements {
+            match session.check(sql).await {
+                Ok(problem) => problems.push(problem),
+                Err(err) => {
+                    tracing::debug!("checking SQL on {connection} failed: {err}");
+                    return Err(silent);
+                }
+            }
+        }
+        lock(&self.check_failures).remove(connection);
+        Ok(problems)
+    }
+}
+
 impl Executor for Execution {
     fn dialect(&self, connection: &ConnectionId) -> Result<Dialect, String> {
         self.sessions.dialect(connection)
@@ -453,6 +506,15 @@ impl Executor for Execution {
     fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()> {
         let connection = connection.clone();
         Box::pin(async move { self.cancel_connection(&connection).await })
+    }
+
+    fn check(
+        &self,
+        connection: &ConnectionId,
+        statements: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<Option<Problem>>, CheckUnavailable>> {
+        let connection = connection.clone();
+        Box::pin(async move { self.check_statements(&connection, statements).await })
     }
 }
 
@@ -921,6 +983,59 @@ mod tests {
                 .unwrap();
             assert_eq!(outcome, RunOutcome::Cancelled);
         }
+    }
+
+    #[tokio::test]
+    async fn checks_statements_on_the_session() {
+        let f = fixture(10);
+        let problems = f
+            .execution
+            .check(
+                &id("db"),
+                vec![
+                    "select v from n".into(),
+                    "select * frm n".into(),
+                    "select nope from n".into(),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(problems[0], None);
+        assert_eq!(
+            problems[1].as_ref().map(|p| p.severity),
+            Some(neodb_db::driver::Severity::Error)
+        );
+        assert_eq!(
+            problems[2].as_ref().map(|p| p.severity),
+            Some(neodb_db::driver::Severity::Warning)
+        );
+    }
+
+    #[tokio::test]
+    async fn unreachable_connections_are_reported_once_and_not_hammered() {
+        let f = fixture(10);
+        let first = f
+            .execution
+            .check(&id("down"), vec!["select 1".into()])
+            .await
+            .unwrap_err();
+        let notice = first.notice.expect("reported the first time");
+        assert!(notice.contains("cannot connect"), "{notice}");
+        assert!(notice.contains("connection refused"), "{notice}");
+        // Within the retry interval: no new attempt, no new message.
+        let again = f
+            .execution
+            .check(&id("down"), vec!["select 1".into()])
+            .await
+            .unwrap_err();
+        assert_eq!(again.notice, None);
+        // Other connections are not affected.
+        assert!(
+            f.execution
+                .check(&id("db"), vec!["select 1".into()])
+                .await
+                .is_ok()
+        );
     }
 
     #[test]

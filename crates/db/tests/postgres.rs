@@ -353,3 +353,41 @@ async fn closing_a_huge_open_result_is_quick() {
     assert!(session.fetch(10).await.is_err());
     assert!(session.execute("select 1", 1).await.is_ok());
 }
+
+#[tokio::test]
+async fn checks_statements_without_running_them() {
+    use neodb_db::driver::Severity;
+    let session = require_session!();
+    let table = format!("neodb_check_{}", std::process::id());
+    session
+        .execute(&format!("create temp table {table} (x int)"), 1)
+        .await
+        .unwrap();
+    assert_eq!(session.check("select 1").await.unwrap(), None);
+    // The check runs on the metadata connection: the temp table (execution
+    // connection) is unknown there, which is a warning, not an error.
+    let problem = session
+        .check(&format!("select x from {table}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(problem.severity, Severity::Warning);
+    assert!(
+        problem.message.contains("does not exist"),
+        "{}",
+        problem.message
+    );
+    // Nothing runs.
+    assert_eq!(session.check("select pg_sleep(30)").await.unwrap(), None);
+    let sql = "select ä, * frm pg_class";
+    let problem = session.check(sql).await.unwrap().unwrap();
+    assert_eq!(problem.severity, Severity::Error);
+    assert_eq!(problem.position, sql.find("frm"));
+    let problem = session
+        .check("select nope from pg_class")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(problem.severity, Severity::Warning);
+    assert!(problem.position.is_some());
+}

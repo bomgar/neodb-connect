@@ -1103,6 +1103,7 @@ mod tests {
             neodb_lsp::Context {
                 documents: documents.clone(),
                 executor: execution,
+                check_delay: std::time::Duration::from_millis(50),
             },
         )
         .unwrap();
@@ -1206,16 +1207,41 @@ mod tests {
             .collect();
         assert_eq!(statements, [1, 1, 2, 2]);
 
+        // Live check while typing, without running: an unknown column is a warning.
+        let runs_before = finished_runs(&events.lock().unwrap());
+        lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'select nope from t;' })").await;
+        let live = wait_for("the live diagnostic", async || {
+            let found = lua("local d = vim.diagnostic.get(0)[1]; \
+                 return d and (d.severity .. ':' .. d.message) or nil")
+            .await;
+            found.as_str().map(str::to_owned)
+        })
+        .await;
+        assert!(live.starts_with("2:"), "a warning: {live}");
+        assert!(live.contains("no such column"), "{live}");
+        assert_eq!(
+            finished_runs(&events.lock().unwrap()),
+            runs_before,
+            "nothing ran"
+        );
+
         // A failing statement becomes a diagnostic at the offending token.
         lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'select * frm t;' })").await;
         editor.input("gg<C-CR>").await.unwrap();
+        wait_for("the failing run", async || {
+            (finished_runs(&events.lock().unwrap()) == runs_before + 1).then_some(())
+        })
+        .await;
         let diagnostic = wait_for("the diagnostic", async || {
             let found = lua(
                 "local d = vim.diagnostic.get(0)[1]; \
                  return d and (d.source .. ':' .. d.lnum .. ':' .. d.col .. ':' .. d.message) or nil",
             )
             .await;
-            found.as_str().map(str::to_owned)
+            found
+                .as_str()
+                .filter(|d| d.contains("syntax error"))
+                .map(str::to_owned)
         })
         .await;
         assert!(diagnostic.starts_with("neodb:0:9:"), "{diagnostic}");
@@ -1248,13 +1274,21 @@ mod tests {
         ) -> neodb_lsp::execute::BoxFuture<'_, ()> {
             Box::pin(async {})
         }
+
+        fn check(
+            &self,
+            _: &neodb_db::config::ConnectionId,
+            _: Vec<String>,
+        ) -> neodb_lsp::execute::BoxFuture<
+            '_,
+            Result<Vec<Option<neodb_lsp::execute::Problem>>, neodb_lsp::execute::CheckUnavailable>,
+        > {
+            Box::pin(async { Err(neodb_lsp::execute::CheckUnavailable { notice: None }) })
+        }
     }
 
     fn test_context(documents: &neodb_lsp::Documents) -> neodb_lsp::Context {
-        neodb_lsp::Context {
-            documents: documents.clone(),
-            executor: Arc::new(NoExecutor),
-        }
+        neodb_lsp::Context::new(documents.clone(), Arc::new(NoExecutor))
     }
 
     #[tokio::test]

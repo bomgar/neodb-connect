@@ -214,10 +214,10 @@ fn language_context(
         results.page_size,
         results.idle_timeout(),
     ));
-    let context = neodb_lsp::Context {
-        documents: documents.clone(),
-        executor: Arc::clone(&execution) as Arc<dyn neodb_lsp::execute::Executor>,
-    };
+    let context = neodb_lsp::Context::new(
+        documents.clone(),
+        Arc::clone(&execution) as Arc<dyn neodb_lsp::execute::Executor>,
+    );
     (execution, context)
 }
 

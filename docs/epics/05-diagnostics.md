@@ -1,6 +1,6 @@
 # Epic 05 — Diagnostics
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 SQL problems show up as LSP diagnostics in Neovim: problems found while typing and
@@ -41,12 +41,20 @@ Out:
 4. **Docs**
 
 ## Progress
-- [ ] Slice 1 — Check API
-- [ ] Slice 2 — Live diagnostics
-- [ ] Slice 3 — App wiring
-- [ ] Slice 4 — Docs
+- [x] Slice 1 — Check API
+- [x] Slice 2 — Live diagnostics
+- [x] Slice 3 — App wiring
+- [x] Slice 4 — Docs
 
 ## Validation
+Done (automated): `check` against real SQLite and PostgreSQL (syntax error vs
+warning, position, nothing executed, failures that are not about the SQL give no
+problem); language server (debounce, cache by statement text, version guard, run
+failures move with and drop on editing their statement, re-check after runs,
+unreachable database reported once); app (auto-connect, backoff); end to end with
+real Neovim + SQLite: an unknown column becomes a warning without running.
+Pending by hand: in the real window with PostgreSQL; macOS.
+
 - Typo in a keyword is underlined (error) before running.
 - A misspelled table name is underlined (warning) before running.
 - Postgres error with a position points to the right token after execution.
@@ -60,3 +68,9 @@ Out:
 - **Auto-connect on opening a SQL file** (user's choice).
 - **Execution errors live until their statement changes or runs again**, then the
   live check takes over.
+- **Checks run on the metadata connection:** they never wait for a running query.
+  Objects that only exist in the execution session (temp tables, `SET search_path`)
+  show as warnings.
+- **Failed connects are retried after 30 s** at the earliest, reported once until
+  a check succeeds again.
+

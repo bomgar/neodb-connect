@@ -1,7 +1,7 @@
 //! PostgreSQL sessions via `tokio-postgres`.
 
 use super::pg_exec::PgExec;
-use super::result::{ExecError, Outcome, Page};
+use super::result::{ExecError, Outcome, Page, Problem, Severity};
 use super::{Column, DbError, Relation, RelationKind};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
@@ -43,6 +43,31 @@ pub(super) fn describe(err: &tokio_postgres::Error) -> DbError {
         source = cause.source();
     }
     DbError(message)
+}
+
+/// Turns a failed prepare into a problem with the statement, or an error when the
+/// failure is not about the statement (connection, resources, shutdown).
+fn classify(err: &tokio_postgres::Error, sql: &str) -> Result<Option<Problem>, DbError> {
+    let Some(db) = err.as_db_error() else {
+        return Err(describe(err));
+    };
+    let code = db.code().code();
+    if ["08", "53", "57", "58", "XX"]
+        .iter()
+        .any(|class| code.starts_with(class))
+    {
+        return Err(describe(err));
+    }
+    let located = super::pg_exec::exec_error(err, sql);
+    Ok(Some(Problem {
+        message: located.message,
+        position: located.position,
+        severity: if code == "42601" {
+            Severity::Error
+        } else {
+            Severity::Warning
+        },
+    }))
 }
 
 fn pg_config(config: &PostgresConfig, password: Option<&str>) -> tokio_postgres::Config {
@@ -159,6 +184,13 @@ impl PgSession {
             .query(sql, params)
             .await
             .map_err(|e| describe(&e))
+    }
+
+    pub async fn check(&self, sql: &str) -> Result<Option<Problem>, DbError> {
+        match self.client.prepare(sql).await {
+            Ok(_) => Ok(None),
+            Err(err) => classify(&err, sql),
+        }
     }
 
     pub async fn server_version(&self) -> Result<String, DbError> {

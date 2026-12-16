@@ -1,16 +1,19 @@
 //! The language server: document synchronisation, buffer information, and running
 //! SQL (commands, code actions, progress, diagnostics).
 
+use crate::diagnostics::{DocumentDiagnostics, RunFailure};
 use crate::documents::Documents;
 use crate::execute::{
-    CANCEL_COMMAND, CancelArgs, Executor, PlannedStatement, RUN_COMMAND, RunArgs, RunMode,
-    RunOutcome, RunRequest, failure_diagnostic, plan,
+    CANCEL_COMMAND, CancelArgs, CheckUnavailable, Executor, PlannedStatement, RUN_COMMAND, RunArgs,
+    RunMode, RunOutcome, RunRequest, plan,
 };
 use crate::position::Encoding;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tower_lsp_server::jsonrpc::{Error, Result};
 use tower_lsp_server::ls_types::{
     CodeAction, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
@@ -48,6 +51,23 @@ pub struct BufferInfo {
 pub struct Context {
     pub documents: Documents,
     pub executor: Arc<dyn Executor>,
+    /// How long typing must pause before statements are checked.
+    pub check_delay: Duration,
+}
+
+/// The usual [`Context::check_delay`].
+pub const CHECK_DELAY: Duration = Duration::from_millis(500);
+
+impl Context {
+    /// A context with the usual check delay.
+    #[must_use]
+    pub fn new(documents: Documents, executor: Arc<dyn Executor>) -> Self {
+        Self {
+            documents,
+            executor,
+            check_delay: CHECK_DELAY,
+        }
+    }
 }
 
 /// Settings negotiated with one client.
@@ -57,11 +77,148 @@ struct Negotiated {
     progress: AtomicBool,
 }
 
-/// The language server state for one client.
-pub struct Backend {
+/// Everything a client session's tasks need (cheap to clone).
+#[derive(Clone)]
+struct Shared {
     client: Client,
     context: Context,
     negotiated: Arc<Negotiated>,
+    diagnostics: Arc<Mutex<HashMap<String, DocumentDiagnostics>>>,
+}
+
+impl Shared {
+    fn encoding(&self) -> Encoding {
+        *self
+            .negotiated
+            .encoding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, HashMap<String, DocumentDiagnostics>> {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Publishes the document's current diagnostics (run failure + check results).
+    async fn publish(&self, uri: &str) {
+        let Ok(parsed) = Uri::from_str(uri) else {
+            return;
+        };
+        let Some(document) = self.context.documents.get(uri) else {
+            return;
+        };
+        let Some(dialect) = document
+            .connection
+            .as_ref()
+            .and_then(|c| self.context.executor.dialect(c).ok())
+        else {
+            return;
+        };
+        let encoding = self.encoding();
+        let diagnostics = {
+            let mut state = self.state();
+            let entry = state.entry(uri.to_owned()).or_default();
+            entry.prune(&document.text, dialect);
+            entry.compose(&document.text, dialect, encoding)
+        };
+        self.client
+            .publish_diagnostics(parsed, diagnostics, Some(document.version))
+            .await;
+    }
+
+    /// Checks the document's statements once typing has paused.
+    fn schedule_check(&self, uri: &str) {
+        let generation = {
+            let mut state = self.state();
+            let entry = state.entry(uri.to_owned()).or_default();
+            entry.generation += 1;
+            entry.generation
+        };
+        let shared = self.clone();
+        let uri = uri.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(shared.context.check_delay).await;
+            if shared.is_current(&uri, generation) {
+                shared.check(&uri, generation).await;
+            }
+        });
+    }
+
+    fn is_current(&self, uri: &str, generation: u64) -> bool {
+        self.state()
+            .get(uri)
+            .is_some_and(|d| d.generation == generation)
+    }
+
+    /// Checks the statements not checked yet, then publishes (if still current).
+    async fn check(&self, uri: &str, generation: u64) {
+        let Some(document) = self.context.documents.get(uri) else {
+            return;
+        };
+        let Some(connection) = document.connection.clone() else {
+            return;
+        };
+        let Ok(dialect) = self.context.executor.dialect(&connection) else {
+            return;
+        };
+        let unchecked = self
+            .state()
+            .get(uri)
+            .map_or_else(Vec::new, |d| d.unchecked(&document.text, dialect));
+        if !unchecked.is_empty() {
+            match self
+                .context
+                .executor
+                .check(&connection, unchecked.clone())
+                .await
+            {
+                Ok(problems) => {
+                    let mut state = self.state();
+                    let entry = state.entry(uri.to_owned()).or_default();
+                    entry.checked.extend(unchecked.into_iter().zip(problems));
+                }
+                Err(CheckUnavailable { notice }) => {
+                    if let Some(notice) = notice {
+                        self.client.show_message(MessageType::WARNING, notice).await;
+                    }
+                }
+            }
+        }
+        if self.is_current(uri, generation) {
+            self.publish(uri).await;
+        }
+    }
+
+    /// After a run, the schema may have changed: check every document of the
+    /// connection again.
+    fn recheck_connection(&self, connection: &neodb_db::config::ConnectionId) {
+        let uris: Vec<String> = {
+            let mut state = self.state();
+            state
+                .iter_mut()
+                .filter(|(uri, _)| {
+                    self.context
+                        .documents
+                        .get(uri)
+                        .is_some_and(|d| d.connection.as_ref() == Some(connection))
+                })
+                .map(|(uri, entry)| {
+                    entry.checked.clear();
+                    uri.clone()
+                })
+                .collect()
+        };
+        for uri in uris {
+            self.schedule_check(&uri);
+        }
+    }
+}
+
+/// The language server state for one client.
+pub struct Backend {
+    shared: Shared,
 }
 
 fn path_of(uri: &Uri) -> Option<std::path::PathBuf> {
@@ -112,13 +269,16 @@ async fn begin_progress(
 
 /// Runs SQL for a document: plans, hands the run to the executor, reports progress
 /// and publishes a diagnostic if a statement fails.
-async fn run(client: Client, context: Context, negotiated: Arc<Negotiated>, args: RunArgs) {
-    let Ok(uri) = Uri::from_str(&args.uri) else {
+async fn run(shared: Shared, args: RunArgs) {
+    let client = shared.client.clone();
+    let context = shared.context.clone();
+    let negotiated = Arc::clone(&shared.negotiated);
+    if Uri::from_str(&args.uri).is_err() {
         client
             .show_message(MessageType::ERROR, format!("Invalid URI: {}", args.uri))
             .await;
         return;
-    };
+    }
     let Some(document) = context.documents.get(&args.uri) else {
         client
             .show_message(MessageType::ERROR, "The document is not open")
@@ -147,9 +307,11 @@ async fn run(client: Client, context: Context, negotiated: Arc<Negotiated>, args
             return;
         }
     };
-    client
-        .publish_diagnostics(uri.clone(), Vec::new(), None)
-        .await;
+    // A new run replaces the last run's failure.
+    if let Some(entry) = shared.state().get_mut(&args.uri) {
+        entry.run_failure = None;
+    }
+    shared.publish(&args.uri).await;
     let total = planned.len();
     let progress =
         begin_progress(&client, negotiated.progress.load(Ordering::Relaxed), total).await;
@@ -157,7 +319,7 @@ async fn run(client: Client, context: Context, negotiated: Arc<Negotiated>, args
     let request = RunRequest {
         uri: args.uri.clone(),
         path: document.path.clone(),
-        connection,
+        connection: connection.clone(),
         statements: planned.iter().map(|p| p.sql.clone()).collect(),
     };
     let report = async {
@@ -179,11 +341,16 @@ async fn run(client: Client, context: Context, negotiated: Arc<Negotiated>, args
             position,
         } => {
             if let Some(statement) = planned.get(index) {
-                let diagnostic =
-                    failure_diagnostic(&document.text, statement, &message, position, encoding);
-                client
-                    .publish_diagnostics(uri, vec![diagnostic], Some(document.version))
-                    .await;
+                shared
+                    .state()
+                    .entry(args.uri.clone())
+                    .or_default()
+                    .run_failure = Some(RunFailure {
+                    sql: statement.sql.clone(),
+                    message: message.clone(),
+                    position,
+                });
+                shared.publish(&args.uri).await;
             }
             format!("failed: {message}")
         }
@@ -196,6 +363,7 @@ async fn run(client: Client, context: Context, negotiated: Arc<Negotiated>, args
     if let Some(progress) = progress {
         progress.finish_with_message(summary).await;
     }
+    shared.recheck_connection(&connection);
 }
 
 /// A code action that runs SQL.
@@ -219,10 +387,10 @@ impl Backend {
     ///
     /// Never; the signature is what custom LSP methods require.
     pub async fn buffer_info(&self, params: BufferInfoParams) -> Result<BufferInfo> {
-        let connection = match self.context.documents.get(params.uri.as_str()) {
+        let connection = match self.shared.context.documents.get(params.uri.as_str()) {
             Some(doc) => doc.connection,
             None => path_of(&params.uri).and_then(|p| {
-                crate::binding::connection_for(&p, self.context.documents.working_dir())
+                crate::binding::connection_for(&p, self.shared.context.documents.working_dir())
             }),
         };
         Ok(BufferInfo {
@@ -242,6 +410,7 @@ impl LanguageServer for Backend {
                 .and_then(|g| g.position_encodings.as_deref()),
         );
         *self
+            .shared
             .negotiated
             .encoding
             .lock()
@@ -252,7 +421,10 @@ impl LanguageServer for Backend {
             .as_ref()
             .and_then(|w| w.work_done_progress)
             .unwrap_or(false);
-        self.negotiated.progress.store(progress, Ordering::Relaxed);
+        self.shared
+            .negotiated
+            .progress
+            .store(progress, Ordering::Relaxed);
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
                 position_encoding: Some(encoding.kind()),
@@ -275,7 +447,8 @@ impl LanguageServer for Backend {
     }
 
     async fn initialized(&self, _: InitializedParams) {
-        self.client
+        self.shared
+            .client
             .log_message(MessageType::INFO, "neodb language server ready")
             .await;
     }
@@ -286,31 +459,38 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let doc = params.text_document;
-        self.context
-            .documents
-            .open(doc.uri.as_str(), path_of(&doc.uri), doc.version, doc.text);
+        self.shared.context.documents.open(
+            doc.uri.as_str(),
+            path_of(&doc.uri),
+            doc.version,
+            doc.text,
+        );
+        self.shared.schedule_check(doc.uri.as_str());
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         // Full sync: the last change carries the whole text.
         if let Some(change) = params.content_changes.into_iter().last() {
-            self.context.documents.change(
+            self.shared.context.documents.change(
                 params.text_document.uri.as_str(),
                 params.text_document.version,
                 change.text,
             );
+            self.shared
+                .schedule_check(params.text_document.uri.as_str());
         }
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        self.context
-            .documents
-            .close(params.text_document.uri.as_str());
+        let uri = params.text_document.uri.as_str();
+        self.shared.context.documents.close(uri);
+        self.shared.state().remove(uri);
     }
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = params.text_document.uri.as_str().to_owned();
         let bound = self
+            .shared
             .context
             .documents
             .get(&uri)
@@ -359,25 +539,22 @@ impl LanguageServer for Backend {
                 let args: RunArgs = single_argument(params)?;
                 // Runs in the background: the request returns at once, progress and
                 // diagnostics follow, and cancelling stays possible meanwhile.
-                tokio::spawn(run(
-                    self.client.clone(),
-                    self.context.clone(),
-                    Arc::clone(&self.negotiated),
-                    args,
-                ));
+                tokio::spawn(run(self.shared.clone(), args));
                 Ok(None)
             }
             CANCEL_COMMAND => {
                 let args: CancelArgs = single_argument(params)?;
                 match self
+                    .shared
                     .context
                     .documents
                     .get(&args.uri)
                     .and_then(|d| d.connection)
                 {
-                    Some(connection) => self.context.executor.cancel(&connection).await,
+                    Some(connection) => self.shared.context.executor.cancel(&connection).await,
                     None => {
-                        self.client
+                        self.shared
+                            .client
                             .show_message(MessageType::ERROR, NOT_BOUND)
                             .await;
                     }
@@ -393,9 +570,12 @@ impl LanguageServer for Backend {
 #[must_use]
 pub fn service(context: Context) -> (LspService<Backend>, tower_lsp_server::ClientSocket) {
     LspService::build(move |client| Backend {
-        client,
-        context: context.clone(),
-        negotiated: Arc::default(),
+        shared: Shared {
+            client,
+            context: context.clone(),
+            negotiated: Arc::default(),
+            diagnostics: Arc::default(),
+        },
     })
     .custom_method("neodb/bufferInfo", Backend::buffer_info)
     .finish()

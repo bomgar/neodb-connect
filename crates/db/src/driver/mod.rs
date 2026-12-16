@@ -9,8 +9,8 @@ mod sqlite;
 mod sqlite_exec;
 
 pub use result::{
-    Cell, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_PAGE_SIZE, Outcome, Page, ResultColumn,
-    page_size,
+    Cell, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_PAGE_SIZE, Outcome, Page, Problem,
+    ResultColumn, Severity, page_size,
 };
 
 use crate::config::PostgresConfig;
@@ -185,6 +185,21 @@ impl Session {
         match self {
             Self::Postgres(s) => s.fetch(page_size).await,
             Self::Sqlite(s) => s.fetch(page_size).await,
+        }
+    }
+
+    /// Checks a statement without running it: PostgreSQL parses and analyses it
+    /// (prepare), SQLite compiles it. Runs on the metadata connection, so it does
+    /// not wait for a running query. `Ok(None)` means no problem.
+    ///
+    /// # Errors
+    ///
+    /// The check itself could not be done (connection lost, database locked): that
+    /// says nothing about the statement.
+    pub async fn check(&self, sql: &str) -> Result<Option<Problem>, DbError> {
+        match self {
+            Self::Postgres(s) => s.check(sql).await,
+            Self::Sqlite(s) => s.check(sql).await,
         }
     }
 

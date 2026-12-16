@@ -15,7 +15,9 @@ In:
 - Connection model stored as TOML in the working directory, one subdirectory per
   connection (layout in CLAUDE.md); hand-editable, reloaded when changed on disk
 - Each connection directory has a `sql/` subdirectory for its SQL files; the tree
-  shows them under the connection
+  lists them under the connection, next to the database objects
+- The connection directories are watched: files created, renamed or deleted outside
+  the tree (including `:w new.sql` in Neovim) appear immediately
 - Secrets never written to the TOML (the directory may be committed to git): OS
   keychain / secret service, optionally environment variable references
 - Driver abstraction with PostgreSQL and SQLite implementations

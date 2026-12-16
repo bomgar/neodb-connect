@@ -20,8 +20,17 @@ In:
 - Document synchronisation
 - Buffer ↔ connection binding, derived from the file's location: a file in
   `<connection>/sql/` belongs to that connection; shown in the UI
-- Creating / opening SQL files for a connection from the tree (new file lands in its
-  `sql/` directory)
+- **Opening from the tree: double-click** on a SQL file opens it in Neovim and moves
+  keyboard focus to the editor. The backend only accepts paths inside the working
+  directory and passes the path to Neovim as an argument (never spliced into a
+  command string). Default open command `:drop` (jump to an existing window,
+  otherwise open; never discards unsaved changes); users can override it via the
+  injected plugin, e.g. `require("neodb").setup({ open = "tab drop" })` or a Lua
+  function
+- **Active buffer → app:** the injected plugin notifies the app when the current
+  buffer changes (however it was opened); the tree highlights the file and its
+  connection
+- "New SQL file" on a connection creates the file in its `sql/` directory and opens it
 - Handling SQL files outside any connection directory (ask, or assign/move)
 - Shared in-process state between LSP, DB layer and UI
 

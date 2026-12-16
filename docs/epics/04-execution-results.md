@@ -13,7 +13,9 @@ This is the core loop of a DB client; it completes milestone M2.
 In:
 - Execute statement under cursor, selection, or whole buffer, as LSP actions
 - Statement splitting appropriate for the dialect
-- Results delivered to the result panel (not into the buffer)
+- Results delivered to the result panel (not into the buffer); **results belong to
+  a buffer** — switching buffers in Neovim switches the panel to that buffer's last
+  results
 - Virtualized table that handles large result sets; streaming/paging of rows
 - Non-query results (rows affected, timing, notices)
 - Multiple result sets → tabs

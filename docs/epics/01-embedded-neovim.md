@@ -83,6 +83,10 @@ Out:
 - Font: **`vim.o.guifont`**, like Neovide.
 - Exit/crash: **restart prompt** in the editor pane.
 - Slicing: **walking skeleton first**.
+- **Neovim owns files, buffers, windows and tabpages** (one embedded instance, drawn
+  in the single grid). The app adds no file tabs of its own; users keep their own
+  workflow (`:b`, splits, Telescope, bufferline, …). Native tabs via `ext_tabline`
+  and per-window panes via `ext_multigrid` are optional polish (backlog).
 - New crate `crates/nvim` (`neodb-nvim`): discovery, version probe, session. The app
   crate's `editor` module turns it into an `EditorStatus` for the UI.
 - `config.toml` key `nvim` (absolute or `~/...`) is used strictly — a wrong path is

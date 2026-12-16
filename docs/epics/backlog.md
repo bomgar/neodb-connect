@@ -6,7 +6,9 @@ Unordered ideas, to be promoted into epics when relevant.
 - SSH tunnels, advanced SSL options, cloud auth (IAM tokens)
 - Transaction management UI (auto-commit toggle, commit/rollback, pending indicator)
 - Inline data editing in the result grid with generated DML preview
-- Externalized Neovim UI: native popupmenu, cmdline, messages, multigrid
+- Externalized Neovim UI: native popupmenu, cmdline, messages
+- Native tabs for Neovim tabpages (`ext_tabline`), still owned by Neovim
+- Neovim windows as separate app panes (`ext_multigrid`)
 - Table/DDL viewers, ER diagrams
 - Explain plan visualization
 - Query history & saved snippets browser

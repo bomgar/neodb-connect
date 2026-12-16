@@ -3,12 +3,14 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   attachEditor,
+  cancelQuery,
   connectConnection,
   connectionChildren,
   connectionDetails,
   deleteConnection,
   disconnectConnection,
   type EditorStatus,
+  fetchResultPage,
   type GridFrame,
   getActiveBuffer,
   getEditorStatus,
@@ -20,7 +22,9 @@ import {
   onActiveBuffer,
   onConnectionsChanged,
   onEditorStatus,
+  onQueryEvent,
   openFile,
+  type QueryEvent,
   resizeEditor,
   restartEditor,
   saveConnection,
@@ -191,5 +195,27 @@ describe("backend", () => {
     await emit("editor-active-buffer", { path: "/w/a.sql", connectionId: "a" });
     unlisten();
     expect(seen).toEqual([{ path: "/w/a.sql", connectionId: "a" }]);
+  });
+
+  it("delivers query events and wraps paging and cancelling", async () => {
+    const calls: unknown[] = [];
+    mockIPC(
+      (cmd, payload) => {
+        calls.push({ cmd, payload });
+        return cmd === "result_fetch" ? { rows: [["1"]], more: false } : undefined;
+      },
+      { shouldMockEvents: true },
+    );
+    const seen: QueryEvent[] = [];
+    const unlisten = await onQueryEvent((event) => seen.push(event));
+    await emit("query-event", { type: "runFinished", runId: 1, status: "completed" });
+    unlisten();
+    expect(seen).toEqual([{ type: "runFinished", runId: 1, status: "completed" }]);
+    await expect(fetchResultPage("pg", 7)).resolves.toEqual({ rows: [["1"]], more: false });
+    await cancelQuery("pg");
+    expect(calls).toEqual([
+      { cmd: "result_fetch", payload: { connectionId: "pg", resultId: 7 } },
+      { cmd: "query_cancel", payload: { connectionId: "pg" } },
+    ]);
   });
 });

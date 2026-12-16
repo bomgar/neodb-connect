@@ -1,0 +1,132 @@
+import type { ActiveBuffer } from "../backend";
+import { Pane } from "../layout/Pane";
+import { bufferKey, type RunState, type StatementState, summarize, tabLabel } from "./model";
+import { ResultGrid } from "./ResultGrid";
+import type { QueryResults } from "./useQueryResults";
+
+export type ResultsPaneProps = {
+  results: QueryResults;
+  /** The buffer shown in Neovim; the panel shows its results. */
+  active: ActiveBuffer;
+};
+
+function StatementView({
+  run,
+  statement,
+  index,
+  results,
+}: {
+  run: RunState;
+  statement: StatementState;
+  index: number;
+  results: QueryResults;
+}) {
+  switch (statement.status) {
+    case "pending":
+    case "running":
+      return <p className="placeholder">{summarize(statement)}</p>;
+    case "cancelled":
+      return <p className="placeholder">Cancelled</p>;
+    case "error":
+      return (
+        <div className="result-error" role="alert">
+          {statement.message}
+        </div>
+      );
+    case "done":
+      if (statement.columns === null) {
+        return <p className="placeholder">{summarize(statement)}</p>;
+      }
+      return (
+        <ResultGrid
+          columns={statement.columns}
+          rows={statement.rows}
+          more={statement.more}
+          loadingMore={statement.loadingMore}
+          onLoadMore={() => {
+            if (statement.resultId !== null) {
+              results.loadMore(run.runId, index, run.connectionId, statement.resultId);
+            }
+          }}
+        />
+      );
+  }
+}
+
+function RunView({
+  run,
+  path,
+  results,
+}: {
+  run: RunState;
+  path: string | null;
+  results: QueryResults;
+}) {
+  const statement = run.statements[run.selected];
+  return (
+    <div className="results">
+      {run.statements.length > 1 && (
+        <div className="result-tabs" role="tablist" aria-label="Statements">
+          {run.statements.map((s, i) => (
+            <button
+              // biome-ignore lint/suspicious/noArrayIndexKey: statements are positional.
+              key={i}
+              type="button"
+              role="tab"
+              aria-selected={i === run.selected}
+              className={`result-tab result-tab--${s.status}`}
+              title={s.sql}
+              onClick={() => results.select(path, i)}
+            >
+              {tabLabel(s.sql, i)}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="result-body" role="tabpanel">
+        {statement && (
+          <StatementView run={run} statement={statement} index={run.selected} results={results} />
+        )}
+      </div>
+      {statement && (
+        <div className="result-status">
+          <span>{summarize(statement)}</span>
+          {statement.loadingMore && <span>Loading more…</span>}
+          {statement.status === "done" && statement.message && (
+            <span className="result-status-error">{statement.message}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The result panel: results of the active buffer's last run. */
+export function ResultsPane({ results, active }: ResultsPaneProps) {
+  const shown = results.state.buffers[bufferKey(active.path)];
+  const detail = shown ? (
+    <span className="results-detail">
+      <span>{shown.kind === "run" ? shown.run.connectionId : shown.connectionId}</span>
+      {shown.kind === "run" && shown.run.status === "running" && (
+        <button
+          type="button"
+          className="pane-button"
+          onClick={() => results.cancel(shown.run.connectionId)}
+        >
+          Cancel
+        </button>
+      )}
+    </span>
+  ) : undefined;
+  return (
+    <Pane title="Results" detail={detail}>
+      {!shown && <p className="placeholder">Run a query to see results</p>}
+      {shown?.kind === "rejected" && (
+        <div className="result-error" role="alert">
+          {shown.message}
+        </div>
+      )}
+      {shown?.kind === "run" && <RunView run={shown.run} path={active.path} results={results} />}
+    </Pane>
+  );
+}

@@ -1,0 +1,289 @@
+import { describe, expect, it } from "vitest";
+import type { QueryEvent } from "../backend";
+import { NUMBER_COLUMN, numberRows } from "../test/resultsSource";
+import {
+  type BufferResults,
+  EMPTY_RESULTS,
+  formatDuration,
+  type ResultsState,
+  type RunState,
+  resultsReducer,
+  type StatementState,
+  summarize,
+  tabLabel,
+} from "./model";
+
+function apply(...events: QueryEvent[]): ResultsState {
+  return events.reduce((s, event) => resultsReducer(s, { type: "event", event }), EMPTY_RESULTS);
+}
+
+function run(state: ResultsState, path = "/w/q.sql"): RunState {
+  const shown = state.buffers[path] as BufferResults;
+  if (shown.kind !== "run") {
+    throw new Error(`no run for ${path}`);
+  }
+  return shown.run;
+}
+
+const started: QueryEvent = {
+  type: "runStarted",
+  runId: 1,
+  path: "/w/q.sql",
+  connectionId: "pg",
+  statements: ["select n from t", "update t set n = 1"],
+};
+
+const rowsFinished: QueryEvent = {
+  type: "statementFinished",
+  runId: 1,
+  index: 0,
+  elapsedMs: 12,
+  result: {
+    type: "ok",
+    outcome: {
+      type: "rows",
+      columns: [NUMBER_COLUMN],
+      page: { rows: numberRows(1, 3), more: true },
+    },
+    resultId: 9,
+  },
+};
+
+const updateFinished: QueryEvent = {
+  type: "statementFinished",
+  runId: 1,
+  index: 1,
+  elapsedMs: 3,
+  result: {
+    type: "ok",
+    outcome: { type: "done", command: "UPDATE", rowsAffected: 2 },
+    resultId: null,
+  },
+};
+
+describe("results reducer", () => {
+  it("tracks a run per buffer through its statements", () => {
+    let state = apply(started);
+    expect(run(state).status).toBe("running");
+    expect(run(state).statements.map((s) => s.status)).toEqual(["pending", "pending"]);
+    state = apply(started, { type: "statementStarted", runId: 1, index: 0 });
+    expect(run(state).statements[0]?.status).toBe("running");
+    state = apply(started, { type: "statementStarted", runId: 1, index: 0 }, rowsFinished, {
+      type: "statementStarted",
+      runId: 1,
+      index: 1,
+    });
+    expect(run(state).selected).toBe(1);
+    state = resultsReducer(state, { type: "event", event: updateFinished });
+    state = resultsReducer(state, {
+      type: "event",
+      event: { type: "runFinished", runId: 1, status: "completed" },
+    });
+    const done = run(state);
+    expect(done.status).toBe("completed");
+    // A completed run shows its last result set.
+    expect(done.selected).toBe(0);
+    expect(done.statements[0]).toMatchObject({
+      status: "done",
+      columns: [NUMBER_COLUMN],
+      rows: numberRows(1, 3),
+      more: true,
+      resultId: 9,
+      elapsedMs: 12,
+    });
+    expect(done.statements[1]).toMatchObject({ command: "UPDATE", rowsAffected: 2 });
+  });
+
+  it("keeps the failed statement in view", () => {
+    const state = apply(
+      started,
+      { type: "statementStarted", runId: 1, index: 0 },
+      {
+        type: "statementFinished",
+        runId: 1,
+        index: 0,
+        elapsedMs: 1,
+        result: { type: "error", message: "syntax error" },
+      },
+      { type: "runFinished", runId: 1, status: "failed" },
+    );
+    expect(run(state).selected).toBe(0);
+    expect(run(state).statements[0]).toMatchObject({ status: "error", message: "syntax error" });
+    expect(run(state).statements[1]?.status).toBe("pending");
+  });
+
+  it("records cancelled statements and runs", () => {
+    const state = apply(
+      started,
+      { type: "statementStarted", runId: 1, index: 0 },
+      {
+        type: "statementFinished",
+        runId: 1,
+        index: 0,
+        elapsedMs: 50,
+        result: { type: "cancelled" },
+      },
+      { type: "runFinished", runId: 1, status: "cancelled" },
+    );
+    expect(run(state).status).toBe("cancelled");
+    expect(run(state).statements[0]?.status).toBe("cancelled");
+  });
+
+  it("selects the last statement when no statement returned rows", () => {
+    const state = apply(
+      { ...started, statements: ["update t set n = 1"] },
+      { ...updateFinished, index: 0 },
+      { type: "runFinished", runId: 1, status: "completed" },
+    );
+    expect(run(state).selected).toBe(0);
+  });
+
+  it("replaces a buffer's results with the next run and ignores stale events", () => {
+    let state = apply(started, rowsFinished);
+    state = resultsReducer(state, {
+      type: "event",
+      event: { ...started, runId: 2, statements: ["select 2"] },
+    });
+    expect(run(state).runId).toBe(2);
+    // Events of the replaced run change nothing.
+    const after = resultsReducer(state, {
+      type: "event",
+      event: { type: "runFinished", runId: 1, status: "completed" },
+    });
+    expect(after).toBe(state);
+    expect(resultsReducer(state, { type: "event", event: { ...updateFinished, runId: 99 } })).toBe(
+      state,
+    );
+    expect(
+      resultsReducer(state, { type: "event", event: { ...updateFinished, runId: 2, index: 7 } }),
+    ).toBe(state);
+  });
+
+  it("keeps results of different buffers apart", () => {
+    const state = apply(started, { ...started, runId: 2, path: null, statements: ["select 1"] });
+    expect(run(state).runId).toBe(1);
+    expect(run(state, "").runId).toBe(2);
+  });
+
+  it("shows rejected runs", () => {
+    const state = apply({
+      type: "runRejected",
+      path: "/w/q.sql",
+      connectionId: "pg",
+      message: "busy",
+    });
+    expect(state.buffers["/w/q.sql"]).toEqual({
+      kind: "rejected",
+      connectionId: "pg",
+      message: "busy",
+    });
+  });
+
+  it("selects statements by tab", () => {
+    const state = apply(started);
+    const selected = resultsReducer(state, { type: "select", path: "/w/q.sql", index: 1 });
+    expect(run(selected).selected).toBe(1);
+    expect(resultsReducer(state, { type: "select", path: "/w/q.sql", index: 5 })).toBe(state);
+    expect(resultsReducer(state, { type: "select", path: "/other", index: 0 })).toBe(state);
+  });
+
+  it("appends loaded pages and stops when the result is exhausted", () => {
+    let state = apply(started, rowsFinished);
+    state = resultsReducer(state, { type: "loadingMore", runId: 1, index: 0 });
+    expect(run(state).statements[0]?.loadingMore).toBe(true);
+    state = resultsReducer(state, {
+      type: "pageLoaded",
+      runId: 1,
+      index: 0,
+      page: { rows: numberRows(4, 5), more: true },
+    });
+    expect(run(state).statements[0]).toMatchObject({
+      rows: numberRows(1, 5),
+      more: true,
+      resultId: 9,
+    });
+    state = resultsReducer(state, {
+      type: "pageLoaded",
+      runId: 1,
+      index: 0,
+      page: { rows: numberRows(6, 6), more: false },
+    });
+    expect(run(state).statements[0]).toMatchObject({
+      rows: numberRows(1, 6),
+      more: false,
+      resultId: null,
+      loadingMore: false,
+    });
+  });
+
+  it("stops paging when loading fails", () => {
+    const state = resultsReducer(apply(started, rowsFinished), {
+      type: "pageFailed",
+      runId: 1,
+      index: 0,
+      message: "this result is closed",
+    });
+    expect(run(state).statements[0]).toMatchObject({
+      more: false,
+      resultId: null,
+      message: "this result is closed",
+    });
+  });
+
+  it("does not offer more rows without a result id", () => {
+    const state = apply(started, {
+      ...rowsFinished,
+      result: { ...rowsFinished.result, resultId: null } as typeof rowsFinished.result,
+    } as QueryEvent);
+    expect(run(state).statements[0]?.more).toBe(false);
+  });
+});
+
+function statement(overrides: Partial<StatementState>): StatementState {
+  return {
+    sql: "select 1",
+    status: "done",
+    elapsedMs: 5,
+    columns: null,
+    rows: [],
+    more: false,
+    resultId: null,
+    loadingMore: false,
+    message: null,
+    command: null,
+    rowsAffected: null,
+    ...overrides,
+  };
+}
+
+describe("formatting", () => {
+  it("formats durations", () => {
+    expect(formatDuration(12.4)).toBe("12 ms");
+    expect(formatDuration(1250)).toBe("1.25 s");
+    expect(formatDuration(125_000)).toBe("2 min 5 s");
+  });
+
+  it("summarizes statements", () => {
+    expect(summarize(statement({ status: "pending" }))).toBe("Waiting");
+    expect(summarize(statement({ status: "running", elapsedMs: null }))).toBe("Running…");
+    expect(summarize(statement({ status: "cancelled" }))).toBe("Cancelled · 5 ms");
+    expect(summarize(statement({ status: "error" }))).toBe("Failed · 5 ms");
+    expect(summarize(statement({ columns: [NUMBER_COLUMN], rows: numberRows(1, 1) }))).toBe(
+      "1 row · 5 ms",
+    );
+    expect(
+      summarize(statement({ columns: [NUMBER_COLUMN], rows: numberRows(1, 1500), more: true })),
+    ).toBe("1,500 rows loaded, more available · 5 ms");
+    expect(summarize(statement({ command: "DELETE", rowsAffected: 3 }))).toBe(
+      "DELETE: 3 rows affected · 5 ms",
+    );
+    expect(summarize(statement({ command: "CREATE", elapsedMs: null }))).toBe("CREATE: done");
+  });
+
+  it("labels tabs with the statement's first line", () => {
+    expect(tabLabel("select 1\nfrom t", 0)).toBe("1: select 1");
+    expect(tabLabel("select a_very_long_column_name, another_one from t", 2)).toBe(
+      "3: select a_very_long_column_n…",
+    );
+  });
+});

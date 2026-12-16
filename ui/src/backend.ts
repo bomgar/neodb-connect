@@ -320,3 +320,67 @@ export function openFile(path: string): Promise<void> {
 export function newSqlFile(id: string, name: string): Promise<string> {
   return invoke<string>("connection_new_sql_file", { id, name });
 }
+
+// ---- Query results --------------------------------------------------------------
+
+/** Mirrors `driver::ColumnKind`. */
+export type ColumnKind = "number" | "bool" | "text" | "json" | "binary" | "temporal";
+
+/** Mirrors `driver::ResultColumn`. */
+export type ResultColumn = { name: string; dataType: string; kind: ColumnKind };
+
+/** A cell as the database formats it; `null` is SQL NULL. */
+export type Cell = string | null;
+
+/** Mirrors `driver::Page`. */
+export type Page = { rows: Cell[][]; more: boolean };
+
+/** Mirrors `driver::Outcome`. */
+export type Outcome =
+  | { type: "rows"; columns: ResultColumn[]; page: Page }
+  | { type: "done"; command: string; rowsAffected: number | null };
+
+/** Mirrors `execution::StatementResult`. */
+export type StatementResult =
+  | { type: "ok"; outcome: Outcome; resultId: number | null }
+  | { type: "error"; message: string }
+  | { type: "cancelled" };
+
+/** Mirrors `execution::RunStatus`. */
+export type RunStatus = "completed" | "failed" | "cancelled";
+
+/** Mirrors `execution::QueryEvent`. */
+export type QueryEvent =
+  | {
+      type: "runStarted";
+      runId: number;
+      path: string | null;
+      connectionId: string;
+      statements: string[];
+    }
+  | { type: "statementStarted"; runId: number; index: number }
+  | {
+      type: "statementFinished";
+      runId: number;
+      index: number;
+      elapsedMs: number;
+      result: StatementResult;
+    }
+  | { type: "runFinished"; runId: number; status: RunStatus }
+  | { type: "runRejected"; path: string | null; connectionId: string; message: string };
+
+export const QUERY_EVENT = "query-event";
+
+export function onQueryEvent(handler: (event: QueryEvent) => void): Promise<UnlistenFn> {
+  return listen<QueryEvent>(QUERY_EVENT, (event) => handler(event.payload));
+}
+
+/** Fetches the next page of an open result. */
+export function fetchResultPage(connectionId: string, resultId: number): Promise<Page> {
+  return invoke<Page>("result_fetch", { connectionId, resultId });
+}
+
+/** Cancels the query running on a connection. */
+export function cancelQuery(connectionId: string): Promise<void> {
+  return invoke<void>("query_cancel", { connectionId });
+}

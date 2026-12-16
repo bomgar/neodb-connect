@@ -1,0 +1,52 @@
+import { act } from "@testing-library/react";
+import type { Page, QueryEvent, ResultColumn } from "../backend";
+import type { ResultsSource } from "../results/useQueryResults";
+
+/** A controllable results source for tests. */
+export function fakeResultsSource() {
+  let handler: ((event: QueryEvent) => void) | undefined;
+  const fetches: { connectionId: string; resultId: number }[] = [];
+  const cancels: string[] = [];
+  let pages: (Page | Error)[] = [];
+  let unsubscribed = 0;
+  const source: ResultsSource = {
+    subscribe: (h) => {
+      handler = h;
+      return Promise.resolve(() => {
+        unsubscribed += 1;
+      });
+    },
+    fetch: (connectionId, resultId) => {
+      fetches.push({ connectionId, resultId });
+      const next = pages.shift() ?? { rows: [], more: false };
+      return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+    },
+    cancel: (connectionId) => {
+      cancels.push(connectionId);
+      return Promise.resolve();
+    },
+  };
+  return {
+    source,
+    push: (...events: QueryEvent[]) =>
+      act(() => {
+        for (const event of events) {
+          handler?.(event);
+        }
+      }),
+    queuePages: (...next: (Page | Error)[]) => {
+      pages = pages.concat(next);
+    },
+    fetches,
+    cancels,
+    unsubscribedCount: () => unsubscribed,
+  };
+}
+
+export const NUMBER_COLUMN: ResultColumn = { name: "n", dataType: "int4", kind: "number" };
+export const TEXT_COLUMN: ResultColumn = { name: "name", dataType: "text", kind: "text" };
+
+/** Rows `[["1"], ["2"], ...]` from `from` to `to` inclusive. */
+export function numberRows(from: number, to: number): string[][] {
+  return Array.from({ length: to - from + 1 }, (_, i) => [String(from + i)]);
+}

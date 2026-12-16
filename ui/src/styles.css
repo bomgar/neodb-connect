@@ -495,3 +495,165 @@ button.danger {
 .pane-error span {
   flex: 1;
 }
+
+/* ---- Results ---- */
+
+.results-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.result-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 2px 4px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.result-tab {
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--color-muted);
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  cursor: pointer;
+}
+
+.result-tab[aria-selected="true"] {
+  color: var(--color-fg);
+  background: var(--color-bg);
+  border-color: var(--color-border);
+}
+
+.result-tab--error {
+  color: var(--color-error);
+}
+
+.result-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.result-error {
+  margin: 8px;
+  padding: 8px;
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+  color: var(--color-error);
+  border: 1px solid var(--color-error);
+  border-radius: 4px;
+}
+
+.result-status {
+  flex: none;
+  display: flex;
+  gap: 12px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--color-muted);
+  border-top: 1px solid var(--color-border);
+}
+
+.result-status-error {
+  color: var(--color-error);
+}
+
+.grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* A real table for semantics, laid out as blocks and grid rows for virtualization. */
+.grid-table {
+  display: block;
+  border-collapse: collapse;
+}
+
+.grid-row {
+  display: grid;
+  height: 22px;
+  line-height: 22px;
+}
+
+.grid-row > th,
+.grid-row > td {
+  display: block;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: normal;
+  border-right: 1px solid var(--color-border);
+}
+
+.grid-header {
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-family: system-ui, sans-serif;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.grid-header th {
+  font-weight: 600;
+}
+
+.grid-body {
+  display: block;
+  position: relative;
+}
+
+.grid-body .grid-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.grid-row--alt {
+  background: var(--color-bg);
+}
+
+.grid-row > .grid-number {
+  text-align: right;
+  color: var(--color-muted);
+  background: var(--color-bg);
+}
+
+.cell--number {
+  text-align: right;
+}
+
+.cell--null {
+  font-style: italic;
+  color: var(--color-muted);
+}
+
+.cell--binary,
+.cell--json {
+  color: var(--color-muted);
+}

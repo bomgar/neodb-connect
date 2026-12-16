@@ -1,0 +1,227 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
+import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
+import { ResultsPane } from "./ResultsPane";
+import { useQueryResults } from "./useQueryResults";
+
+function Harness({
+  source,
+  active,
+}: {
+  source: ReturnType<typeof fakeResultsSource>["source"];
+  active: ActiveBuffer;
+}) {
+  const results = useQueryResults(source);
+  return <ResultsPane results={results} active={active} />;
+}
+
+const FILE: ActiveBuffer = { path: "/w/q.sql", connectionId: "pg" };
+
+function startRun(statements: string[], runId = 1, path: string | null = FILE.path): QueryEvent {
+  return { type: "runStarted", runId, path, connectionId: "pg", statements };
+}
+
+function rows(index: number, page: Cell[][], more = false, runId = 1): QueryEvent {
+  return {
+    type: "statementFinished",
+    runId,
+    index,
+    elapsedMs: 7,
+    result: {
+      type: "ok",
+      outcome: {
+        type: "rows",
+        columns: [NUMBER_COLUMN, TEXT_COLUMN],
+        page: { rows: page, more },
+      },
+      resultId: more ? 42 : null,
+    },
+  };
+}
+
+async function setup(active: ActiveBuffer = FILE) {
+  const fake = fakeResultsSource();
+  const view = render(<Harness source={fake.source} active={active} />);
+  await screen.findByText("Run a query to see results");
+  return { fake, view };
+}
+
+describe("ResultsPane", () => {
+  it("shows a running query with a cancel button", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select pg_sleep(10)"]), {
+      type: "statementStarted",
+      runId: 1,
+      index: 0,
+    });
+    expect(screen.getAllByText("Running…").length).toBeGreaterThan(0);
+    expect(screen.getByText("pg")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(fake.cancels).toEqual(["pg"]);
+    fake.push(
+      {
+        type: "statementFinished",
+        runId: 1,
+        index: 0,
+        elapsedMs: 900,
+        result: { type: "cancelled" },
+      },
+      { type: "runFinished", runId: 1, status: "cancelled" },
+    );
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+  });
+
+  it("renders result rows in a table with typed cells", async () => {
+    const { fake } = await setup();
+    fake.push(
+      startRun(["select n, name from t"]),
+      rows(0, [
+        ["1", "Ada"],
+        ["2", null],
+      ]),
+      { type: "runFinished", runId: 1, status: "completed" },
+    );
+    const table = screen.getByRole("table");
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+      "",
+      "n",
+      "name",
+    ]);
+    expect(screen.getByRole("columnheader", { name: "n" })).toHaveAttribute("title", "int4");
+    const cells = screen.getAllByRole("cell");
+    expect(cells.map((c) => c.textContent)).toEqual(["1", "Ada", "2", "NULL"]);
+    expect(cells[0]).toHaveClass("cell--number");
+    expect(cells[3]).toHaveClass("cell--null");
+    expect(table).toHaveAttribute("aria-rowcount", "3");
+    expect(screen.getByText("2 rows · 7 ms")).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  });
+
+  it("renders only the rows in view", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n from big"]), rows(0, numberRows(1, 10_000)));
+    const rendered = screen.getAllByRole("row").length;
+    expect(rendered).toBeGreaterThan(10);
+    expect(rendered).toBeLessThan(100);
+    // The scroll container wraps the table.
+    const grid = screen.getByRole("table").parentElement as HTMLElement;
+    grid.scrollTop = 5000 * 22;
+    fireEvent.scroll(grid);
+    expect(screen.getByText("5001", { selector: ".grid-number" })).toBeInTheDocument();
+    expect(screen.queryByText("1", { selector: ".grid-number" })).not.toBeInTheDocument();
+  });
+
+  it("loads more rows near the end", async () => {
+    const { fake } = await setup();
+    fake.queuePages({ rows: numberRows(31, 40).map((r) => [r[0] ?? "", "x"]), more: false });
+    fake.push(
+      startRun(["select n from t"]),
+      rows(
+        0,
+        numberRows(1, 30).map((r) => [r[0] ?? "", "x"]),
+        true,
+      ),
+      { type: "runFinished", runId: 1, status: "completed" },
+    );
+    // 30 rows are within the prefetch distance: the next page is requested at once.
+    expect(await screen.findByText("40 rows · 7 ms")).toBeInTheDocument();
+    expect(fake.fetches).toEqual([{ connectionId: "pg", resultId: 42 }]);
+  });
+
+  it("explains when loading more fails", async () => {
+    const { fake } = await setup();
+    fake.queuePages(new Error("this result is closed"));
+    fake.push(startRun(["select n from t"]), rows(0, [["1", "a"]], true));
+    expect(await screen.findByText(/this result is closed/)).toBeInTheDocument();
+    expect(screen.getByText("1 row · 7 ms")).toBeInTheDocument();
+  });
+
+  it("shows one tab per statement, errors and non-query results", async () => {
+    const { fake } = await setup();
+    fake.push(
+      startRun(["select n, name from t", "update t set n = 2", "select * frm t"]),
+      rows(0, [["1", "a"]]),
+      {
+        type: "statementFinished",
+        runId: 1,
+        index: 1,
+        elapsedMs: 3,
+        result: {
+          type: "ok",
+          outcome: { type: "done", command: "UPDATE", rowsAffected: 1 },
+          resultId: null,
+        },
+      },
+      {
+        type: "statementFinished",
+        runId: 1,
+        index: 2,
+        elapsedMs: 1,
+        result: { type: "error", message: 'syntax error at or near "frm"' },
+      },
+      { type: "runFinished", runId: 1, status: "failed" },
+    );
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      "1: select n, name from t",
+      "2: update t set n = 2",
+      "3: select * frm t",
+    ]);
+    expect(tabs[2]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent('syntax error at or near "frm"');
+    await userEvent.click(tabs[1] as HTMLElement);
+    expect(screen.getAllByText("UPDATE: 1 row affected · 3 ms").length).toBeGreaterThan(0);
+    await userEvent.click(tabs[0] as HTMLElement);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+  });
+
+  it("follows the active buffer", async () => {
+    const fake = fakeResultsSource();
+    const { rerender } = render(<Harness source={fake.source} active={FILE} />);
+    await screen.findByText("Run a query to see results");
+    fake.push(startRun(["select 1"]), rows(0, [["1", "one"]]));
+    fake.push(startRun(["select 2"], 2, "/w/other.sql"), rows(0, [["2", "two"]], false, 2));
+    expect(screen.getByText("one")).toBeInTheDocument();
+    rerender(
+      <Harness source={fake.source} active={{ path: "/w/other.sql", connectionId: "pg" }} />,
+    );
+    expect(screen.getByText("two")).toBeInTheDocument();
+    rerender(<Harness source={fake.source} active={{ path: "/w/none.sql", connectionId: null }} />);
+    expect(screen.getByText("Run a query to see results")).toBeInTheDocument();
+  });
+
+  it("shows why a run did not start", async () => {
+    const { fake } = await setup();
+    fake.push({
+      type: "runRejected",
+      path: FILE.path,
+      connectionId: "pg",
+      message: "Cannot connect to pg: refused",
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Cannot connect to pg: refused");
+  });
+
+  it("unsubscribes on unmount and ignores late subscriptions", async () => {
+    const { fake, view } = await setup();
+    view.unmount();
+    expect(fake.unsubscribedCount()).toBe(1);
+
+    let resolve: ((unlisten: () => void) => void) | undefined;
+    let late = 0;
+    const slow = fakeResultsSource();
+    slow.source.subscribe = () =>
+      new Promise((r) => {
+        resolve = r;
+      });
+    const second = render(<Harness source={slow.source} active={FILE} />);
+    second.unmount();
+    resolve?.(() => {
+      late += 1;
+    });
+    await Promise.resolve();
+    expect(late).toBe(1);
+  });
+});

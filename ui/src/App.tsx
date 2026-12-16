@@ -5,7 +5,8 @@ import { EditorPane } from "./editor/EditorPane";
 import { type ActiveBufferSource, useActiveBuffer } from "./editor/useActiveBuffer";
 import { type EditorStatusSource, useEditorStatus } from "./editor/useEditorStatus";
 import { AppLayout } from "./layout/AppLayout";
-import { Pane } from "./layout/Pane";
+import { ResultsPane } from "./results/ResultsPane";
+import { type ResultsSource, useQueryResults } from "./results/useQueryResults";
 import { ProblemsBanner } from "./status/ProblemsBanner";
 import { StatusBar } from "./status/StatusBar";
 import type { TreeBackend } from "./tree/useConnectionTree";
@@ -18,6 +19,7 @@ export type AppProps = {
   connectionBackend?: ConnectionBackend;
   fileBackend?: FileBackend;
   activeBuffer?: ActiveBufferSource;
+  resultsSource?: ResultsSource;
 };
 
 function problemsOf(workspace: WorkspaceState): string[] {
@@ -38,10 +40,12 @@ export function App({
   connectionBackend,
   fileBackend,
   activeBuffer,
+  resultsSource,
 }: AppProps) {
   const workspace = useWorkspace(loadWorkspace);
   const editor = useEditorStatus(editorStatus);
   const active = useActiveBuffer(activeBuffer);
+  const results = useQueryResults(resultsSource);
   return (
     <div className="app">
       <ProblemsBanner problems={problemsOf(workspace)} />
@@ -56,11 +60,7 @@ export function App({
             />
           }
           editor={<EditorPane status={editor} active={active} />}
-          results={
-            <Pane title="Results">
-              <p className="placeholder">Run a query to see results</p>
-            </Pane>
-          }
+          results={<ResultsPane results={results} active={active} />}
         />
       </div>
       <StatusBar workspace={workspace} />

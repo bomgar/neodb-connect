@@ -1,0 +1,223 @@
+//! PostgreSQL sessions via `tokio-postgres`.
+
+use super::{Column, DbError, Relation, RelationKind};
+use crate::config::{PostgresConfig, SslMode};
+use std::fmt::Write as _;
+use std::time::Duration;
+use tokio::task::JoinHandle;
+use tokio_postgres::Client;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct PgSession {
+    client: Client,
+    connection: JoinHandle<()>,
+}
+
+/// Phrases a `tokio-postgres` error for users: the server's message when there
+/// is one, otherwise the error and its causes (e.g. "connection refused").
+pub(super) fn describe(err: &tokio_postgres::Error) -> DbError {
+    if let Some(db) = err.as_db_error() {
+        let mut message = db.message().to_owned();
+        if let Some(detail) = db.detail() {
+            let _ = write!(message, " ({detail})");
+        }
+        return DbError(message);
+    }
+    let mut message = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !message.contains(&text) {
+            let _ = write!(message, ": {text}");
+        }
+        source = cause.source();
+    }
+    DbError(message)
+}
+
+fn pg_config(config: &PostgresConfig, password: Option<&str>) -> tokio_postgres::Config {
+    let mut pg = tokio_postgres::Config::new();
+    pg.host(&config.host)
+        .port(config.port)
+        .dbname(&config.database)
+        .user(&config.user)
+        .application_name("neodb-connect")
+        .connect_timeout(CONNECT_TIMEOUT)
+        .ssl_mode(match config.ssl_mode {
+            SslMode::Disable => tokio_postgres::config::SslMode::Disable,
+            SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
+            SslMode::Require => tokio_postgres::config::SslMode::Require,
+        });
+    if let Some(password) = password {
+        pg.password(password);
+    }
+    pg
+}
+
+/// TLS like libpq's `prefer`/`require`: encrypted, but certificates are not
+/// verified (`verify-full` is backlog).
+fn tls() -> Result<postgres_native_tls::MakeTlsConnector, DbError> {
+    let connector = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_hostnames(true)
+        .build()
+        .map_err(|e| DbError(format!("cannot set up TLS: {e}")))?;
+    Ok(postgres_native_tls::MakeTlsConnector::new(connector))
+}
+
+impl PgSession {
+    pub async fn connect(config: &PostgresConfig, password: Option<&str>) -> Result<Self, DbError> {
+        let (client, connection) = pg_config(config, password)
+            .connect(tls()?)
+            .await
+            .map_err(|e| describe(&e))?;
+        let connection = tokio::spawn(async move {
+            if let Err(err) = connection.await {
+                tracing::debug!("postgres connection ended: {err}");
+            }
+        });
+        Ok(Self { client, connection })
+    }
+
+    async fn strings(
+        &self,
+        sql: &str,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Result<Vec<tokio_postgres::Row>, DbError> {
+        self.client
+            .query(sql, params)
+            .await
+            .map_err(|e| describe(&e))
+    }
+
+    pub async fn server_version(&self) -> Result<String, DbError> {
+        let rows = self.strings("show server_version", &[]).await?;
+        let version: String = rows.first().map_or_else(String::new, |r| r.get(0));
+        Ok(format!("PostgreSQL {version}"))
+    }
+
+    pub async fn schemas(&self) -> Result<Vec<String>, DbError> {
+        let rows = self
+            .strings(
+                "select nspname::text from pg_catalog.pg_namespace \
+                 where nspname not like 'pg\\_%' and nspname <> 'information_schema' \
+                 order by nspname",
+                &[],
+            )
+            .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    pub async fn relations(&self, schema: &str) -> Result<Vec<Relation>, DbError> {
+        let rows = self
+            .strings(
+                "select c.relname::text, c.relkind::text from pg_catalog.pg_class c \
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
+                 where n.nspname = $1 and c.relkind in ('r', 'p', 'f', 'v', 'm') \
+                 order by c.relname",
+                &[&schema],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let kind: String = r.get(1);
+                Relation {
+                    name: r.get(0),
+                    kind: if matches!(kind.as_str(), "v" | "m") {
+                        RelationKind::View
+                    } else {
+                        RelationKind::Table
+                    },
+                }
+            })
+            .collect())
+    }
+
+    pub async fn columns(&self, schema: &str, relation: &str) -> Result<Vec<Column>, DbError> {
+        let rows = self
+            .strings(
+                "select a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                 not a.attnotnull, \
+                 exists (select 1 from pg_catalog.pg_index i \
+                         where i.indrelid = c.oid and i.indisprimary and a.attnum = any(i.indkey)) \
+                 from pg_catalog.pg_attribute a \
+                 join pg_catalog.pg_class c on c.oid = a.attrelid \
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
+                 where n.nspname = $1 and c.relname = $2 and a.attnum > 0 and not a.attisdropped \
+                 order by a.attnum",
+                &[&schema, &relation],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| Column {
+                name: r.get(0),
+                data_type: r.get(1),
+                nullable: r.get(2),
+                primary_key: r.get(3),
+            })
+            .collect())
+    }
+
+    pub fn close(self) {
+        drop(self.client);
+        self.connection.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PasswordSource;
+
+    #[test]
+    fn config_carries_settings_and_password() {
+        let config = PostgresConfig {
+            host: "db".into(),
+            port: 6543,
+            database: "app".into(),
+            user: "me".into(),
+            ssl_mode: SslMode::Require,
+            password: PasswordSource::Keyring,
+        };
+        let pg = pg_config(&config, Some("pw"));
+        assert_eq!(pg.get_ports(), [6543]);
+        assert_eq!(pg.get_dbname(), Some("app"));
+        assert_eq!(pg.get_user(), Some("me"));
+        assert_eq!(pg.get_password(), Some(b"pw".as_slice()));
+        assert_eq!(pg.get_ssl_mode(), tokio_postgres::config::SslMode::Require);
+        assert_eq!(pg.get_application_name(), Some("neodb-connect"));
+        assert_eq!(pg_config(&config, None).get_password(), None);
+        for (mode, expected) in [
+            (SslMode::Disable, tokio_postgres::config::SslMode::Disable),
+            (SslMode::Prefer, tokio_postgres::config::SslMode::Prefer),
+        ] {
+            let c = PostgresConfig {
+                ssl_mode: mode,
+                ..config.clone()
+            };
+            assert_eq!(pg_config(&c, None).get_ssl_mode(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_gives_readable_error() {
+        let config = PostgresConfig {
+            host: "127.0.0.1".into(),
+            port: 1, // Nothing listens on port 1.
+            database: "d".into(),
+            user: "u".into(),
+            ssl_mode: SslMode::Disable,
+            password: PasswordSource::None,
+        };
+        let Err(err) = PgSession::connect(&config, None).await else {
+            panic!("connecting to port 1 should fail");
+        };
+        assert!(
+            err.0.to_lowercase().contains("connect") || err.0.to_lowercase().contains("refused"),
+            "{err}"
+        );
+    }
+}

@@ -49,7 +49,7 @@ Out:
 
 ## Progress
 - [x] Slice 1 — Connection files
-- [ ] Slice 2 — Drivers & metadata
+- [x] Slice 2 — Drivers & metadata
 - [ ] Slice 3 — Backend wiring
 - [ ] Slice 4 — Tree UI
 - [ ] Slice 5 — Connection dialog

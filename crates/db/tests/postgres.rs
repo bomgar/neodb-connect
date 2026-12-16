@@ -1,6 +1,8 @@
 //! Integration tests against a real PostgreSQL server. They run only when
 //! `NEODB_TEST_POSTGRES_URL` is set, e.g.
-//! `postgres://postgres:secret@localhost:5432/postgres` (CI provides one).
+//! `postgres://postgres:secret@localhost:5432/postgres` (CI provides one). The server
+//! must require passwords for TCP connections (e.g. start the official image with
+//! `POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`).
 
 use neodb_db::config::{PasswordSource, PostgresConfig, SslMode};
 use neodb_db::driver::{Column, ConnectTarget, Relation, RelationKind, Session, test_connection};

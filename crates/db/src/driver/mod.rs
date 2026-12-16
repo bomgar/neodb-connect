@@ -6,7 +6,7 @@ mod postgres;
 mod sqlite;
 
 use crate::config::PostgresConfig;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// A database error, already phrased for users.
@@ -40,7 +40,7 @@ impl std::fmt::Debug for ConnectTarget {
 }
 
 /// Kind of a table-like object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RelationKind {
     Table,

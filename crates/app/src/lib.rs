@@ -4,13 +4,17 @@
 
 pub mod commands;
 pub mod config;
+pub mod connections;
 pub mod editor;
 pub mod fonts;
 pub mod logging;
 pub mod paths;
+pub mod watcher;
 pub mod workspace;
 
-use tauri::{Emitter, Manager};
+use neodb_db::secrets::{KeyringSecrets, MemorySecrets, SecretStore};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Starts the Tauri application. Blocks until the app exits.
 ///
@@ -32,7 +36,14 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    let workspace = loaded.info;
+    let mut workspace = loaded.info;
+    let secrets = open_secrets(&mut workspace.problems);
+    let connections = Arc::new(connections::Connections::new(
+        neodb_db::store::Store::new(&workspace.working_dir_path),
+        loaded.dirs.home.clone(),
+        secrets,
+        Arc::new(|var| std::env::var(var).ok()),
+    ));
     tracing::info!(working_dir = %workspace.working_dir_path.display(), source = ?workspace.working_dir_source, "workspace resolved");
     for problem in &workspace.problems {
         tracing::warn!("{problem}");
@@ -45,13 +56,13 @@ pub fn run() {
         working_dir: workspace.working_dir_path.clone(),
         env: Vec::new(),
     };
-
-    let editor = std::sync::Arc::new(editor::Editor::default());
+    let editor = Arc::new(editor::Editor::default());
 
     tauri::Builder::default()
         .manage(workspace)
-        .manage(std::sync::Arc::clone(&editor))
+        .manage(Arc::clone(&editor))
         .manage(fonts::IconFonts::default())
+        .manage(Arc::clone(&connections))
         .invoke_handler(tauri::generate_handler![
             commands::workspace_info,
             commands::editor_status,
@@ -61,6 +72,14 @@ pub fn run() {
             commands::editor_mouse,
             commands::editor_restart,
             commands::editor_font_fallbacks,
+            commands::connections_list,
+            commands::connection_children,
+            commands::connection_connect,
+            commands::connection_disconnect,
+            commands::connection_details,
+            commands::connection_save,
+            commands::connection_delete,
+            commands::connection_test,
             commands::log_frontend
         ])
         .setup(move |app| {
@@ -68,29 +87,77 @@ pub fn run() {
                 window.set_title(&title)?;
             }
             let handle = app.handle().clone();
-            // Warm the icon font cache while Neovim starts.
-            let fonts_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                fonts_handle
-                    .state::<fonts::IconFonts>()
-                    .get_or_detect(fonts::detect_icon_fallbacks)
-                    .await;
-            });
-            editor.configure(
-                launch_input,
-                std::sync::Arc::new(move |status| {
-                    if let Err(err) = handle.emit(editor::STATUS_EVENT, status) {
-                        tracing::error!("cannot publish editor status: {err}");
-                    }
-                }),
-            );
-            tauri::async_runtime::spawn(async move {
-                if let Err(err) = editor.start().await {
-                    tracing::error!("cannot start editor: {err}");
-                }
-            });
+            watch_connections(&handle, &connections);
+            warm_icon_fonts(&handle);
+            start_editor(&handle, editor, launch_input);
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running neodb-connect");
+}
+
+/// The platform keychain, or in-memory secrets (with a visible problem) if it is
+/// unavailable.
+fn open_secrets(problems: &mut Vec<String>) -> Arc<dyn SecretStore> {
+    match KeyringSecrets::platform() {
+        Ok(keyring) => Arc::new(keyring),
+        Err(err) => {
+            problems.push(format!(
+                "{err}; passwords are kept in memory only until the app closes"
+            ));
+            Arc::new(MemorySecrets::default())
+        }
+    }
+}
+
+/// Watches the connections directory: drops stale sessions and tells the
+/// frontend to refresh.
+fn watch_connections(handle: &AppHandle, connections: &Arc<connections::Connections>) {
+    let emitter = handle.clone();
+    let shared = Arc::clone(connections);
+    let on_change = move || {
+        let emitter = emitter.clone();
+        let shared = Arc::clone(&shared);
+        tauri::async_runtime::spawn(async move {
+            shared.reconcile().await;
+            if let Err(err) = emitter.emit(connections::CHANGED_EVENT, ()) {
+                tracing::error!("cannot publish connection changes: {err}");
+            }
+        });
+    };
+    match watcher::watch(connections.store().root(), on_change) {
+        Ok(active) => {
+            handle.manage(Mutex::new(active));
+        }
+        Err(err) => tracing::warn!("connections are not watched for changes: {err}"),
+    }
+}
+
+/// Detects icon fonts in the background so they are ready when the editor asks.
+fn warm_icon_fonts(handle: &AppHandle) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        handle
+            .state::<fonts::IconFonts>()
+            .get_or_detect(fonts::detect_icon_fallbacks)
+            .await;
+    });
+}
+
+/// Configures the editor to publish its status as events and starts Neovim.
+fn start_editor(handle: &AppHandle, editor: Arc<editor::Editor>, input: editor::LaunchInput) {
+    let emitter = handle.clone();
+    editor.configure(
+        input,
+        Arc::new(move |status| {
+            if let Err(err) = emitter.emit(editor::STATUS_EVENT, status) {
+                tracing::error!("cannot publish editor status: {err}");
+            }
+        }),
+    );
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = editor.start().await {
+            tracing::error!("cannot start editor: {err}");
+        }
+    });
 }

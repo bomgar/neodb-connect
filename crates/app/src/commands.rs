@@ -1,9 +1,13 @@
 //! Tauri commands callable from the frontend. Keep these as thin wrappers around
 //! tested functions.
 
+use crate::connections::{
+    ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordChange, TreeNode,
+};
 use crate::editor::{Editor, EditorStatus, MouseInput};
 use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
+use neodb_db::config::ConnectionConfig;
 use neodb_nvim::grid::Frame;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -125,6 +129,116 @@ pub async fn editor_font_fallbacks(
     Ok(fonts
         .get_or_detect(crate::fonts::detect_icon_fallbacks)
         .await)
+}
+
+/// All connections of the working directory with their status.
+///
+/// # Errors
+///
+/// The connections directory cannot be read.
+#[tauri::command]
+pub async fn connections_list(
+    connections: tauri::State<'_, Arc<Connections>>,
+) -> Result<Vec<ConnectionSummary>, String> {
+    connections.list().await
+}
+
+/// Children of a tree node (connects lazily when needed).
+///
+/// # Errors
+///
+/// Invalid node, unreadable files or failed queries.
+#[tauri::command]
+pub async fn connection_children(
+    connections: tauri::State<'_, Arc<Connections>>,
+    node: NodeRef,
+) -> Result<Vec<TreeNode>, String> {
+    connections.children(&node).await
+}
+
+/// Opens a connection's metadata session.
+///
+/// # Errors
+///
+/// Why connecting failed.
+#[tauri::command]
+pub async fn connection_connect(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+) -> Result<(), String> {
+    connections.session(&id).await.map(drop)
+}
+
+/// Closes a connection's metadata session.
+///
+/// # Errors
+///
+/// Invalid id.
+#[tauri::command]
+pub async fn connection_disconnect(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+) -> Result<(), String> {
+    connections.disconnect(&id).await
+}
+
+/// A connection's config for the edit dialog.
+///
+/// # Errors
+///
+/// Missing or invalid connection.
+#[tauri::command]
+pub async fn connection_details(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+) -> Result<ConnectionDetails, String> {
+    connections.details(&id).await
+}
+
+/// Creates or updates a connection.
+///
+/// # Errors
+///
+/// Invalid id, existing/missing connection, file or keychain errors.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri deserializes into owned values.
+pub async fn connection_save(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    create: bool,
+    config: ConnectionConfig,
+    password: PasswordChange,
+) -> Result<(), String> {
+    connections.save(&id, create, &config, password).await
+}
+
+/// Deletes a connection (its SQL files are kept).
+///
+/// # Errors
+///
+/// Missing connection or file errors.
+#[tauri::command]
+pub async fn connection_delete(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+) -> Result<(), String> {
+    connections.delete(&id).await
+}
+
+/// Tests a (possibly unsaved) connection config; returns the server version.
+///
+/// # Errors
+///
+/// Why connecting failed.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri deserializes into owned values.
+pub async fn connection_test(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    config: ConnectionConfig,
+    password: Option<String>,
+) -> Result<String, String> {
+    connections.test(&id, &config, password).await
 }
 
 /// Forwards a frontend log message (e.g. an uncaught error) to the backend log.

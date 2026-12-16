@@ -2290,6 +2290,7 @@ name = "neodb-db"
 version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
+ "futures-util",
  "keyring-core",
  "native-tls",
  "postgres-native-tls",

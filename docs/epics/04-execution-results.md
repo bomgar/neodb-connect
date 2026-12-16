@@ -56,7 +56,7 @@ Out:
 6. **CI & docs** — README (keymaps, config), validation notes.
 
 ## Progress
-- [ ] Slice 1 — Execution core
+- [x] Slice 1 — Execution core
 - [ ] Slice 2 — Language server commands
 - [ ] Slice 3 — App wiring
 - [ ] Slice 4 — Neovim plugin
@@ -78,3 +78,18 @@ Out:
 - **Paging** (user's choice): first page on run, more on scroll, page size limited.
 - **Errors:** panel + diagnostic already now (user's choice).
 - **Autocommit** (user's choice).
+- **Separate execution connection:** each session opens a second connection for
+  executing (lazily). Metadata (tree, later completion) never waits behind a running
+  query or an open result, and an open result survives browsing.
+- **PostgreSQL values as text:** statements run over the simple query protocol, so
+  values arrive formatted by the server (as in `psql`); types for rendering come
+  from preparing the statement first. Paging uses the client's backpressure: an open
+  result keeps its query running until read to the end, cancelled, or replaced by
+  the next statement (which cancels it).
+- **SQLite worker thread:** the execution connection lives on its own thread that
+  keeps the open statement between page requests.
+- **Cells are text or NULL**, numbers included (no precision loss in JS); cells are
+  cut at 10 000 characters, binary is shown as hex.
+- **One open result per connection:** running another statement on the same
+  connection closes the previous result (its rows stay visible; no more pages).
+

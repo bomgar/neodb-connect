@@ -1,12 +1,18 @@
 //! SQLite sessions via `rusqlite` (bundled SQLite), run on blocking threads.
 
+use super::result::{ExecError, Outcome, Page};
+use super::sqlite_exec::SqliteExec;
 use super::{Column, DbError, Relation, RelationKind};
-use rusqlite::{Connection, OpenFlags};
-use std::path::Path;
+use rusqlite::{Connection, InterruptHandle, OpenFlags};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub struct SqliteSession {
     conn: Arc<Mutex<Connection>>,
+    path: PathBuf,
+    /// The execution connection (own worker thread), opened on first use.
+    exec: tokio::sync::Mutex<Option<SqliteExec>>,
+    interrupt: Arc<Mutex<Option<InterruptHandle>>>,
 }
 
 fn describe(err: &rusqlite::Error) -> DbError {
@@ -28,10 +34,10 @@ impl SqliteSession {
                 path.display()
             )));
         }
-        let path = path.to_path_buf();
+        let owned = path.to_path_buf();
         let conn = tokio::task::spawn_blocking(move || {
             Connection::open_with_flags(
-                &path,
+                &owned,
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
             )
         })
@@ -40,6 +46,9 @@ impl SqliteSession {
         .map_err(|e| describe(&e))?;
         let session = Self {
             conn: Arc::new(Mutex::new(conn)),
+            path: path.to_path_buf(),
+            exec: tokio::sync::Mutex::new(None),
+            interrupt: Arc::new(Mutex::new(None)),
         };
         // Reading the schema fails early for files that are not SQLite databases.
         session
@@ -137,7 +146,36 @@ impl SqliteSession {
         .await
     }
 
+    /// Handle that interrupts the statement running on the execution connection.
+    pub fn interrupt_slot(&self) -> Arc<Mutex<Option<InterruptHandle>>> {
+        Arc::clone(&self.interrupt)
+    }
+
+    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+        let mut exec = self.exec.lock().await;
+        if exec.is_none() {
+            let (worker, interrupt) = SqliteExec::open(self.path.clone()).await?;
+            *self
+                .interrupt
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(interrupt);
+            *exec = Some(worker);
+        }
+        match exec.as_ref() {
+            Some(exec) => exec.execute(sql, page_size).await,
+            None => Err(ExecError::new("no execution connection")),
+        }
+    }
+
+    pub async fn fetch(&self, page_size: usize) -> Result<Page, DbError> {
+        match self.exec.lock().await.as_ref() {
+            Some(exec) => exec.fetch(page_size).await,
+            None => Err(DbError("nothing has been executed yet".into())),
+        }
+    }
+
     pub async fn close(self) {
+        drop(self.exec.into_inner());
         let conn = self.conn;
         let _ = tokio::task::spawn_blocking(move || drop(conn)).await;
     }

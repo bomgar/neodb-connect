@@ -1,17 +1,26 @@
 //! PostgreSQL sessions via `tokio-postgres`.
 
+use super::pg_exec::PgExec;
+use super::result::{ExecError, Outcome, Page};
 use super::{Column, DbError, Relation, RelationKind};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::task::JoinHandle;
-use tokio_postgres::Client;
+use tokio_postgres::{CancelToken, Client};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct PgSession {
     client: Client,
     connection: JoinHandle<()>,
+    config: PostgresConfig,
+    password: Option<String>,
+    /// The execution connection, opened on first use and separate from the one
+    /// used for metadata, so browsing works while a result is open or a query runs.
+    exec: tokio::sync::Mutex<Option<PgExec>>,
+    cancel: Arc<Mutex<Option<CancelToken>>>,
 }
 
 /// Phrases a `tokio-postgres` error for users: the server's message when there
@@ -57,7 +66,7 @@ fn pg_config(config: &PostgresConfig, password: Option<&str>) -> tokio_postgres:
 
 /// TLS like libpq's `prefer`/`require`: encrypted, but certificates are not
 /// verified (`verify-full` is backlog).
-fn tls() -> Result<postgres_native_tls::MakeTlsConnector, DbError> {
+pub(super) fn tls() -> Result<postgres_native_tls::MakeTlsConnector, DbError> {
     let connector = native_tls::TlsConnector::builder()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
@@ -67,7 +76,10 @@ fn tls() -> Result<postgres_native_tls::MakeTlsConnector, DbError> {
 }
 
 impl PgSession {
-    pub async fn connect(config: &PostgresConfig, password: Option<&str>) -> Result<Self, DbError> {
+    async fn open(
+        config: &PostgresConfig,
+        password: Option<&str>,
+    ) -> Result<(Client, JoinHandle<()>), DbError> {
         let (client, connection) = pg_config(config, password)
             .connect(tls()?)
             .await
@@ -77,7 +89,49 @@ impl PgSession {
                 tracing::debug!("postgres connection ended: {err}");
             }
         });
-        Ok(Self { client, connection })
+        Ok((client, connection))
+    }
+
+    pub async fn connect(config: &PostgresConfig, password: Option<&str>) -> Result<Self, DbError> {
+        let (client, connection) = Self::open(config, password).await?;
+        Ok(Self {
+            client,
+            connection,
+            config: config.clone(),
+            password: password.map(str::to_owned),
+            exec: tokio::sync::Mutex::new(None),
+            cancel: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Handle that cancels the query running on the execution connection.
+    pub fn cancel_slot(&self) -> Arc<Mutex<Option<CancelToken>>> {
+        Arc::clone(&self.cancel)
+    }
+
+    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+        let mut exec = self.exec.lock().await;
+        if exec.as_ref().is_none_or(PgExec::is_closed) {
+            if let Some(old) = exec.take() {
+                old.close();
+            }
+            let (client, connection) = Self::open(&self.config, self.password.as_deref()).await?;
+            let fresh = PgExec::new(client, connection);
+            *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(fresh.cancel_token());
+            *exec = Some(fresh);
+        }
+        match exec.as_mut() {
+            Some(exec) => exec.execute(sql, page_size).await,
+            None => Err(ExecError::new("no execution connection")),
+        }
+    }
+
+    pub async fn fetch(&self, page_size: usize) -> Result<Page, DbError> {
+        match self.exec.lock().await.as_mut() {
+            Some(exec) => exec.fetch(page_size).await,
+            None => Err(DbError("nothing has been executed yet".into())),
+        }
     }
 
     async fn strings(
@@ -164,6 +218,9 @@ impl PgSession {
     pub fn close(self) {
         drop(self.client);
         self.connection.abort();
+        if let Some(exec) = self.exec.into_inner() {
+            exec.close();
+        }
     }
 }
 

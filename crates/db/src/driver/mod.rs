@@ -2,12 +2,22 @@
 //! (enum dispatch): adding an engine means adding a variant, and the compiler
 //! points at everything that needs handling.
 
+mod pg_exec;
 mod postgres;
+mod result;
 mod sqlite;
+mod sqlite_exec;
+
+pub use result::{
+    Cell, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_PAGE_SIZE, Outcome, Page, ResultColumn,
+    page_size,
+};
 
 use crate::config::PostgresConfig;
+use crate::split::Dialect;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A database error, already phrased for users.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,7 +77,7 @@ pub struct Column {
 
 /// An open connection to a database.
 pub enum Session {
-    Postgres(postgres::PgSession),
+    Postgres(Box<postgres::PgSession>),
     Sqlite(sqlite::SqliteSession),
 }
 
@@ -82,7 +92,7 @@ impl Session {
             ConnectTarget::Postgres { config, password } => {
                 postgres::PgSession::connect(config, password.as_deref())
                     .await
-                    .map(Self::Postgres)
+                    .map(|s| Self::Postgres(Box::new(s)))
             }
             ConnectTarget::Sqlite { path } => {
                 sqlite::SqliteSession::open(path).await.map(Self::Sqlite)
@@ -138,11 +148,88 @@ impl Session {
         }
     }
 
+    /// The session's SQL dialect.
+    #[must_use]
+    pub fn dialect(&self) -> Dialect {
+        match self {
+            Self::Postgres(_) => Dialect::Postgres,
+            Self::Sqlite(_) => Dialect::Sqlite,
+        }
+    }
+
+    /// Executes one statement on the session's execution connection and returns its
+    /// outcome; a result set comes with its first page of at most `page_size` rows
+    /// (clamped to `1..=MAX_PAGE_SIZE`). Running a statement closes the previously
+    /// open result. Statements autocommit unless the SQL itself opens a
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// The statement failed; the error may point at a position in `sql`.
+    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+        let page_size = result::page_size(page_size);
+        match self {
+            Self::Postgres(s) => s.execute(sql, page_size).await,
+            Self::Sqlite(s) => s.execute(sql, page_size).await,
+        }
+    }
+
+    /// Fetches the next page of the open result.
+    ///
+    /// # Errors
+    ///
+    /// No result is open (it was read to the end, or another statement ran), or
+    /// reading failed.
+    pub async fn fetch(&self, page_size: usize) -> Result<Page, DbError> {
+        let page_size = result::page_size(page_size);
+        match self {
+            Self::Postgres(s) => s.fetch(page_size).await,
+            Self::Sqlite(s) => s.fetch(page_size).await,
+        }
+    }
+
+    /// A handle that cancels the statement running on this session. It does not
+    /// borrow the session, so it can be used while a statement runs.
+    #[must_use]
+    pub fn canceller(&self) -> Canceller {
+        match self {
+            Self::Postgres(s) => Canceller::Postgres(s.cancel_slot()),
+            Self::Sqlite(s) => Canceller::Sqlite(s.interrupt_slot()),
+        }
+    }
+
     /// Closes the session.
     pub async fn close(self) {
         match self {
             Self::Postgres(s) => s.close(),
             Self::Sqlite(s) => s.close().await,
+        }
+    }
+}
+
+/// Cancels the statement running on a session (see [`Session::canceller`]).
+#[derive(Clone)]
+pub enum Canceller {
+    Postgres(Arc<Mutex<Option<tokio_postgres::CancelToken>>>),
+    Sqlite(Arc<Mutex<Option<rusqlite::InterruptHandle>>>),
+}
+
+impl Canceller {
+    /// Asks the database to stop the running statement. Does nothing when nothing
+    /// was executed yet; an open result is closed.
+    pub async fn cancel(&self) {
+        match self {
+            Self::Postgres(slot) => {
+                let token = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if let Some(token) = token {
+                    pg_exec::cancel(&token).await;
+                }
+            }
+            Self::Sqlite(slot) => {
+                if let Some(handle) = slot.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                    handle.interrupt();
+                }
+            }
         }
     }
 }

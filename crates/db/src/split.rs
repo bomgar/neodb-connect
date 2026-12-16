@@ -1,0 +1,502 @@
+//! Splitting SQL text into statements, aware of the dialect's quoting and comment
+//! rules. Positions are byte offsets into the input.
+
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+/// The SQL dialect, which decides quoting rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Dialect {
+    Postgres,
+    Sqlite,
+}
+
+/// One statement: `range` covers its text without surrounding whitespace and
+/// without the terminating `;`; `end` is where the statement ends including the
+/// `;` (if any), used to decide whether a cursor is "in" the statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statement {
+    pub range: Range<usize>,
+    pub end: usize,
+}
+
+impl Statement {
+    /// The statement's text in `source`.
+    #[must_use]
+    pub fn text<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.range.clone()]
+    }
+}
+
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+/// Lexer state shared by the splitter: walks the input and yields significant
+/// bytes (outside strings and comments) and keywords.
+struct Scanner<'a> {
+    s: &'a [u8],
+    dialect: Dialect,
+}
+
+/// What the scanner found at a position.
+enum Token {
+    /// A run of whitespace or a comment; skipped.
+    Trivia,
+    /// A string, quoted identifier or other atom that cannot contain `;`.
+    Atom,
+    /// A bare word (keyword or identifier).
+    Word(Range<usize>),
+    /// `;`
+    Semicolon,
+}
+
+impl Scanner<'_> {
+    /// Scans one token at `i`, returning it and the position after it.
+    fn token(&self, i: usize) -> (Token, usize) {
+        let s = self.s;
+        let b = s[i];
+        let next = s.get(i + 1).copied();
+        match b {
+            b';' => (Token::Semicolon, i + 1),
+            b if b.is_ascii_whitespace() => {
+                let mut j = i + 1;
+                while j < s.len() && s[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                (Token::Trivia, j)
+            }
+            b'-' if next == Some(b'-') => {
+                let mut j = i + 2;
+                while j < s.len() && s[j] != b'\n' {
+                    j += 1;
+                }
+                (Token::Trivia, j)
+            }
+            b'/' if next == Some(b'*') => (Token::Trivia, self.block_comment(i)),
+            b'\'' => (Token::Atom, self.quoted(i, b'\'', false)),
+            b'"' => (Token::Atom, self.quoted(i, b'"', false)),
+            b'`' if self.dialect == Dialect::Sqlite => (Token::Atom, self.quoted(i, b'`', false)),
+            b'[' if self.dialect == Dialect::Sqlite => {
+                let end = s[i + 1..]
+                    .iter()
+                    .position(|&c| c == b']')
+                    .map_or(s.len(), |p| i + 1 + p + 1);
+                (Token::Atom, end)
+            }
+            b'$' if self.dialect == Dialect::Postgres => match self.dollar_tag(i) {
+                Some(tag_end) => (Token::Atom, self.dollar_body(i, tag_end)),
+                None => (Token::Atom, i + 1),
+            },
+            b if is_ident(b) => {
+                let mut j = i + 1;
+                while j < s.len() && (is_ident(s[j]) || s[j] == b'$') {
+                    j += 1;
+                }
+                // PostgreSQL escape strings: E'...' with backslash escapes.
+                if self.dialect == Dialect::Postgres
+                    && j == i + 1
+                    && matches!(b, b'e' | b'E')
+                    && s.get(j) == Some(&b'\'')
+                {
+                    return (Token::Atom, self.quoted(j, b'\'', true));
+                }
+                (Token::Word(i..j), j)
+            }
+            _ => (Token::Atom, i + 1),
+        }
+    }
+
+    /// End of a quoted run starting at `i` (doubled quotes escape; with
+    /// `backslash`, `\` escapes too). Unterminated runs end at the input's end.
+    fn quoted(&self, i: usize, quote: u8, backslash: bool) -> usize {
+        let s = self.s;
+        let mut j = i + 1;
+        while j < s.len() {
+            match s[j] {
+                b'\\' if backslash => j += 2,
+                c if c == quote => {
+                    if s.get(j + 1) == Some(&quote) {
+                        j += 2;
+                    } else {
+                        return j + 1;
+                    }
+                }
+                _ => j += 1,
+            }
+        }
+        s.len()
+    }
+
+    /// End of a block comment starting at `i`; PostgreSQL nests them.
+    fn block_comment(&self, i: usize) -> usize {
+        let s = self.s;
+        let nests = self.dialect == Dialect::Postgres;
+        let mut depth = 1;
+        let mut j = i + 2;
+        while j < s.len() {
+            if s[j] == b'*' && s.get(j + 1) == Some(&b'/') {
+                depth -= 1;
+                j += 2;
+                if depth == 0 || !nests {
+                    return j;
+                }
+            } else if nests && s[j] == b'/' && s.get(j + 1) == Some(&b'*') {
+                depth += 1;
+                j += 2;
+            } else {
+                j += 1;
+            }
+        }
+        s.len()
+    }
+
+    /// If a dollar-quote tag (`$$` or `$tag$`) starts at `i`, the position after it.
+    fn dollar_tag(&self, i: usize) -> Option<usize> {
+        let s = self.s;
+        let mut j = i + 1;
+        if s.get(j).is_some_and(u8::is_ascii_digit) {
+            return None; // $1 is a parameter.
+        }
+        while j < s.len() && is_ident(s[j]) {
+            j += 1;
+        }
+        (s.get(j) == Some(&b'$')).then_some(j + 1)
+    }
+
+    /// End of a dollar-quoted body whose tag is `s[i..tag_end]`.
+    fn dollar_body(&self, i: usize, tag_end: usize) -> usize {
+        let tag = &self.s[i..tag_end];
+        self.s[tag_end..]
+            .windows(tag.len())
+            .position(|w| w == tag)
+            .map_or(self.s.len(), |p| tag_end + p + tag.len())
+    }
+}
+
+/// Tracks whether we are inside a compound body (`CREATE TRIGGER ... BEGIN ... END`
+/// in SQLite, `BEGIN ATOMIC ... END` in PostgreSQL) where `;` does not end the
+/// statement.
+#[derive(Default)]
+struct Block {
+    /// The first words of the statement, uppercased (enough to recognise it).
+    head: Vec<String>,
+    /// Statement is one that can have a body.
+    compound: bool,
+    depth: usize,
+    previous: String,
+}
+
+impl Block {
+    fn word(&mut self, word: &str, dialect: Dialect) {
+        let upper = word.to_ascii_uppercase();
+        if self.head.len() < 6 {
+            self.head.push(upper.clone());
+            self.compound = match dialect {
+                Dialect::Sqlite => {
+                    self.head.first().is_some_and(|w| w == "CREATE")
+                        && self.head.iter().any(|w| w == "TRIGGER")
+                }
+                Dialect::Postgres => {
+                    self.head.first().is_some_and(|w| w == "CREATE")
+                        && self
+                            .head
+                            .iter()
+                            .any(|w| w == "FUNCTION" || w == "PROCEDURE")
+                }
+            };
+        }
+        if self.compound {
+            let opens = match dialect {
+                Dialect::Sqlite => upper == "BEGIN" || (self.depth > 0 && upper == "CASE"),
+                Dialect::Postgres => {
+                    (upper == "ATOMIC" && self.previous == "BEGIN")
+                        || (self.depth > 0 && upper == "CASE")
+                }
+            };
+            if opens {
+                self.depth += 1;
+            } else if upper == "END" && self.depth > 0 {
+                self.depth -= 1;
+            }
+        }
+        self.previous = upper;
+    }
+}
+
+/// Splits `sql` into statements. Empty statements and statements that consist only
+/// of comments are dropped.
+#[must_use]
+pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
+    let scanner = Scanner {
+        s: sql.as_bytes(),
+        dialect,
+    };
+    let mut statements = Vec::new();
+    let mut start: Option<usize> = None; // First significant byte of the current statement.
+    let mut last = 0; // End of the last significant token.
+    let mut block = Block::default();
+    let mut i = 0;
+    while i < sql.len() {
+        let (token, next) = scanner.token(i);
+        match token {
+            Token::Trivia => {}
+            Token::Semicolon if block.depth == 0 => {
+                if let Some(s) = start.take() {
+                    statements.push(Statement {
+                        range: s..last,
+                        end: next,
+                    });
+                }
+                block = Block::default();
+            }
+            Token::Semicolon => last = next,
+            Token::Atom => {
+                start.get_or_insert(i);
+                last = next;
+            }
+            Token::Word(range) => {
+                start.get_or_insert(i);
+                last = next;
+                block.word(&sql[range], dialect);
+            }
+        }
+        i = next;
+    }
+    if let Some(s) = start {
+        statements.push(Statement {
+            range: s..last,
+            end: last,
+        });
+    }
+    statements
+}
+
+#[allow(clippy::naive_bytecount)] // Statements are short; not worth a dependency.
+fn line_of(sql: &str, offset: usize) -> usize {
+    sql.as_bytes()[..offset.min(sql.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+}
+
+/// The statement at byte `offset` (a cursor): the one containing it (up to and
+/// including its `;`); otherwise one that ends earlier on the same line, or starts
+/// later on the same line. `None` when the cursor is between statements on a line
+/// of its own.
+#[must_use]
+pub fn statement_at(sql: &str, statements: &[Statement], offset: usize) -> Option<usize> {
+    if let Some(i) = statements
+        .iter()
+        .position(|s| s.range.start <= offset && offset <= s.end)
+    {
+        return Some(i);
+    }
+    let line = line_of(sql, offset);
+    statements
+        .iter()
+        .rposition(|s| s.end <= offset && line_of(sql, s.end) == line)
+        .or_else(|| {
+            statements
+                .iter()
+                .position(|s| s.range.start > offset && line_of(sql, s.range.start) == line)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(sql: &str, dialect: Dialect) -> Vec<&str> {
+        split(sql, dialect).iter().map(|s| s.text(sql)).collect()
+    }
+
+    #[test]
+    fn splits_on_semicolons_and_trims() {
+        assert_eq!(
+            texts("  select 1;\n\nselect 2 ;select 3", Dialect::Postgres),
+            ["select 1", "select 2", "select 3"]
+        );
+    }
+
+    #[test]
+    fn records_ranges_and_ends() {
+        let sql = "select 1;  select 2";
+        let statements = split(sql, Dialect::Sqlite);
+        assert_eq!(
+            statements,
+            [
+                Statement {
+                    range: 0..8,
+                    end: 9
+                },
+                Statement {
+                    range: 11..19,
+                    end: 19
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn drops_empty_and_comment_only_statements() {
+        assert_eq!(
+            texts(";; -- only a comment\n; /* block */ ;\n", Dialect::Postgres),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn keeps_comments_inside_and_leading_comments_out() {
+        assert_eq!(
+            texts(
+                "-- header\nselect 1 -- trailing ; not a split\n;",
+                Dialect::Sqlite
+            ),
+            ["select 1"]
+        );
+        assert_eq!(
+            texts("select /* ; */ 1;", Dialect::Sqlite),
+            ["select /* ; */ 1"]
+        );
+    }
+
+    #[test]
+    fn semicolons_in_strings_and_identifiers_do_not_split() {
+        let sql = r#"select 'a;b', 'it''s;', "x;y" from t; select 2"#;
+        assert_eq!(
+            texts(sql, Dialect::Postgres),
+            [r#"select 'a;b', 'it''s;', "x;y" from t"#, "select 2"]
+        );
+    }
+
+    #[test]
+    fn sqlite_brackets_and_backticks() {
+        assert_eq!(
+            texts("select [a;b], `c;d` from t; select 2", Dialect::Sqlite),
+            ["select [a;b], `c;d` from t", "select 2"]
+        );
+        // In PostgreSQL brackets are array syntax, not quotes.
+        assert_eq!(
+            texts("select a[1]; select 2", Dialect::Postgres),
+            ["select a[1]", "select 2"]
+        );
+    }
+
+    #[test]
+    fn postgres_escape_strings() {
+        assert_eq!(
+            texts(r"select E'a\';b'; select 2", Dialect::Postgres),
+            [r"select E'a\';b'", "select 2"]
+        );
+        // SQLite has no escape strings: the backslash is literal.
+        assert_eq!(
+            texts(r"select 'a\'; select 2", Dialect::Sqlite),
+            [r"select 'a\'", "select 2"]
+        );
+    }
+
+    #[test]
+    fn postgres_dollar_quoting() {
+        let sql = "create function f() returns int as $$ select 1; $$ language sql;\n\
+                   do $body$ begin perform 1; end $body$;\nselect $1, a$b from t";
+        assert_eq!(
+            texts(sql, Dialect::Postgres),
+            [
+                "create function f() returns int as $$ select 1; $$ language sql",
+                "do $body$ begin perform 1; end $body$",
+                "select $1, a$b from t"
+            ]
+        );
+    }
+
+    #[test]
+    fn postgres_nested_block_comments() {
+        assert_eq!(
+            texts("select /* a /* b; */ c; */ 1; select 2", Dialect::Postgres),
+            ["select /* a /* b; */ c; */ 1", "select 2"]
+        );
+    }
+
+    #[test]
+    fn postgres_begin_atomic_bodies() {
+        let sql = "create procedure p() language sql begin atomic \
+                   insert into t values (case when true then 1 end); select 1; end;\n\
+                   begin; commit;";
+        assert_eq!(
+            texts(sql, Dialect::Postgres),
+            [
+                "create procedure p() language sql begin atomic \
+                 insert into t values (case when true then 1 end); select 1; end",
+                "begin",
+                "commit"
+            ]
+        );
+    }
+
+    #[test]
+    fn sqlite_trigger_bodies() {
+        let sql = "create temp trigger tr after insert on t begin\n  \
+                   update t set n = case when new.n > 0 then 1 else 0 end;\n  \
+                   delete from u;\nend;\nbegin transaction; commit;";
+        assert_eq!(
+            texts(sql, Dialect::Sqlite),
+            [
+                "create temp trigger tr after insert on t begin\n  \
+                 update t set n = case when new.n > 0 then 1 else 0 end;\n  \
+                 delete from u;\nend",
+                "begin transaction",
+                "commit"
+            ]
+        );
+    }
+
+    #[test]
+    fn unterminated_quotes_run_to_the_end() {
+        assert_eq!(
+            texts("select 'abc; select 2", Dialect::Postgres),
+            ["select 'abc; select 2"]
+        );
+        // An unterminated comment is still a comment, not statement text.
+        assert_eq!(
+            texts("select /* open; select 2", Dialect::Sqlite),
+            ["select"]
+        );
+        assert_eq!(
+            texts("select $x$ a; b", Dialect::Postgres),
+            ["select $x$ a; b"]
+        );
+        assert_eq!(texts("select [a; b", Dialect::Sqlite), ["select [a; b"]);
+    }
+
+    #[test]
+    fn non_ascii_text() {
+        assert_eq!(
+            texts("select 'ä;ö', ünïcode from t; select 2", Dialect::Postgres),
+            ["select 'ä;ö', ünïcode from t", "select 2"]
+        );
+    }
+
+    #[test]
+    fn statement_at_cursor() {
+        let sql = "select 1;  select 2;\n\nselect 3\n  from t;\n";
+        let statements = split(sql, Dialect::Postgres);
+        let at = |offset| statement_at(sql, &statements, offset);
+        assert_eq!(at(0), Some(0));
+        assert_eq!(at(8), Some(0), "on the semicolon");
+        assert_eq!(at(10), Some(0), "after the statement on the same line");
+        assert_eq!(at(11), Some(1));
+        assert_eq!(at(20), Some(1), "end of line after the second statement");
+        assert_eq!(at(21), None, "empty line between statements");
+        assert_eq!(at(sql.find("from").unwrap()), Some(2), "continuation line");
+        assert_eq!(at(sql.len()), None, "empty last line");
+        let indented = "   select 1;";
+        let statements = split(indented, Dialect::Postgres);
+        assert_eq!(
+            statement_at(indented, &statements, 0),
+            Some(0),
+            "before it on the line"
+        );
+    }
+}

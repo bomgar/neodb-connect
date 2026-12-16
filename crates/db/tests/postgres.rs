@@ -5,8 +5,12 @@
 //! `POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`).
 
 use neodb_db::config::{PasswordSource, PostgresConfig, SslMode};
-use neodb_db::driver::{Column, ConnectTarget, Relation, RelationKind, Session, test_connection};
+use neodb_db::driver::{
+    Column, ColumnKind, ConnectTarget, Outcome, Page, Relation, RelationKind, ResultColumn,
+    Session, test_connection,
+};
 use std::str::FromStr;
+use std::time::Duration;
 
 fn target() -> Option<(PostgresConfig, Option<String>)> {
     let url = std::env::var("NEODB_TEST_POSTGRES_URL").ok()?;
@@ -47,30 +51,16 @@ async fn reads_metadata() {
     let target = ConnectTarget::Postgres { config, password };
     let schema = format!("neodb_test_{}", std::process::id());
     let session = Session::connect(&target).await.unwrap();
-    // Set up through a second, raw connection-less path: the driver has no
-    // execute API yet (Epic 04), so use tokio-postgres directly.
-    let ConnectTarget::Postgres { config, password } = &target else {
-        unreachable!()
-    };
-    let mut raw = tokio_postgres::Config::new();
-    raw.host(&config.host)
-        .port(config.port)
-        .dbname(&config.database)
-        .user(&config.user);
-    if let Some(p) = password {
-        raw.password(p);
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.users (id bigint primary key, name text not null, note varchar(20))"
+        ),
+        format!("create view {schema}.active as select id from {schema}.users"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
     }
-    let (client, conn) = raw.connect(tokio_postgres::NoTls).await.unwrap();
-    tokio::spawn(conn);
-    client
-        .batch_execute(&format!(
-            "drop schema if exists {schema} cascade;
-             create schema {schema};
-             create table {schema}.users (id bigint primary key, name text not null, note varchar(20));
-             create view {schema}.active as select id from {schema}.users;"
-        ))
-        .await
-        .unwrap();
 
     assert!(
         session
@@ -122,11 +112,11 @@ async fn reads_metadata() {
             },
         ]
     );
-    session.close().await;
-    client
-        .batch_execute(&format!("drop schema {schema} cascade"))
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
         .await
         .unwrap();
+    session.close().await;
 }
 
 #[tokio::test]
@@ -147,4 +137,201 @@ async fn test_connection_reports_version() {
         .await
         .unwrap();
     assert!(version.starts_with("PostgreSQL "), "{version}");
+}
+
+async fn connect() -> Option<Session> {
+    let (config, password) = target()?;
+    Some(
+        Session::connect(&ConnectTarget::Postgres { config, password })
+            .await
+            .unwrap(),
+    )
+}
+
+macro_rules! require_session {
+    () => {
+        match connect().await {
+            Some(s) => s,
+            None => {
+                eprintln!("skipped: NEODB_TEST_POSTGRES_URL is not set");
+                return;
+            }
+        }
+    };
+}
+
+fn rows(outcome: Outcome) -> (Vec<ResultColumn>, Page) {
+    match outcome {
+        Outcome::Rows { columns, page } => (columns, page),
+        Outcome::Done { .. } => panic!("expected rows, got {outcome:?}"),
+    }
+}
+
+fn cells(row: &[Option<String>]) -> Vec<Option<&str>> {
+    row.iter().map(Option::as_deref).collect()
+}
+
+#[tokio::test]
+async fn selects_typed_values_as_text() {
+    let session = require_session!();
+    let (columns, page) = rows(
+        session
+            .execute(
+                "select 1::int4 as i, 12345678901234567890::numeric as big, true as yes, \
+                 '{\"a\": [1]}'::jsonb as doc, '\\x0aff'::bytea as bin, \
+                 '2026-01-02 03:04:05+00'::timestamptz at time zone 'UTC' as ts, \
+                 'text' as t, null::text as nothing, array[1,2] as arr",
+                10,
+            )
+            .await
+            .unwrap(),
+    );
+    let described: Vec<(&str, &str, ColumnKind)> = columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.data_type.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        described,
+        [
+            ("i", "int4", ColumnKind::Number),
+            ("big", "numeric", ColumnKind::Number),
+            ("yes", "bool", ColumnKind::Bool),
+            ("doc", "jsonb", ColumnKind::Json),
+            ("bin", "bytea", ColumnKind::Binary),
+            ("ts", "timestamp", ColumnKind::Temporal),
+            ("t", "text", ColumnKind::Text),
+            ("nothing", "text", ColumnKind::Text),
+            ("arr", "_int4", ColumnKind::Text),
+        ]
+    );
+    assert_eq!(
+        cells(&page.rows[0]),
+        [
+            Some("1"),
+            Some("12345678901234567890"),
+            Some("true"),
+            Some("{\"a\": [1]}"),
+            Some("\\x0aff"),
+            Some("2026-01-02 03:04:05"),
+            Some("text"),
+            None,
+            Some("{1,2}"),
+        ]
+    );
+    assert!(!page.more);
+}
+
+#[tokio::test]
+async fn statements_without_results_and_transactions() {
+    let session = require_session!();
+    let table = format!("neodb_exec_{}", std::process::id());
+    assert_eq!(
+        session
+            .execute(&format!("create temp table {table} (x int)"), 10)
+            .await
+            .unwrap(),
+        Outcome::Done {
+            command: "CREATE".into(),
+            rows_affected: None
+        }
+    );
+    assert_eq!(
+        session
+            .execute(&format!("insert into {table} values (1), (2), (3)"), 10)
+            .await
+            .unwrap(),
+        Outcome::Done {
+            command: "INSERT".into(),
+            rows_affected: Some(3)
+        }
+    );
+    session.execute("begin", 10).await.unwrap();
+    session
+        .execute(&format!("delete from {table}"), 10)
+        .await
+        .unwrap();
+    session.execute("rollback", 10).await.unwrap();
+    let (_, page) = rows(
+        session
+            .execute(&format!("select count(*) from {table}"), 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(cells(&page.rows[0]), [Some("3")]);
+}
+
+#[tokio::test]
+async fn pages_through_large_results() {
+    let session = require_session!();
+    let (_, first) = rows(
+        session
+            .execute("select n from generate_series(1, 1200) n", 500)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(first.rows.len(), 500);
+    assert!(first.more);
+    // Metadata uses its own connection, so it works while the result is open.
+    let schemas = session.schemas().await.unwrap();
+    assert!(schemas.iter().any(|s| s == "public"), "{schemas:?}");
+    let second = session.fetch(500).await.unwrap();
+    assert_eq!(cells(&second.rows[0]), [Some("501")]);
+    let third = session.fetch(500).await.unwrap();
+    assert_eq!(third.rows.len(), 200);
+    assert!(!third.more);
+    assert!(session.fetch(500).await.is_err());
+}
+
+#[tokio::test]
+async fn running_a_statement_closes_a_huge_open_result() {
+    let session = require_session!();
+    // Far more rows than are ever read: closing must not read them all.
+    let (_, page) = rows(
+        session
+            .execute("select n from generate_series(1, 100000000) n", 100)
+            .await
+            .unwrap(),
+    );
+    assert!(page.more);
+    let next = tokio::time::timeout(Duration::from_secs(20), session.execute("select 2", 10))
+        .await
+        .expect("closing the open result is quick")
+        .unwrap();
+    assert_eq!(cells(&rows(next).1.rows[0]), [Some("2")]);
+    assert!(session.fetch(10).await.is_err());
+}
+
+#[tokio::test]
+async fn errors_point_at_the_position() {
+    let session = require_session!();
+    let sql = "select ä, * frm pg_class";
+    let err = session.execute(sql, 10).await.unwrap_err();
+    assert!(err.message.contains("syntax error"), "{err}");
+    assert_eq!(err.position, sql.find("frm"));
+    let err = session.execute("select 1/0", 10).await.unwrap_err();
+    assert!(err.message.contains("division by zero"), "{err}");
+    // The session still works.
+    assert!(session.execute("select 1", 10).await.is_ok());
+}
+
+#[tokio::test]
+async fn cancels_a_running_statement() {
+    let session = std::sync::Arc::new(require_session!());
+    session.canceller().cancel().await; // Nothing executed yet: no-op.
+    session.execute("select 1", 1).await.unwrap();
+    let canceller = session.canceller();
+    let running = {
+        let session = std::sync::Arc::clone(&session);
+        tokio::spawn(async move { session.execute("select pg_sleep(30)", 10).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    canceller.cancel().await;
+    let err = tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("cancelled in time")
+        .unwrap()
+        .unwrap_err();
+    assert!(err.message.contains("cancel"), "{err}");
+    assert!(session.execute("select 1", 1).await.is_ok());
+    assert_eq!(session.dialect(), neodb_db::split::Dialect::Postgres);
 }

@@ -7,10 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+futures-util = "0.3.34"
 keyring-core = "1.1.0"
 native-tls = "0.2.18"
 postgres-native-tls = "0.5.3"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "column_decltype"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt", "sync", "time", "macros"] }

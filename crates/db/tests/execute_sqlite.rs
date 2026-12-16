@@ -1,0 +1,247 @@
+//! Executing SQL on a real SQLite database.
+
+use neodb_db::driver::{ColumnKind, ConnectTarget, Outcome, Page, ResultColumn, Session};
+use std::time::Duration;
+
+async fn session(dir: &tempfile::TempDir) -> Session {
+    let path = dir.path().join("exec.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "create table items (id integer primary key, name text, price real, data blob,
+                             meta json, created datetime);
+         insert into items values (1, 'one', 1.5, x'0aff', '{\"a\":1}', '2026-01-02 03:04:05'),
+                                  (2, null, 2.0, null, null, null);
+         create table numbers (n integer);
+         with recursive s(n) as (select 1 union all select n + 1 from s where n < 1200)
+         insert into numbers select n from s;",
+    )
+    .unwrap();
+    drop(conn);
+    Session::connect(&ConnectTarget::Sqlite { path })
+        .await
+        .unwrap()
+}
+
+fn rows(outcome: Outcome) -> (Vec<ResultColumn>, Page) {
+    match outcome {
+        Outcome::Rows { columns, page } => (columns, page),
+        Outcome::Done { .. } => panic!("expected rows, got {outcome:?}"),
+    }
+}
+
+fn cells(row: &[Option<String>]) -> Vec<Option<&str>> {
+    row.iter().map(Option::as_deref).collect()
+}
+
+#[tokio::test]
+async fn selects_typed_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let (columns, page) = rows(
+        session
+            .execute("select *, 40 + 2 as answer from items order by id", 100)
+            .await
+            .unwrap(),
+    );
+    let described: Vec<(&str, &str, ColumnKind)> = columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.data_type.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        described,
+        [
+            ("id", "integer", ColumnKind::Number),
+            ("name", "text", ColumnKind::Text),
+            ("price", "real", ColumnKind::Number),
+            ("data", "blob", ColumnKind::Binary),
+            ("meta", "json", ColumnKind::Json),
+            ("created", "datetime", ColumnKind::Temporal),
+            ("answer", "", ColumnKind::Number),
+        ]
+    );
+    assert!(!page.more);
+    assert_eq!(
+        cells(&page.rows[0]),
+        [
+            Some("1"),
+            Some("one"),
+            Some("1.5"),
+            Some("\\x0aff"),
+            Some("{\"a\":1}"),
+            Some("2026-01-02 03:04:05"),
+            Some("42")
+        ]
+    );
+    assert_eq!(
+        cells(&page.rows[1]),
+        [Some("2"), None, Some("2.0"), None, None, None, Some("42")]
+    );
+}
+
+#[tokio::test]
+async fn statements_without_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    assert_eq!(
+        session.execute("create table t (x int)", 10).await.unwrap(),
+        Outcome::Done {
+            command: "CREATE".into(),
+            rows_affected: None
+        }
+    );
+    assert_eq!(
+        session
+            .execute("insert into t values (1), (2), (3)", 10)
+            .await
+            .unwrap(),
+        Outcome::Done {
+            command: "INSERT".into(),
+            rows_affected: Some(3)
+        }
+    );
+    assert_eq!(
+        session
+            .execute("update t set x = x + 1 where x > 1", 10)
+            .await
+            .unwrap(),
+        Outcome::Done {
+            command: "UPDATE".into(),
+            rows_affected: Some(2)
+        }
+    );
+}
+
+#[tokio::test]
+async fn pages_through_large_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let (columns, first) = rows(
+        session
+            .execute("select n from numbers order by n", 500)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(columns[0].kind, ColumnKind::Number);
+    assert_eq!(first.rows.len(), 500);
+    assert!(first.more);
+    assert_eq!(cells(&first.rows[499]), [Some("500")]);
+    // Browsing metadata does not disturb the open result.
+    let relations = session.relations("main").await.unwrap();
+    assert!(
+        relations.iter().any(|r| r.name == "numbers"),
+        "{relations:?}"
+    );
+    let second = session.fetch(500).await.unwrap();
+    assert_eq!(cells(&second.rows[0]), [Some("501")]);
+    assert!(second.more);
+    let third = session.fetch(500).await.unwrap();
+    assert_eq!(third.rows.len(), 200);
+    assert!(!third.more);
+    assert_eq!(cells(&third.rows[199]), [Some("1200")]);
+    let err = session.fetch(500).await.unwrap_err();
+    assert!(err.0.contains("closed"), "{err}");
+}
+
+#[tokio::test]
+async fn exact_page_boundary_has_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let (_, page) = rows(
+        session
+            .execute("select n from numbers where n <= 10", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(page.rows.len(), 10);
+    assert!(!page.more);
+}
+
+#[tokio::test]
+async fn running_a_statement_closes_the_open_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let (_, page) = rows(session.execute("select n from numbers", 10).await.unwrap());
+    assert!(page.more);
+    session.execute("select 1", 10).await.unwrap();
+    let err = session.fetch(10).await.unwrap_err();
+    assert!(err.0.contains("closed"), "{err}");
+}
+
+#[tokio::test]
+async fn fetch_before_any_execution_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    assert!(session.fetch(10).await.is_err());
+}
+
+#[tokio::test]
+async fn syntax_errors_point_at_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let sql = "select * frm items";
+    let err = session.execute(sql, 10).await.unwrap_err();
+    assert!(err.message.contains("syntax error"), "{err}");
+    assert_eq!(err.position, sql.find("frm"));
+    let err = session
+        .execute("select * from missing", 10)
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("no such table"), "{err}");
+}
+
+#[tokio::test]
+async fn explicit_transactions_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    session.execute("begin", 10).await.unwrap();
+    session.execute("delete from numbers", 10).await.unwrap();
+    session.execute("rollback", 10).await.unwrap();
+    let (_, page) = rows(
+        session
+            .execute("select count(*) from numbers", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(cells(&page.rows[0]), [Some("1200")]);
+}
+
+#[tokio::test]
+async fn cancels_a_running_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = std::sync::Arc::new(session(&dir).await);
+    // Nothing executed yet: cancelling is a no-op.
+    session.canceller().cancel().await;
+    session.execute("select 1", 1).await.unwrap();
+    let canceller = session.canceller();
+    let running = {
+        let session = std::sync::Arc::clone(&session);
+        tokio::spawn(async move {
+            session
+                .execute(
+                    "with recursive s(n) as (select 1 union all select n + 1 from s) \
+                     select count(*) from s",
+                    10,
+                )
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    canceller.cancel().await;
+    let err = tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("cancelled in time")
+        .unwrap()
+        .unwrap_err();
+    assert!(err.message.contains("interrupt"), "{err}");
+    // The session is usable afterwards.
+    let (_, page) = rows(session.execute("select 7", 1).await.unwrap());
+    assert_eq!(cells(&page.rows[0]), [Some("7")]);
+}
+
+#[tokio::test]
+async fn dialect_is_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    assert_eq!(session.dialect(), neodb_db::split::Dialect::Sqlite);
+    session.close().await;
+}

@@ -1,7 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { installErrorForwarding } from "./errorForwarding";
 import "./styles.css";
+
+installErrorForwarding();
 
 const root = document.getElementById("root");
 if (!root) {

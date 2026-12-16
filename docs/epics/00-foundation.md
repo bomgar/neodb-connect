@@ -60,7 +60,7 @@ Each slice ends in something runnable and is committed separately.
 - [x] Slice 1 — Scaffold
 - [x] Slice 2 — Quality gate (Rust 85% / frontend 100% line coverage at completion)
 - [x] Slice 3 — Layout
-- [ ] Slice 4 — Config & working directory
+- [x] Slice 4 — Config & working directory (Rust 93% / frontend 100%)
 - [ ] Slice 5 — CI
 
 ## Validation (demo)
@@ -90,7 +90,7 @@ _none — ready to implement_
 - CI: **GitHub Actions**, Linux + macOS; public repository (free macOS runners).
 - Coverage reporting: **CI job summary** only.
 - Task runner: **`just`** (single entry point for run/check/test/coverage).
-- Rust `rust-version` tracks current stable (1.97): an app has no reason to support old
+- Rust `rust-version` tracks current stable (now 1.100): an app has no reason to support old
   compilers, and an old MSRV made the resolver hold back dependencies.
 - Node 24 pinned via `.node-version` (Vite 8 needs ≥ 22.12).
 - Backend logging via `tracing`, filter from `NEODB_LOG`, invalid values fall back to
@@ -103,4 +103,8 @@ _none — ready to implement_
   `XDG_CONFIG_HOME` / `XDG_DATA_HOME` respected.
 - Config is read **once at startup**; changes need a restart.
 - One-off override via **`NEODB_WORKING_DIR`** env var only (no CLI flag).
+- Config rejects unknown keys (typos surface as a visible problem). `working_dir`
+  must be absolute or `~/...`; anything else is reported and the default is used.
+- Tauri keeps webview data in `$XDG_DATA_HOME/dev.neodb.connect` (from the bundle
+  identifier), separate from our working directory.
 - Minimum Neovim version: **0.13** (recorded here, enforced in Epic 01).

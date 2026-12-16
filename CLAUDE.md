@@ -85,11 +85,14 @@ under version control:
 ```
 Cargo.toml          # Rust workspace (members: crates/*); shared lints
 crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connect_lib`)
+  src/lib.rs        # startup glue only; commands.rs = Tauri commands (thin wrappers)
+  src/{paths,config,workspace,logging}.rs  # tested logic
   tauri.conf.json   # Tauri config; frontend dist = ui/dist
   capabilities/     # Tauri permission sets
 package.json        # frontend deps + scripts (pnpm); vite.config.ts, tsconfig.json at root
 ui/                 # React + TypeScript frontend (Vite root)
-  src/
+  src/backend.ts    # the only place that calls Tauri commands (typed wrappers)
+  src/test/         # test setup and fixtures
 docs/epics/         # the plan
 justfile            # single entry point for all tasks
 ```
@@ -133,5 +136,7 @@ just check          # everything CI runs — run before committing
 ```
 
 Logging: `NEODB_LOG=debug just dev` (tracing directive syntax, default `info`).
+Sandbox a dev run: `XDG_CONFIG_HOME=/tmp/x/cfg XDG_DATA_HOME=/tmp/x/data just dev`, or
+just `NEODB_WORKING_DIR=/tmp/demo just dev` to only redirect the working directory.
 Rust coverage exclusions are listed with reasons in the `justfile`; frontend ones in
 `vite.config.ts`.

@@ -1,0 +1,291 @@
+//! Resolves the central working directory at startup.
+//!
+//! Precedence: `NEODB_WORKING_DIR` env var > `working_dir` in the config > the data
+//! directory (`~/.local/share/neodb-connect`). Problems (invalid config, unusable
+//! paths) never stop the app: they fall back to the default and are collected so the
+//! UI can show them.
+
+use crate::config::{self, AppConfig};
+use crate::paths::{self, BaseDirs, NoHomeDir};
+use serde::Serialize;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Environment variable that overrides the working directory for one run.
+pub const WORKING_DIR_ENV: &str = "NEODB_WORKING_DIR";
+
+/// Where the working directory setting came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkingDirSource {
+    Default,
+    Config,
+    Env,
+}
+
+/// The resolved workspace, as sent to the frontend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInfo {
+    /// Working directory for display (`~` abbreviated).
+    pub working_dir: String,
+    /// Absolute working directory.
+    pub working_dir_path: PathBuf,
+    pub working_dir_source: WorkingDirSource,
+    /// Config file location for display (`~` abbreviated), whether it exists or not.
+    pub config_file: String,
+    /// Human-readable problems found while resolving; empty when all is well.
+    pub problems: Vec<String>,
+}
+
+impl WorkspaceInfo {
+    /// Window title showing the working directory.
+    #[must_use]
+    pub fn window_title(&self) -> String {
+        format!("neodb-connect — {}", self.working_dir)
+    }
+}
+
+/// Resolves the working directory from already-loaded inputs. Does not touch disk.
+#[must_use]
+pub fn resolve(
+    dirs: &BaseDirs,
+    config: &AppConfig,
+    env_override: Option<OsString>,
+    problems: &mut Vec<String>,
+) -> (PathBuf, WorkingDirSource) {
+    let candidates = [
+        (
+            env_override.and_then(|v| v.into_string().ok()),
+            WorkingDirSource::Env,
+            WORKING_DIR_ENV,
+        ),
+        (
+            config.working_dir.clone(),
+            WorkingDirSource::Config,
+            "working_dir in config",
+        ),
+    ];
+    for (raw, source, origin) in candidates {
+        let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else {
+            continue;
+        };
+        let path = paths::expand_home(raw.trim(), &dirs.home);
+        if path.is_absolute() {
+            return (path, source);
+        }
+        problems.push(format!(
+            "{origin} must be an absolute path or start with ~/, got {raw:?}; ignoring it"
+        ));
+    }
+    (dirs.data.clone(), WorkingDirSource::Default)
+}
+
+/// Creates `dir` if needed; failures are recorded as a problem.
+pub fn ensure_dir(dir: &Path, problems: &mut Vec<String>) {
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        problems.push(format!(
+            "cannot create working directory {}: {err}",
+            dir.display()
+        ));
+    }
+}
+
+/// Full startup resolution: base dirs, config file, override, directory creation.
+///
+/// # Errors
+///
+/// Fails only if the home directory cannot be determined.
+pub fn load(var: impl Fn(&str) -> Option<OsString>) -> Result<WorkspaceInfo, NoHomeDir> {
+    let dirs = BaseDirs::from_env(&var)?;
+    let config_file = dirs.config_file();
+    let loaded = config::load(&config_file);
+    let mut problems: Vec<String> = loaded.problem.into_iter().collect();
+    let (working_dir, source) = resolve(&dirs, &loaded.config, var(WORKING_DIR_ENV), &mut problems);
+    ensure_dir(&working_dir, &mut problems);
+    Ok(WorkspaceInfo {
+        working_dir: paths::display_path(&working_dir, &dirs.home),
+        working_dir_path: working_dir,
+        working_dir_source: source,
+        config_file: paths::display_path(&config_file, &dirs.home),
+        problems,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn dirs() -> BaseDirs {
+        BaseDirs::from_env(|k| (k == "HOME").then(|| OsString::from("/home/u"))).unwrap()
+    }
+
+    fn config(working_dir: Option<&str>) -> AppConfig {
+        AppConfig {
+            working_dir: working_dir.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn defaults_to_data_dir() {
+        let mut problems = vec![];
+        let (dir, source) = resolve(&dirs(), &config(None), None, &mut problems);
+        assert_eq!(dir, PathBuf::from("/home/u/.local/share/neodb-connect"));
+        assert_eq!(source, WorkingDirSource::Default);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn config_value_with_tilde() {
+        let mut problems = vec![];
+        let (dir, source) = resolve(&dirs(), &config(Some(" ~/dbs ")), None, &mut problems);
+        assert_eq!(dir, PathBuf::from("/home/u/dbs"));
+        assert_eq!(source, WorkingDirSource::Config);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn env_beats_config() {
+        let mut problems = vec![];
+        let (dir, source) = resolve(
+            &dirs(),
+            &config(Some("/from/config")),
+            Some(OsString::from("/from/env")),
+            &mut problems,
+        );
+        assert_eq!(dir, PathBuf::from("/from/env"));
+        assert_eq!(source, WorkingDirSource::Env);
+    }
+
+    #[test]
+    fn blank_values_are_skipped_silently() {
+        let mut problems = vec![];
+        let (_, source) = resolve(
+            &dirs(),
+            &config(Some("  ")),
+            Some(OsString::new()),
+            &mut problems,
+        );
+        assert_eq!(source, WorkingDirSource::Default);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn relative_values_are_reported_and_skipped() {
+        let mut problems = vec![];
+        let (dir, source) = resolve(
+            &dirs(),
+            &config(Some("rel/config")),
+            Some(OsString::from("rel/env")),
+            &mut problems,
+        );
+        assert_eq!(source, WorkingDirSource::Default);
+        assert_eq!(dir, dirs().data);
+        assert_eq!(problems.len(), 2);
+        assert!(problems[0].contains(WORKING_DIR_ENV));
+        assert!(problems[1].contains("working_dir in config"));
+    }
+
+    #[test]
+    fn window_title_shows_display_path() {
+        let info = WorkspaceInfo {
+            working_dir: "~/dbs".into(),
+            working_dir_path: "/home/u/dbs".into(),
+            working_dir_source: WorkingDirSource::Config,
+            config_file: "~/.config/neodb-connect/config.toml".into(),
+            problems: vec![],
+        };
+        assert_eq!(info.window_title(), "neodb-connect — ~/dbs");
+    }
+
+    #[test]
+    fn ensure_dir_reports_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut problems = vec![];
+        ensure_dir(&file.join("sub"), &mut problems);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("cannot create working directory"));
+    }
+
+    fn env_in(home: &Path, extra: &[(&str, String)]) -> impl Fn(&str) -> Option<OsString> {
+        let mut map: HashMap<String, OsString> = HashMap::new();
+        map.insert("HOME".into(), home.as_os_str().to_owned());
+        for (k, v) in extra {
+            map.insert((*k).into(), v.into());
+        }
+        move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn load_without_config_creates_default_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let info = load(env_in(home.path(), &[])).unwrap();
+        assert_eq!(info.working_dir, "~/.local/share/neodb-connect");
+        assert_eq!(info.working_dir_source, WorkingDirSource::Default);
+        assert_eq!(info.config_file, "~/.config/neodb-connect/config.toml");
+        assert_eq!(info.problems, Vec::<String>::new());
+        assert!(info.working_dir_path.is_dir());
+    }
+
+    #[test]
+    fn load_uses_config_file() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = home.path().join(".config/neodb-connect");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("config.toml"), "working_dir = \"~/work\"").unwrap();
+        let info = load(env_in(home.path(), &[])).unwrap();
+        assert_eq!(info.working_dir, "~/work");
+        assert_eq!(info.working_dir_source, WorkingDirSource::Config);
+        assert!(home.path().join("work").is_dir());
+    }
+
+    #[test]
+    fn load_with_broken_config_still_succeeds() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = home.path().join(".config/neodb-connect");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("config.toml"), "nonsense").unwrap();
+        let info = load(env_in(home.path(), &[])).unwrap();
+        assert_eq!(info.working_dir_source, WorkingDirSource::Default);
+        assert_eq!(info.problems.len(), 1);
+    }
+
+    #[test]
+    fn load_honours_env_override() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("demo");
+        let info = load(env_in(
+            home.path(),
+            &[(WORKING_DIR_ENV, target.display().to_string())],
+        ))
+        .unwrap();
+        assert_eq!(info.working_dir_source, WorkingDirSource::Env);
+        assert_eq!(info.working_dir, "~/demo");
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn load_without_home_fails() {
+        assert_eq!(load(|_| None), Err(NoHomeDir));
+    }
+
+    #[test]
+    fn serializes_camel_case_for_frontend() {
+        let info = WorkspaceInfo {
+            working_dir: "~/w".into(),
+            working_dir_path: "/home/u/w".into(),
+            working_dir_source: WorkingDirSource::Env,
+            config_file: "~/c".into(),
+            problems: vec!["p".into()],
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["workingDir"], "~/w");
+        assert_eq!(json["workingDirPath"], "/home/u/w");
+        assert_eq!(json["workingDirSource"], "env");
+        assert_eq!(json["configFile"], "~/c");
+        assert_eq!(json["problems"][0], "p");
+    }
+}

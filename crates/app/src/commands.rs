@@ -1,0 +1,102 @@
+//! Tauri commands callable from the frontend. Keep these as thin wrappers around
+//! tested functions.
+
+use crate::workspace::WorkspaceInfo;
+use serde::Deserialize;
+
+/// Log level of a message forwarded from the frontend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FrontendLogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+/// Writes a frontend message to the backend log under the `frontend` target.
+pub fn log_frontend_message(level: FrontendLogLevel, message: &str) {
+    match level {
+        FrontendLogLevel::Error => tracing::error!(target: "frontend", "{message}"),
+        FrontendLogLevel::Warn => tracing::warn!(target: "frontend", "{message}"),
+        FrontendLogLevel::Info => tracing::info!(target: "frontend", "{message}"),
+        FrontendLogLevel::Debug => tracing::debug!(target: "frontend", "{message}"),
+    }
+}
+
+/// Returns the workspace resolved at startup.
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn workspace_info(state: tauri::State<'_, WorkspaceInfo>) -> WorkspaceInfo {
+    state.inner().clone()
+}
+
+/// Forwards a frontend log message (e.g. an uncaught error) to the backend log.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri deserializes into owned values.
+pub fn log_frontend(level: FrontendLogLevel, message: String) {
+    log_frontend_message(level, &message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn captured(f: impl FnOnce()) -> String {
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buffer.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn forwards_each_level_under_frontend_target() {
+        let out = captured(|| {
+            log_frontend_message(FrontendLogLevel::Error, "e-msg");
+            log_frontend_message(FrontendLogLevel::Warn, "w-msg");
+            log_frontend_message(FrontendLogLevel::Info, "i-msg");
+            log_frontend(FrontendLogLevel::Debug, "d-msg".into());
+        });
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 4, "{out}");
+        for (line, (level, msg)) in lines.iter().zip([
+            ("ERROR", "e-msg"),
+            ("WARN", "w-msg"),
+            ("INFO", "i-msg"),
+            ("DEBUG", "d-msg"),
+        ]) {
+            assert!(line.contains(level), "{line}");
+            assert!(line.contains("frontend"), "{line}");
+            assert!(line.ends_with(msg), "{line}");
+        }
+    }
+
+    #[test]
+    fn levels_deserialize_from_lowercase() {
+        let level: FrontendLogLevel = serde_json::from_str("\"warn\"").unwrap();
+        assert_eq!(level, FrontendLogLevel::Warn);
+        assert!(serde_json::from_str::<FrontendLogLevel>("\"fatal\"").is_err());
+    }
+}

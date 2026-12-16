@@ -206,6 +206,8 @@ body,
 .tree {
   padding: 2px 0;
   outline: none;
+  /* WebKitGTK (the Linux webview) still needs the prefixed property. */
+  -webkit-user-select: none;
   user-select: none;
 }
 

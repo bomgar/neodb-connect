@@ -63,8 +63,12 @@ manager (tree, sessions, save/delete/test, reconcile), watcher, tree UI (keyboar
 context menu, lazy loading, change events), dialog (create/edit/test/save/delete).
 Done (by hand, Linux): app starts with the platform keychain and a sandboxed
 working directory with SQLite, PostgreSQL and broken connections.
-Pending by hand: browsing the tree, the dialogs and keychain persistence across a
-restart in the real window; macOS keychain.
+Done (by hand, Linux, screenshots 2026-12-16): connecting SQLite and PostgreSQL from
+the tree (status dots, SQL files, schemas), the config-error tooltip, the context
+menu, the "new connection" dialog. Fixed: double-click selected label text in
+WebKitGTK (needs `-webkit-user-select`).
+Pending by hand: expanding schemas → tables → columns, dialog validation and
+saving, keychain persistence across a restart; macOS keychain.
 
 - Add a local Postgres and a SQLite file, both show a browsable tree.
 - Wrong password gives a clear error; credentials survive app restart without

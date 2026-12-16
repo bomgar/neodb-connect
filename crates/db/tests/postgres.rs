@@ -396,6 +396,22 @@ async fn checks_statements_without_running_them() {
 async fn loads_the_catalog() {
     let session = require_session!();
     let schema = format!("neodb_cat_{}", std::process::id());
+    // Schemas left behind by earlier runs that failed before cleaning up.
+    let (_, leftovers) = rows(
+        session
+            .execute(
+                "select string_agg(format('drop schema %I cascade', nspname), '; ') \
+                 from pg_namespace where nspname like 'neodb\\_cat\\_%'",
+                1,
+            )
+            .await
+            .unwrap(),
+    );
+    if let Some(Some(drops)) = leftovers.rows.first().and_then(|r| r.first()) {
+        for drop in drops.split("; ") {
+            session.execute(drop, 1).await.unwrap();
+        }
+    }
     for sql in [
         format!("drop schema if exists {schema} cascade"),
         format!("create schema {schema}"),

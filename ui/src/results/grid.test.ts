@@ -3,9 +3,14 @@ import { NUMBER_COLUMN, TEXT_COLUMN } from "../test/resultsSource";
 import {
   cellClass,
   columnWidths,
+  detailText,
   display,
+  MAX_RESIZE_WIDTH,
+  MIN_RESIZE_WIDTH,
   ROW_HEIGHT,
+  resizedWidth,
   rowNumberWidth,
+  scrollToRow,
   shouldFetchMore,
   visibleRange,
 } from "./grid";
@@ -45,5 +50,26 @@ describe("grid helpers", () => {
     expect(cellClass(null, NUMBER_COLUMN)).toBe("cell cell--null");
     expect(cellClass("1", NUMBER_COLUMN)).toBe("cell cell--number");
     expect(cellClass("x", undefined)).toBe("cell cell--text");
+  });
+
+  it("clamps resized widths", () => {
+    expect(resizedWidth(100, 50)).toBe(150);
+    expect(resizedWidth(100, -500)).toBe(MIN_RESIZE_WIDTH);
+    expect(resizedWidth(100, 1e6)).toBe(MAX_RESIZE_WIDTH);
+  });
+
+  it("scrolls just enough to show a row below the header", () => {
+    const h = 10 * ROW_HEIGHT;
+    expect(scrollToRow(3, 0, h)).toBe(0);
+    expect(scrollToRow(20, 0, h)).toBe(12 * ROW_HEIGHT);
+    expect(scrollToRow(2, 5 * ROW_HEIGHT, h)).toBe(2 * ROW_HEIGHT);
+  });
+
+  it("formats values for the detail view", () => {
+    const json = { ...TEXT_COLUMN, kind: "json" as const };
+    expect(detailText('{"a":[1,2]}', json)).toBe('{\n  "a": [\n    1,\n    2\n  ]\n}');
+    expect(detailText('{"cut', json)).toBe('{"cut');
+    expect(detailText(null, json)).toBe("NULL");
+    expect(detailText('{"a":1}', TEXT_COLUMN)).toBe('{"a":1}');
   });
 });

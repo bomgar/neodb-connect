@@ -64,3 +64,47 @@ export function cellClass(cell: Cell, column: ResultColumn | undefined): string 
   }
   return `cell cell--${column?.kind ?? "text"}`;
 }
+
+export const MIN_RESIZE_WIDTH = 32;
+export const MAX_RESIZE_WIDTH = 2000;
+
+/** A column's width after dragging its edge by `delta` pixels. */
+export function resizedWidth(start: number, delta: number): number {
+  return Math.round(Math.min(MAX_RESIZE_WIDTH, Math.max(MIN_RESIZE_WIDTH, start + delta)));
+}
+
+/**
+ * The scroll position that brings row `index` into view (below the sticky header
+ * of one row height), or `scrollTop` if it is visible already.
+ */
+export function scrollToRow(
+  index: number,
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight = ROW_HEIGHT,
+): number {
+  const top = index * rowHeight;
+  const bottom = top + 2 * rowHeight; // The row plus the header above the rows.
+  if (top < scrollTop) {
+    return top;
+  }
+  if (bottom > scrollTop + viewportHeight) {
+    return Math.max(0, bottom - viewportHeight);
+  }
+  return scrollTop;
+}
+
+/** A value for the row detail view: JSON indented, everything else as it is. */
+export function detailText(cell: Cell, column: ResultColumn | undefined): string {
+  if (cell === null) {
+    return "NULL";
+  }
+  if (column?.kind === "json") {
+    try {
+      return JSON.stringify(JSON.parse(cell), null, 2);
+    } catch {
+      return cell; // Cut or otherwise not parseable: show it unchanged.
+    }
+  }
+  return cell;
+}

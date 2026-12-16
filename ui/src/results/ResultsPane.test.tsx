@@ -224,4 +224,92 @@ describe("ResultsPane", () => {
     await Promise.resolve();
     expect(late).toBe(1);
   });
+
+  it("resizes columns by dragging and fits them on double-click", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n, name from t"]), rows(0, [["1", "Ada"]]));
+    const header = () => (screen.getByRole("table").querySelector("thead tr") as HTMLElement).style;
+    const before = header().gridTemplateColumns;
+    const grip = screen.getByTestId("resize-1");
+    fireEvent.pointerDown(grip, { clientX: 100, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 250, pointerId: 1 });
+    fireEvent.pointerUp(grip, { clientX: 250, pointerId: 1 });
+    const widened = header().gridTemplateColumns;
+    expect(widened).not.toBe(before);
+    expect(widened.split(" ")[2]).toBe(
+      `${Number.parseInt(before.split(" ")[2] ?? "0", 10) + 150}px`,
+    );
+    // Moving after release changes nothing.
+    fireEvent.pointerMove(grip, { clientX: 900, pointerId: 1 });
+    expect(header().gridTemplateColumns).toBe(widened);
+    fireEvent.doubleClick(grip);
+    expect(header().gridTemplateColumns).toBe(before);
+  });
+
+  it("selects rows and shows their details with formatted JSON", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select id, doc from t"]), {
+      type: "statementFinished",
+      runId: 1,
+      index: 0,
+      elapsedMs: 2,
+      result: {
+        type: "ok",
+        outcome: {
+          type: "rows",
+          columns: [NUMBER_COLUMN, { name: "doc", dataType: "jsonb", kind: "json" }],
+          page: {
+            rows: [
+              ["1", '{"a": 1}'],
+              ["2", null],
+              ["3", '{"b": [true]}'],
+            ],
+            more: false,
+          },
+        },
+        resultId: null,
+      },
+    });
+    const dataRows = () => screen.getAllByRole("row").slice(1);
+    await userEvent.click(dataRows()[0] as HTMLElement);
+    expect(dataRows()[0]).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+
+    // Keyboard: down, Enter opens the detail view.
+    const grid = screen.getByRole("table").parentElement as HTMLElement;
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(dataRows()[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(grid, { key: "Enter" });
+    const detail = screen.getByRole("complementary", { name: "Row 2" });
+    expect(detail).toHaveTextContent("NULL");
+    expect(detail).toHaveTextContent("jsonb");
+
+    // Double-click another row: its JSON is indented.
+    fireEvent.doubleClick(dataRows()[2] as HTMLElement);
+    const third = screen.getByRole("complementary", { name: "Row 3" });
+    expect(third.querySelector(".row-detail-value--json")?.textContent).toBe(
+      '{\n  "b": [\n    true\n  ]\n}',
+    );
+    fireEvent.keyDown(grid, { key: "End" });
+    fireEvent.keyDown(grid, { key: "Home" });
+    expect(screen.getByRole("complementary", { name: "Row 1" })).toBeInTheDocument();
+    fireEvent.keyDown(grid, { key: "ArrowUp" });
+    fireEvent.keyDown(grid, { key: "x" });
+
+    // Escape closes it, so does the close button.
+    fireEvent.keyDown(grid, { key: "Escape" });
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    fireEvent.keyDown(grid, { key: "Enter" });
+    await userEvent.click(screen.getByRole("button", { name: "Close row details" }));
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("ignores row keys in an empty result", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select 1 where false"]), rows(0, []));
+    const grid = screen.getByRole("table").parentElement as HTMLElement;
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
 });

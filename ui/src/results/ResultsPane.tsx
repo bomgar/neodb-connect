@@ -1,7 +1,9 @@
+import { useState } from "react";
 import type { ActiveBuffer } from "../backend";
 import { Pane } from "../layout/Pane";
 import { bufferKey, type RunState, type StatementState, summarize, tabLabel } from "./model";
 import { ResultGrid } from "./ResultGrid";
+import { RowDetail } from "./RowDetail";
 import type { QueryResults } from "./useQueryResults";
 
 export type ResultsPaneProps = {
@@ -9,6 +11,56 @@ export type ResultsPaneProps = {
   /** The buffer shown in Neovim; the panel shows its results. */
   active: ActiveBuffer;
 };
+
+/** A result set: the grid, a selected row and its detail view. */
+function RowsView({
+  run,
+  statement,
+  index,
+  results,
+}: {
+  run: RunState;
+  statement: StatementState;
+  index: number;
+  results: QueryResults;
+}) {
+  const [selected, setSelected] = useState<number | null>(null);
+  const [detail, setDetail] = useState(false);
+  const columns = statement.columns ?? [];
+  const row = selected === null ? undefined : statement.rows[selected];
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape closes the detail view from anywhere inside.
+    <div
+      className="result-rows"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && detail) {
+          setDetail(false);
+        }
+      }}
+    >
+      <ResultGrid
+        columns={columns}
+        rows={statement.rows}
+        more={statement.more}
+        loadingMore={statement.loadingMore}
+        selected={selected}
+        onSelect={setSelected}
+        onOpen={(i) => {
+          setSelected(i);
+          setDetail(true);
+        }}
+        onLoadMore={() => {
+          if (statement.resultId !== null) {
+            results.loadMore(run.runId, index, run.connectionId, statement.resultId);
+          }
+        }}
+      />
+      {detail && row && selected !== null && (
+        <RowDetail columns={columns} row={row} index={selected} onClose={() => setDetail(false)} />
+      )}
+    </div>
+  );
+}
 
 function StatementView({
   run,
@@ -37,17 +89,14 @@ function StatementView({
       if (statement.columns === null) {
         return <p className="placeholder">{summarize(statement)}</p>;
       }
+      // A new result starts with fitted columns and no selection.
       return (
-        <ResultGrid
-          columns={statement.columns}
-          rows={statement.rows}
-          more={statement.more}
-          loadingMore={statement.loadingMore}
-          onLoadMore={() => {
-            if (statement.resultId !== null) {
-              results.loadMore(run.runId, index, run.connectionId, statement.resultId);
-            }
-          }}
+        <RowsView
+          key={`${run.runId}-${index}`}
+          run={run}
+          statement={statement}
+          index={index}
+          results={results}
         />
       );
   }

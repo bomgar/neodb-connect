@@ -1,6 +1,6 @@
 # Epic 05 — Diagnostics
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 SQL problems show up as LSP diagnostics in Neovim: problems found while typing and
@@ -53,7 +53,11 @@ problem); language server (debounce, cache by statement text, version guard, run
 failures move with and drop on editing their statement, re-check after runs,
 unreachable database reported once); app (auto-connect, backoff); end to end with
 real Neovim + SQLite: an unknown column becomes a warning without running.
-Pending by hand: in the real window with PostgreSQL; macOS.
+Done (by hand, Linux, real window, PostgreSQL): errors and warnings while typing,
+including the user's `virtual_lines = { current_line = true }` setup. (It stayed
+empty at first because FixCursorHold.nvim puts `CursorHold` in `eventignore`, which
+blocks Neovim's initial render; that plugin is obsolete since Neovim 0.8.)
+Pending: macOS.
 
 - Typo in a keyword is underlined (error) before running.
 - A misspelled table name is underlined (warning) before running.

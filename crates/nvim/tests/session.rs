@@ -341,3 +341,47 @@ async fn attach_without_runtime_fails_clearly() {
     assert!(err.contains("neodb plugin"), "{err}");
     session.kill().await;
 }
+
+#[tokio::test]
+async fn virtual_diagnostic_lines_reach_the_grid() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = isolated(
+        sandbox.path(),
+        "vim.diagnostic.config({ virtual_text = false, virtual_lines = { current_line = true } })",
+    );
+    let handler = RedrawHandler::new(Arc::new(|_| {}));
+    let grid = handler.grid();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session
+        .nvim
+        .exec_lua(
+            r#"
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "select * frm t;", "select 2;" })
+local ns = vim.api.nvim_create_namespace("test")
+vim.diagnostic.set(ns, 0, {
+  { lnum = 0, col = 9, end_col = 12, message = "syntax error near frm", severity = vim.diagnostic.severity.ERROR },
+})
+vim.api.nvim_win_set_cursor(0, { 1, 0 })
+-- no CursorMoved: the diagnostic arrives while the cursor is already there
+"#,
+            vec![],
+        )
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows: Vec<String> = {
+            let g = grid.lock().unwrap();
+            (0..4).map(|r| g.row_text(r)).collect()
+        };
+        if rows.iter().any(|r| r.contains("syntax error near frm")) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "virtual line never appeared: {rows:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    session.kill().await;
+}

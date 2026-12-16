@@ -1,0 +1,167 @@
+name: Release
+
+# Pushing a tag vX.Y.Z builds the packages and publishes a GitHub Release. The
+# Homebrew cask and the AUR package are updated when their secrets exist.
+# Started by hand (Actions → Release → Run workflow), it is a dry run: packages are
+# built and kept as workflow artifacts, nothing is published.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - id: version
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            just version-check "${GITHUB_REF_NAME}"
+          else
+            just version-check
+          fi
+          echo "version=$(just version)" >> "${GITHUB_OUTPUT}"
+
+  linux:
+    name: Build .deb
+    needs: verify
+    # An older Ubuntu, so the binary runs on older glibc versions too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: just bundle-deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
+  macos:
+    name: Build macOS app (universal)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: just bundle-macos
+      - name: Zip the app
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          cd target/universal-apple-darwin/release/bundle/macos
+          ditto -c -k --keepParent neodb-connect.app "neodb-connect_${VERSION}_universal.app.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: target/universal-apple-darwin/release/bundle/macos/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify, linux, macos]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      deb_sha256: ${{ steps.sums.outputs.deb }}
+      macos_sha256: ${{ steps.sums.outputs.macos }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - id: sums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          echo "deb=$(sha256sum -- *.deb | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "macos=$(sha256sum -- *.zip | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --generate-notes "${prerelease[@]}"
+
+  homebrew:
+    name: Update Homebrew cask
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Skip without a tap token
+        if: env.TOKEN == ''
+        run: echo "HOMEBREW_TAP_TOKEN is not set; the cask is not updated."
+      - uses: actions/checkout@v7
+        if: env.TOKEN != ''
+      - name: Render and push the cask
+        if: env.TOKEN != ''
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DEB_SHA256: ${{ needs.release.outputs.deb_sha256 }}
+          MACOS_SHA256: ${{ needs.release.outputs.macos_sha256 }}
+        run: |
+          packaging/render.sh "${VERSION}" "${DEB_SHA256}" "${MACOS_SHA256}" "${RUNNER_TEMP}/out"
+          git clone "https://x-access-token:${TOKEN}@github.com/bomgar/homebrew-tap.git" "${RUNNER_TEMP}/tap"
+          mkdir -p "${RUNNER_TEMP}/tap/Casks"
+          cp "${RUNNER_TEMP}/out/homebrew/neodb-connect.rb" "${RUNNER_TEMP}/tap/Casks/"
+          cd "${RUNNER_TEMP}/tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/neodb-connect.rb
+          git commit -m "neodb-connect ${VERSION}"
+          git push
+
+  aur:
+    name: Update AUR package
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    env:
+      AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Skip without an AUR key
+        if: env.AUR_KEY == ''
+        run: echo "AUR_SSH_PRIVATE_KEY is not set; the AUR package is not updated."
+      - uses: actions/checkout@v7
+        if: env.AUR_KEY != ''
+      - name: Render and push the package
+        if: env.AUR_KEY != ''
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DEB_SHA256: ${{ needs.release.outputs.deb_sha256 }}
+          MACOS_SHA256: ${{ needs.release.outputs.macos_sha256 }}
+        run: |
+          packaging/render.sh "${VERSION}" "${DEB_SHA256}" "${MACOS_SHA256}" "${RUNNER_TEMP}/out"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${AUR_KEY}" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519 aur.archlinux.org >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/neodb-connect-bin.git "${RUNNER_TEMP}/aur"
+          cp "${RUNNER_TEMP}/out/aur/PKGBUILD" "${RUNNER_TEMP}/out/aur/.SRCINFO" "${RUNNER_TEMP}/aur/"
+          cd "${RUNNER_TEMP}/aur"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          git commit -m "Update to ${VERSION}"
+          git push

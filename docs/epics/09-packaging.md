@@ -40,11 +40,11 @@ Out:
 5. **Docs** — install instructions, how to release.
 
 ## Progress
-- [ ] Slice 1 — Versioning
-- [ ] Slice 2 — Bundles
-- [ ] Slice 3 — Release workflow
-- [ ] Slice 4 — Homebrew cask & AUR package
-- [ ] Slice 5 — Docs
+- [x] Slice 1 — Versioning
+- [x] Slice 2 — Bundles
+- [x] Slice 3 — Release workflow
+- [x] Slice 4 — Homebrew cask & AUR package
+- [x] Slice 5 — Docs
 
 ## Validation
 - A clean machine with Neovim installed can install and run the app and connect to a

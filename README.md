@@ -2,15 +2,31 @@
 
 A database client in the spirit of DBeaver / DataGrip whose editor is a real,
 embedded **Neovim** with your own configuration. SQL features (execution,
-diagnostics, completion) will be provided through a built-in language server.
+diagnostics, completion) are provided through a built-in language server.
 
-> **Status:** early development. The embedded editor, the connection tree and the
-> SQL language server connection work; query execution and results are next. See [`docs/epics/`](docs/epics/README.md).
+> **Status:** early development: editor, connections (PostgreSQL, SQLite), running
+> SQL with paged results, diagnostics, completion and theming work. See
+> [`docs/epics/`](docs/epics/README.md).
 
 ## Requirements
 
 - **Neovim 0.13 or newer**, installed on the system (not bundled)
 - Linux (WebKitGTK 4.1) or macOS
+
+## Installing
+
+Packages are attached to each [GitHub release](https://github.com/bomgar/neodb-connect/releases);
+updates come through your package manager.
+
+- **Arch Linux (AUR):** `yay -S neodb-connect-bin` (or any AUR helper)
+- **Debian / Ubuntu:** download `neodb-connect_<version>_amd64.deb`, then
+  `sudo apt install ./neodb-connect_<version>_amd64.deb`. Distribution Neovim
+  packages are often older than 0.13; install a current Neovim from
+  [neovim.io](https://github.com/neovim/neovim/releases) and, if it is not on
+  `PATH`, set `nvim = "…"` in the config.
+- **macOS (Homebrew):** `brew install --cask bomgar/tap/neodb-connect` (installs
+  Neovim too). The app is not notarized (no Apple developer account); the cask
+  clears the quarantine flag so it opens normally.
 
 ## Running from source
 

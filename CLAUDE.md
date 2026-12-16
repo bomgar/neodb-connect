@@ -120,6 +120,8 @@ ui/                 # React + TypeScript frontend (Vite root)
   src/theme/        # applies theme tokens as CSS variables (live)
   src/test/         # test setup and fixtures
 docs/epics/         # the plan
+docs/releasing.md   # versioning and the release workflow
+packaging/          # Homebrew cask and AUR templates (rendered on release)
 justfile            # single entry point for all tasks
 ```
 
@@ -165,6 +167,8 @@ just coverage       # tests with coverage, fails below 70% (reports in coverage/
 just coverage-html  # browse Rust coverage
 just coverage-summary  # markdown coverage table (after `just coverage`)
 just check          # everything CI runs — run before committing
+just set-version X.Y.Z  # bump the version everywhere (see docs/releasing.md)
+just bundle-deb     # .deb package (Linux); bundle-macos for the macOS app
 ```
 
 CI: `.github/workflows/ci.yml` (GitHub Actions, shared setup in

@@ -1,17 +1,17 @@
 import type { EditorStatus } from "../backend";
 import { Pane } from "../layout/Pane";
+import { type EditorBackend, EditorCanvas } from "./EditorCanvas";
 
-function flagLabel(flag: boolean | null): string {
-  if (flag === null) {
-    return "unknown (Neovim did not answer)";
-  }
-  return String(flag);
+function readyDetail(status: Extract<EditorStatus, { state: "ready" }>): string {
+  const flag =
+    status.neodbFlag === null ? "g:neodb unknown" : `g:neodb = ${String(status.neodbFlag)}`;
+  return `Neovim ${status.version} · ${status.nvimPath} · ${flag}`;
 }
 
-/** The editor pane. For now it shows the embedded Neovim's status. */
-export function EditorPane({ status }: { status: EditorStatus }) {
+/** The editor pane: the Neovim grid once running, otherwise its status. */
+export function EditorPane({ status, backend }: { status: EditorStatus; backend?: EditorBackend }) {
   return (
-    <Pane title="Editor">
+    <Pane title="Editor" detail={status.state === "ready" ? readyDetail(status) : undefined}>
       {status.state === "starting" && <p className="placeholder">Starting Neovim…</p>}
       {status.state === "failed" && (
         <div className="editor-error" role="alert">
@@ -19,18 +19,7 @@ export function EditorPane({ status }: { status: EditorStatus }) {
           <p>{status.message}</p>
         </div>
       )}
-      {status.state === "ready" && (
-        <dl className="editor-info">
-          <dt>Neovim</dt>
-          <dd>{status.version}</dd>
-          <dt>Executable</dt>
-          <dd>{status.nvimPath}</dd>
-          <dt>Working directory</dt>
-          <dd>{status.cwd}</dd>
-          <dt>g:neodb</dt>
-          <dd>{flagLabel(status.neodbFlag)}</dd>
-        </dl>
-      )}
+      {status.state === "ready" && <EditorCanvas backend={backend} />}
     </Pane>
   );
 }

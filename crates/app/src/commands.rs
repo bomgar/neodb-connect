@@ -3,7 +3,9 @@
 
 use crate::editor::{Editor, EditorStatus};
 use crate::workspace::WorkspaceInfo;
+use neodb_nvim::grid::Frame;
 use serde::Deserialize;
+use tauri::ipc::Channel;
 
 /// Log level of a message forwarded from the frontend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -40,6 +42,32 @@ pub fn workspace_info(state: tauri::State<'_, WorkspaceInfo>) -> WorkspaceInfo {
 #[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
 pub fn editor_status(editor: tauri::State<'_, Editor>) -> EditorStatus {
     editor.status()
+}
+
+/// Attaches the frontend's grid renderer: it receives a snapshot, then every frame.
+///
+/// # Errors
+///
+/// If the snapshot cannot be delivered.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State and Channel by value.
+pub fn editor_attach(
+    editor: tauri::State<'_, Editor>,
+    on_frame: Channel<Frame>,
+) -> Result<(), String> {
+    editor.attach(Box::new(move |frame: &Frame| {
+        on_frame.send(frame.clone()).map_err(|e| e.to_string())
+    }))
+}
+
+/// Sends keys in Neovim notation (e.g. `<C-w>`) to the embedded Neovim.
+///
+/// # Errors
+///
+/// If Neovim is not running or rejects the input.
+#[tauri::command]
+pub async fn editor_input(editor: tauri::State<'_, Editor>, keys: String) -> Result<(), String> {
+    editor.input(&keys).await
 }
 
 /// Forwards a frontend log message (e.g. an uncaught error) to the backend log.

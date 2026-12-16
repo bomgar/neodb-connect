@@ -51,6 +51,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::workspace_info,
             commands::editor_status,
+            commands::editor_attach,
+            commands::editor_input,
             commands::log_frontend
         ])
         .setup(move |app| {
@@ -58,8 +60,15 @@ pub fn run() {
                 window.set_title(&title)?;
             }
             let handle = app.handle().clone();
+            let sink_handle = handle.clone();
+            let handler = neodb_nvim::ui::RedrawHandler::new(std::sync::Arc::new(move |frame| {
+                sink_handle.state::<editor::Editor>().send_frame(&frame);
+            }));
+            handle
+                .state::<editor::Editor>()
+                .set_grid(Some(handler.grid()));
             tauri::async_runtime::spawn(async move {
-                let (status, session) = editor::launch(launch_input).await;
+                let (status, session) = editor::launch(launch_input, handler).await;
                 match &status {
                     editor::EditorStatus::Failed { message } => {
                         tracing::error!("editor failed to start: {message}");

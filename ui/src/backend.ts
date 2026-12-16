@@ -2,7 +2,7 @@
  * Typed access to the Rust backend's Tauri commands. All frontend→backend calls go
  * through this module so they are easy to find and to mock.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type WorkingDirSource = "default" | "config" | "env";
@@ -48,4 +48,37 @@ export function getEditorStatus(): Promise<EditorStatus> {
 
 export function onEditorStatus(handler: (status: EditorStatus) => void): Promise<UnlistenFn> {
   return listen<EditorStatus>(EDITOR_STATUS_EVENT, (event) => handler(event.payload));
+}
+
+/** Consecutive cells of one row with the same highlight. Mirrors `grid::Run`. */
+export type GridRun = {
+  col: number;
+  hl: number;
+  /** One entry per cell; the right half of a double-width char is "". */
+  cells: string[];
+};
+
+/** Full content of one row. Mirrors `grid::RowUpdate`. */
+export type GridRow = { row: number; runs: GridRun[] };
+
+/** One update of the editor grid. Mirrors `grid::Frame`. */
+export type GridFrame = {
+  width: number;
+  height: number;
+  /** Resized or snapshot: rows not included are blank. */
+  reset: boolean;
+  rows: GridRow[];
+  cursor: { row: number; col: number };
+};
+
+/** Attaches the grid renderer: receives a snapshot first, then every frame. */
+export function attachEditor(onFrame: (frame: GridFrame) => void): Promise<void> {
+  const channel = new Channel<GridFrame>();
+  channel.onmessage = onFrame;
+  return invoke<void>("editor_attach", { onFrame: channel });
+}
+
+/** Sends keys in Neovim notation (e.g. `<C-w>`). */
+export function sendEditorInput(keys: string): Promise<void> {
+  return invoke<void>("editor_input", { keys });
 }

@@ -2,11 +2,14 @@
 
 use crate::paths;
 use neodb_nvim::discovery::{self, SearchContext};
-use neodb_nvim::session::{IgnoreNotifications, LaunchOptions, Session};
+use neodb_nvim::grid::{Frame, Grid};
+use neodb_nvim::session::{LaunchOptions, Session};
+use neodb_nvim::ui::RedrawHandler;
 use neodb_nvim::version;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Event name used to push [`EditorStatus`] changes to the frontend.
 pub const STATUS_EVENT: &str = "editor-status";
@@ -50,9 +53,10 @@ pub struct LaunchInput {
     pub env: Vec<(OsString, OsString)>,
 }
 
-/// Finds, version-checks and starts Neovim. Never fails: problems become
-/// [`EditorStatus::Failed`]. On success the running session is returned too.
-pub async fn launch(input: LaunchInput) -> (EditorStatus, Option<Session>) {
+/// Finds, version-checks and starts Neovim with `handler` receiving its redraws.
+/// Never fails: problems become [`EditorStatus::Failed`]. On success the running
+/// session is returned too.
+pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus, Option<Session>) {
     let failed = |message: String| (EditorStatus::Failed { message }, None);
     let display = |p: &std::path::Path| paths::display_path(p, &input.home);
 
@@ -79,7 +83,7 @@ pub async fn launch(input: LaunchInput) -> (EditorStatus, Option<Session>) {
         height: INITIAL_SIZE.1,
         env: input.env.clone(),
     };
-    let session = match Session::start(&opts, IgnoreNotifications).await {
+    let session = match Session::start(&opts, handler).await {
         Ok(session) => session,
         Err(err) => return failed(err.to_string()),
     };
@@ -99,20 +103,30 @@ pub async fn launch(input: LaunchInput) -> (EditorStatus, Option<Session>) {
     (status, Some(session))
 }
 
+/// Delivers frames to the attached frontend (wraps a Tauri channel).
+pub type FrontendSink = Box<dyn Fn(&Frame) -> Result<(), String> + Send + Sync>;
+
 /// Editor state shared between the Tauri commands and the launch task.
 pub struct Editor {
-    status: std::sync::Mutex<EditorStatus>,
+    status: Mutex<EditorStatus>,
     session: tokio::sync::Mutex<Option<Session>>,
+    grid: Mutex<Option<Arc<Mutex<Grid>>>>,
+    frontend: Mutex<Option<FrontendSink>>,
 }
 
 impl Default for Editor {
     fn default() -> Self {
         Self {
-            status: std::sync::Mutex::new(EditorStatus::Starting),
+            status: Mutex::new(EditorStatus::Starting),
             session: tokio::sync::Mutex::new(None),
+            grid: Mutex::new(None),
+            frontend: Mutex::new(None),
         }
     }
 }
+
+/// Neovim is not running, so input cannot be delivered.
+pub const NOT_RUNNING: &str = "neovim is not running";
 
 impl Editor {
     /// The latest status.
@@ -148,6 +162,69 @@ impl Editor {
     pub async fn has_session(&self) -> bool {
         self.session.lock().await.is_some()
     }
+
+    /// Sets the grid that snapshots are taken from.
+    pub fn set_grid(&self, grid: Option<Arc<Mutex<Grid>>>) {
+        *self.grid.lock().unwrap_or_else(PoisonError::into_inner) = grid;
+    }
+
+    /// Attaches a frontend: it first receives a snapshot of the current grid (if
+    /// any), then every following frame. Replaces a previously attached frontend.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sink's error if the snapshot cannot be delivered; the frontend
+    /// is not attached in that case.
+    pub fn attach(&self, sink: FrontendSink) -> Result<(), String> {
+        // Hold the frontend lock while snapshotting so no frame slips in between.
+        let mut frontend = self.frontend.lock().unwrap_or_else(PoisonError::into_inner);
+        let snapshot = self
+            .grid
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|grid| {
+                grid.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .snapshot()
+            });
+        if let Some(frame) = snapshot {
+            sink(&frame)?;
+        }
+        *frontend = Some(sink);
+        Ok(())
+    }
+
+    /// Sends a frame to the attached frontend, if any. A failing frontend is
+    /// detached (it will re-attach and get a snapshot).
+    pub fn send_frame(&self, frame: &Frame) {
+        let mut frontend = self.frontend.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sink) = frontend.as_ref()
+            && let Err(err) = sink(frame)
+        {
+            tracing::warn!("detaching editor frontend: {err}");
+            *frontend = None;
+        }
+    }
+
+    /// Sends keys (in Neovim key notation) to Neovim.
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_RUNNING`] without a session, or the RPC error.
+    pub async fn input(&self, keys: &str) -> Result<(), String> {
+        let nvim = self
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| s.nvim.clone())
+            .ok_or_else(|| NOT_RUNNING.to_owned())?;
+        nvim.input(keys)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +245,139 @@ mod tests {
                 ("XDG_CACHE_HOME".into(), home.join("cache").into()),
             ],
         }
+    }
+
+    fn quiet() -> RedrawHandler {
+        RedrawHandler::new(Arc::new(|_| {}))
+    }
+
+    type Received = Arc<Mutex<Vec<Frame>>>;
+
+    fn recording_sink() -> (FrontendSink, Received) {
+        let received: Received = Arc::default();
+        let store = Arc::clone(&received);
+        let sink: FrontendSink = Box::new(move |f: &Frame| {
+            store.lock().unwrap().push(f.clone());
+            Ok(())
+        });
+        (sink, received)
+    }
+
+    fn grid_with_text() -> Arc<Mutex<Grid>> {
+        use neodb_nvim::Value;
+        use neodb_nvim::redraw::parse_redraw;
+        let mut grid = Grid::new();
+        let (events, _) = parse_redraw(&[Value::Array(vec![
+            "grid_resize".into(),
+            Value::Array(vec![1.into(), 2.into(), 1.into()]),
+        ])]);
+        for e in &events {
+            grid.apply(e);
+        }
+        Arc::new(Mutex::new(grid))
+    }
+
+    #[test]
+    fn attach_sends_snapshot_then_frames() {
+        let editor = Editor::default();
+        let grid = grid_with_text();
+        editor.set_grid(Some(Arc::clone(&grid)));
+        let (sink, received) = recording_sink();
+        editor.attach(sink).unwrap();
+        let first = grid.lock().unwrap().take_frame();
+        editor.send_frame(&first);
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 2);
+        assert!(received[0].reset, "snapshot first");
+        assert_eq!(received[0].rows.len(), 1);
+    }
+
+    #[test]
+    fn frames_without_frontend_are_dropped_and_attach_without_grid_works() {
+        let editor = Editor::default();
+        let frame = grid_with_text().lock().unwrap().snapshot();
+        editor.send_frame(&frame);
+        let (sink, received) = recording_sink();
+        editor.attach(sink).unwrap();
+        assert_eq!(received.lock().unwrap().len(), 0);
+        editor.send_frame(&frame);
+        assert_eq!(received.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failing_frontend_is_detached() {
+        let editor = Editor::default();
+        let calls = Arc::new(Mutex::new(0));
+        let counter = Arc::clone(&calls);
+        editor
+            .attach(Box::new(move |_| {
+                *counter.lock().unwrap() += 1;
+                Err("closed".into())
+            }))
+            .unwrap();
+        let frame = grid_with_text().lock().unwrap().snapshot();
+        editor.send_frame(&frame);
+        editor.send_frame(&frame);
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn failed_snapshot_does_not_attach() {
+        let editor = Editor::default();
+        editor.set_grid(Some(grid_with_text()));
+        let err = editor
+            .attach(Box::new(|_| Err("closed".into())))
+            .unwrap_err();
+        assert_eq!(err, "closed");
+        let (sink, received) = recording_sink();
+        editor.attach(sink).unwrap();
+        assert_eq!(received.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn input_without_session_fails() {
+        let editor = Editor::default();
+        assert_eq!(editor.input("i").await, Err(NOT_RUNNING.to_owned()));
+    }
+
+    #[tokio::test]
+    async fn input_reaches_neovim_and_comes_back_as_frames() {
+        let home = tempfile::tempdir().unwrap();
+        let editor = Arc::new(Editor::default());
+        let target = Arc::clone(&editor);
+        let handler = RedrawHandler::new(Arc::new(move |f| target.send_frame(&f)));
+        editor.set_grid(Some(handler.grid()));
+        let (status, session) = launch(input(home.path(), home.path()), handler).await;
+        assert!(matches!(status, EditorStatus::Ready { .. }), "{status:?}");
+        editor.set_session(session).await;
+        let (sink, received) = recording_sink();
+        editor.attach(sink).unwrap();
+        editor.input("ihi<Esc>").await.unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let shown = received.lock().unwrap().iter().any(|f| {
+                f.rows.iter().any(|r| {
+                    r.row == 0
+                        && r.runs
+                            .iter()
+                            .flat_map(|run| &run.cells)
+                            .take(2)
+                            .cloned()
+                            .collect::<String>()
+                            == "hi"
+                })
+            });
+            if shown {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "typed text never arrived"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        editor.set_session(None).await;
     }
 
     #[test]
@@ -199,7 +409,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let work = home.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        let (status, session) = launch(input(&work, home.path())).await;
+        let (status, session) = launch(input(&work, home.path()), quiet()).await;
         let EditorStatus::Ready {
             version,
             cwd,
@@ -222,7 +432,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut i = input(home.path(), home.path());
         i.configured_nvim = Some("~/nope/nvim".into());
-        let (status, session) = launch(i).await;
+        let (status, session) = launch(i, quiet()).await;
         let EditorStatus::Failed { message } = status else {
             panic!("expected Failed, got {status:?}");
         };
@@ -239,7 +449,7 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut i = input(home.path(), home.path());
         i.configured_nvim = Some(fake.display().to_string());
-        let (status, _) = launch(i).await;
+        let (status, _) = launch(i, quiet()).await;
         let EditorStatus::Failed { message } = status else {
             panic!("expected Failed, got {status:?}");
         };
@@ -250,7 +460,8 @@ mod tests {
     #[tokio::test]
     async fn spawn_failure_in_missing_working_dir_fails() {
         let home = tempfile::tempdir().unwrap();
-        let (status, session) = launch(input(&home.path().join("missing"), home.path())).await;
+        let (status, session) =
+            launch(input(&home.path().join("missing"), home.path()), quiet()).await;
         assert!(
             matches!(&status, EditorStatus::Failed { message } if message.starts_with("cannot start nvim")),
             "{status:?}"
@@ -270,7 +481,7 @@ mod tests {
         assert!(!editor.has_session().await);
 
         let home = tempfile::tempdir().unwrap();
-        let (_, first) = launch(input(home.path(), home.path())).await;
+        let (_, first) = launch(input(home.path(), home.path()), quiet()).await;
         let first_pid = first.as_ref().and_then(Session::pid).expect("pid");
         editor.set_session(first).await;
         assert!(editor.has_session().await);

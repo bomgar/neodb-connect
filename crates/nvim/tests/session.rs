@@ -3,8 +3,11 @@
 
 use neodb_nvim::discovery::{self, SearchContext};
 use neodb_nvim::session::{IgnoreNotifications, LaunchOptions, Session, StartError};
+use neodb_nvim::ui::RedrawHandler;
 use neodb_nvim::version;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn system_nvim() -> PathBuf {
     let ctx = SearchContext {
@@ -91,4 +94,35 @@ async fn missing_binary_fails_to_spawn() {
         panic!("start should fail");
     };
     assert!(matches!(err, StartError::Spawn(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn typed_text_appears_in_grid() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = isolated(sandbox.path(), "");
+    let frames = Arc::new(Mutex::new(0usize));
+    let counter = Arc::clone(&frames);
+    let handler = RedrawHandler::new(Arc::new(move |_| *counter.lock().unwrap() += 1));
+    let grid = handler.grid();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.nvim.input("ihello<Esc>").await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (size, first_row) = {
+            let g = grid.lock().unwrap();
+            (g.size(), g.row_text(0))
+        };
+        if first_row.starts_with("hello") {
+            assert_eq!(size, (80, 24));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "text never appeared; row 0 = {first_row:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(*frames.lock().unwrap() > 0);
+    session.kill().await;
 }

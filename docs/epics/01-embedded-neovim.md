@@ -56,7 +56,7 @@ Out:
 
 ## Progress
 - [x] Slice 1 — Process skeleton
-- [ ] Slice 2 — Text on screen
+- [x] Slice 2 — Text on screen (fixed 80×24 until slice 4)
 - [ ] Slice 3 — Highlights, cursor, modes
 - [ ] Slice 4 — Mouse, resize, fonts
 - [ ] Slice 5 — Exit & polish
@@ -90,5 +90,12 @@ Out:
 - Status delivery pattern: backend keeps the latest value (command `editor_status`)
   and pushes changes (event `editor-status`); the frontend subscribes first, then
   fetches, and ignores a fetch result older than an event.
+- Redraw flow: `redraw` notification → `redraw::parse_redraw` → `grid::Grid` →
+  `Frame` (full content of changed rows as highlight runs, plus cursor) → Tauri
+  `Channel` → frontend `GridBuffer` → canvas. Attaching sends a snapshot first;
+  snapshot and sink installation happen under one lock, so frames may repeat
+  (harmless, rows carry full content) but are never lost.
+- Key translation in the frontend (`editor/keys.ts`): AltGr counts as plain text
+  (German layouts), macOS Option types characters for printable keys.
 - Tests start a real headless Neovim with isolated `XDG_*` dirs; CI installs the
   Neovim 0.13.0 release on Linux and macOS.

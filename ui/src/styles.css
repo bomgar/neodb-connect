@@ -53,6 +53,9 @@ body,
 
 .pane-header {
   flex: none;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
   padding: 4px 8px;
   font-size: 11px;
   font-weight: 600;
@@ -146,18 +149,35 @@ body,
   white-space: pre-wrap;
 }
 
-.editor-info {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 16px;
-  margin: 12px;
+.editor-canvas {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  cursor: text;
 }
 
-.editor-info dt {
-  color: var(--color-muted);
+.editor-canvas canvas {
+  display: block;
 }
 
-.editor-info dd {
-  margin: 0;
-  font-family: ui-monospace, monospace;
+/* Receives keyboard input; visually hidden but focusable. */
+.editor-input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+}
+
+.pane-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
 }

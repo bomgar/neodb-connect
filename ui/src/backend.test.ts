@@ -2,13 +2,17 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  attachEditor,
   type EditorStatus,
+  type GridFrame,
   getEditorStatus,
   getWorkspaceInfo,
   logToBackend,
   onEditorStatus,
+  sendEditorInput,
 } from "./backend";
 import { workspaceInfo } from "./test/fixtures";
+import { textFrame } from "./test/frames";
 
 afterEach(() => {
   clearMocks();
@@ -49,5 +53,27 @@ describe("backend", () => {
     unlisten();
     await emit("editor-status", { state: "starting" });
     expect(seen).toEqual([{ state: "failed", message: "x" }]);
+  });
+
+  it("attaches the editor with a channel that delivers frames", async () => {
+    let channel: { onmessage: (f: GridFrame) => void } | undefined;
+    mockIPC((cmd, payload) => {
+      if (cmd === "editor_attach") {
+        channel = (payload as { onFrame: typeof channel }).onFrame;
+      }
+    });
+    const frames: GridFrame[] = [];
+    await attachEditor((f) => frames.push(f));
+    channel?.onmessage(textFrame(["x"]));
+    expect(frames).toEqual([textFrame(["x"])]);
+  });
+
+  it("sends editor input", async () => {
+    const payloads: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      payloads.push({ cmd, payload });
+    });
+    await sendEditorInput("<Esc>");
+    expect(payloads).toEqual([{ cmd: "editor_input", payload: { keys: "<Esc>" } }]);
   });
 });

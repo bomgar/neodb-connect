@@ -8,11 +8,14 @@ rust-version.workspace = true
 
 [dependencies]
 nvim-rs = { version = "0.10.0", features = ["use_tokio"] }
+serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.54.2", features = ["process", "rt", "macros", "sync", "time", "io-util"] }
+tracing = "0.1.45"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }

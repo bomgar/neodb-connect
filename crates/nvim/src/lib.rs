@@ -1,7 +1,10 @@
 //! Embedded Neovim: discovery, version check, process and UI session.
 
 pub mod discovery;
+pub mod grid;
+pub mod redraw;
 pub mod session;
+pub mod ui;
 pub mod version;
 
 pub use nvim_rs::Value;

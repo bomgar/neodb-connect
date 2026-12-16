@@ -15,29 +15,32 @@ describe("EditorPane", () => {
     expect(alert).toHaveTextContent("nvim not found");
   });
 
-  it("shows version, executable, cwd and flag when ready", () => {
+  it("shows the grid and Neovim details when ready", () => {
+    const backend = { attach: () => new Promise<void>(() => {}), input: () => Promise.resolve() };
     render(
       <EditorPane
+        backend={backend}
         status={{
           state: "ready",
           version: "0.13.0",
           nvimPath: "/usr/bin/nvim",
-          cwd: "~/.local/share/neodb-connect",
+          cwd: "~/w",
           neodbFlag: true,
         }}
       />,
     );
-    for (const text of ["0.13.0", "/usr/bin/nvim", "~/.local/share/neodb-connect", "true"]) {
-      expect(screen.getByText(text)).toBeInTheDocument();
-    }
+    expect(screen.getByText("Neovim 0.13.0 · /usr/bin/nvim · g:neodb = true")).toBeInTheDocument();
+    expect(screen.getByLabelText("Editor input")).toBeInTheDocument();
   });
 
   it("explains an unknown flag", () => {
+    const backend = { attach: () => new Promise<void>(() => {}), input: () => Promise.resolve() };
     render(
       <EditorPane
+        backend={backend}
         status={{ state: "ready", version: "0.13.0", nvimPath: "n", cwd: "c", neodbFlag: null }}
       />,
     );
-    expect(screen.getByText("unknown (Neovim did not answer)")).toBeInTheDocument();
+    expect(screen.getByText("Neovim 0.13.0 · n · g:neodb unknown")).toBeInTheDocument();
   });
 });

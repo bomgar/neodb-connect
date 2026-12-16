@@ -6,9 +6,11 @@ pub mod commands;
 pub mod config;
 pub mod connections;
 pub mod editor;
+pub mod files;
 pub mod fonts;
 pub mod logging;
 pub mod paths;
+pub mod runtime_dir;
 pub mod watcher;
 pub mod workspace;
 
@@ -49,12 +51,24 @@ pub fn run() {
         tracing::warn!("{problem}");
     }
     let title = workspace.window_title();
+    let runtime = match runtime_dir::RuntimeDir::create(var) {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            tracing::warn!("no runtime directory, SQL language features are off: {err}");
+            None
+        }
+    };
+    let documents = neodb_lsp::Documents::new(&workspace.working_dir_path);
     let launch_input = editor::LaunchInput {
         configured_nvim: loaded.config.nvim.clone(),
         path_var: var("PATH"),
         home: loaded.dirs.home.clone(),
         working_dir: workspace.working_dir_path.clone(),
         env: Vec::new(),
+        plugin: runtime.as_ref().map(|dir| editor::PluginSetup {
+            runtime: dir.runtime(),
+            socket: dir.socket(),
+        }),
     };
     let editor = Arc::new(editor::Editor::default());
 
@@ -63,6 +77,7 @@ pub fn run() {
         .manage(Arc::clone(&editor))
         .manage(fonts::IconFonts::default())
         .manage(Arc::clone(&connections))
+        .manage(documents.clone())
         .invoke_handler(tauri::generate_handler![
             commands::workspace_info,
             commands::editor_status,
@@ -72,6 +87,9 @@ pub fn run() {
             commands::editor_mouse,
             commands::editor_restart,
             commands::editor_font_fallbacks,
+            commands::editor_active_buffer,
+            commands::editor_open_file,
+            commands::connection_new_sql_file,
             commands::connections_list,
             commands::connection_children,
             commands::connection_connect,
@@ -87,6 +105,9 @@ pub fn run() {
                 window.set_title(&title)?;
             }
             let handle = app.handle().clone();
+            if let Some(dir) = runtime {
+                serve_language_server(&handle, dir, documents);
+            }
             watch_connections(&handle, &connections);
             warm_icon_fonts(&handle);
             start_editor(&handle, editor, launch_input);
@@ -144,8 +165,36 @@ fn warm_icon_fonts(handle: &AppHandle) {
     });
 }
 
+/// Binds the language server socket in the runtime directory. Both live as long
+/// as the app (kept in managed state).
+fn serve_language_server(
+    handle: &AppHandle,
+    dir: runtime_dir::RuntimeDir,
+    documents: neodb_lsp::Documents,
+) {
+    let socket = dir.socket();
+    match tauri::async_runtime::block_on(async {
+        neodb_lsp::socket::LspSocket::bind(&socket, documents)
+    }) {
+        Ok(listener) => {
+            tracing::info!(socket = %socket.display(), "language server listening");
+            handle.manage(Mutex::new((listener, dir)));
+        }
+        Err(err) => {
+            tracing::warn!("language server unavailable: {err}");
+            handle.manage(Mutex::new(dir));
+        }
+    }
+}
+
 /// Configures the editor to publish its status as events and starts Neovim.
 fn start_editor(handle: &AppHandle, editor: Arc<editor::Editor>, input: editor::LaunchInput) {
+    let buffers = handle.clone();
+    editor.on_active_buffer(Arc::new(move |active| {
+        if let Err(err) = buffers.emit(editor::ACTIVE_BUFFER_EVENT, active) {
+            tracing::error!("cannot publish the active buffer: {err}");
+        }
+    }));
     let emitter = handle.clone();
     editor.configure(
         input,

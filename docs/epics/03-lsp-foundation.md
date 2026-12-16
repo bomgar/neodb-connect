@@ -54,8 +54,8 @@ Out:
 
 ## Progress
 - [x] Slice 1 — Language server
-- [ ] Slice 2 — Neovim plugin & runtime
-- [ ] Slice 3 — Editor ↔ app
+- [x] Slice 2 — Neovim plugin & runtime
+- [x] Slice 3 — Editor ↔ app
 - [ ] Slice 4 — Tree UI
 - [ ] Slice 5 — CI & docs
 

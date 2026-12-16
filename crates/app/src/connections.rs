@@ -500,6 +500,33 @@ impl Connections {
         Ok(())
     }
 
+    /// Creates an empty SQL file in a connection's `sql/` directory and returns
+    /// its path. Existing files are never overwritten.
+    ///
+    /// # Errors
+    ///
+    /// Invalid id or name, missing connection, existing file or I/O errors.
+    pub fn new_sql_file(&self, raw_id: &str, raw_name: &str) -> Result<PathBuf, String> {
+        let id = parse_id(raw_id)?;
+        self.store.load(&id).map_err(store_err)?;
+        let name = crate::files::sql_file_name(raw_name)?;
+        let dir = self.store.sql_dir(&id);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join(&name);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("{name} already exists")
+                } else {
+                    format!("{}: {e}", path.display())
+                }
+            })?;
+        Ok(path)
+    }
+
     /// Tests a (possibly unsaved) config. Without an explicit password, the
     /// configured source is used (keychain entry of `raw_id`, or env).
     ///
@@ -917,6 +944,41 @@ mod tests {
         let a = f.connections.session("local").await.unwrap();
         let b = f.connections.session("local").await.unwrap();
         assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    #[tokio::test]
+    async fn new_sql_files_are_created_but_never_overwritten() {
+        let f = fixture();
+        add_sqlite(&f, "local");
+        let path = f.connections.new_sql_file("local", "report").unwrap();
+        assert!(path.ends_with("connections/local/sql/report.sql"));
+        assert!(path.is_file());
+        assert!(
+            f.connections
+                .new_sql_file("local", "report.sql")
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert!(f.connections.new_sql_file("local", "a/b").is_err());
+        assert!(
+            f.connections
+                .new_sql_file("missing", "x")
+                .unwrap_err()
+                .contains("does not exist")
+        );
+        // A missing sql/ directory is created.
+        std::fs::remove_dir_all(
+            f.connections
+                .store
+                .sql_dir(&ConnectionId::new("local").unwrap()),
+        )
+        .unwrap();
+        assert!(
+            f.connections
+                .new_sql_file("local", "again")
+                .unwrap()
+                .is_file()
+        );
     }
 
     #[test]

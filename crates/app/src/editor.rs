@@ -4,7 +4,7 @@ use crate::paths;
 use neodb_nvim::discovery::{self, SearchContext};
 use neodb_nvim::grid::{Frame, Grid};
 use neodb_nvim::session::{LaunchOptions, Session};
-use neodb_nvim::ui::RedrawHandler;
+use neodb_nvim::ui::{PluginEvent, RedrawHandler};
 use neodb_nvim::version;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -69,7 +69,52 @@ pub struct LaunchInput {
     pub working_dir: PathBuf,
     /// Extra environment for the Neovim process.
     pub env: Vec<(OsString, OsString)>,
+    /// The neodb plugin to activate after startup, if any.
+    pub plugin: Option<PluginSetup>,
 }
+
+/// Where the neodb plugin's runtime and the language server socket are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSetup {
+    pub runtime: PathBuf,
+    pub socket: PathBuf,
+}
+
+/// The buffer currently shown in Neovim, as far as the app cares.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveBuffer {
+    /// File path of a normal file buffer; `None` for unnamed or special buffers.
+    pub path: Option<PathBuf>,
+    /// The connection the file belongs to (from its location).
+    pub connection_id: Option<String>,
+}
+
+impl ActiveBuffer {
+    /// The active buffer after a `BufEnter` in `working_dir`.
+    #[must_use]
+    pub fn from_event(event: &PluginEvent, working_dir: &std::path::Path) -> Self {
+        match event {
+            PluginEvent::BufEnter { path, buftype, .. } => {
+                let path = path.clone().filter(|_| buftype.is_empty());
+                let connection_id = path
+                    .as_deref()
+                    .and_then(|p| neodb_lsp::binding::connection_for(p, working_dir))
+                    .map(|id| id.to_string());
+                Self {
+                    path,
+                    connection_id,
+                }
+            }
+        }
+    }
+}
+
+/// Event name used to push [`ActiveBuffer`] changes to the frontend.
+pub const ACTIVE_BUFFER_EVENT: &str = "editor-active-buffer";
+
+/// Receives every active-buffer change.
+pub type BufferPublisher = Arc<dyn Fn(&ActiveBuffer) + Send + Sync>;
 
 /// Finds, version-checks and starts Neovim with `handler` receiving its redraws.
 /// Never fails: problems become [`EditorStatus::Failed`]. On success the running
@@ -94,12 +139,19 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
         Ok(v) => v,
         Err(err) => return failed(format!("{}: {err}", display(&nvim))),
     };
+    let mut env = input.env.clone();
+    if let Some(plugin) = &input.plugin {
+        env.push((
+            neodb_nvim::session::RUNTIME_ENV.into(),
+            plugin.runtime.clone().into_os_string(),
+        ));
+    }
     let opts = LaunchOptions {
         nvim: nvim.clone(),
         cwd: input.working_dir.clone(),
         width: INITIAL_SIZE.0,
         height: INITIAL_SIZE.1,
-        env: input.env.clone(),
+        env,
     };
     let session = match Session::start(&opts, handler).await {
         Ok(session) => session,
@@ -112,6 +164,14 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
             (input.working_dir.clone(), None)
         }
     };
+    if let Some(plugin) = &input.plugin
+        && let Err(err) = session
+            .attach_plugin(&plugin.socket, &input.working_dir)
+            .await
+    {
+        // The editor still works; only SQL language features are missing.
+        tracing::warn!("{err}");
+    }
     let status = EditorStatus::Ready {
         version: found_version.to_string(),
         nvim_path: display(&nvim),
@@ -132,6 +192,8 @@ pub struct Editor {
     frontend: Mutex<Option<FrontendSink>>,
     launch: Mutex<Option<LaunchInput>>,
     publisher: Mutex<Option<StatusPublisher>>,
+    active: Mutex<ActiveBuffer>,
+    buffer_publisher: Mutex<Option<BufferPublisher>>,
     /// Incremented per start, so exits of replaced sessions are ignored.
     generation: AtomicU64,
 }
@@ -148,6 +210,8 @@ impl Default for Editor {
             frontend: Mutex::new(None),
             launch: Mutex::new(None),
             publisher: Mutex::new(None),
+            active: Mutex::new(ActiveBuffer::default()),
+            buffer_publisher: Mutex::new(None),
             generation: AtomicU64::new(0),
         }
     }
@@ -240,6 +304,49 @@ impl Editor {
         *lock(&self.publisher) = Some(publisher);
     }
 
+    /// Sets where active-buffer changes are published.
+    pub fn on_active_buffer(&self, publisher: BufferPublisher) {
+        *lock(&self.buffer_publisher) = Some(publisher);
+    }
+
+    /// The buffer currently shown in Neovim.
+    #[must_use]
+    pub fn active_buffer(&self) -> ActiveBuffer {
+        lock(&self.active).clone()
+    }
+
+    fn on_plugin_event(&self, event: &PluginEvent) {
+        let Some(working_dir) = lock(&self.launch).as_ref().map(|i| i.working_dir.clone()) else {
+            return;
+        };
+        let active = ActiveBuffer::from_event(event, &working_dir);
+        {
+            let mut current = lock(&self.active);
+            if *current == active {
+                return;
+            }
+            current.clone_from(&active);
+        }
+        let publisher = lock(&self.buffer_publisher).clone();
+        if let Some(publish) = publisher {
+            publish(&active);
+        }
+    }
+
+    /// Opens a file in Neovim with the plugin's open command.
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_RUNNING`] without a session, or the RPC / open error.
+    pub async fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
+        let session = self.session.lock().await;
+        session
+            .as_ref()
+            .ok_or_else(|| NOT_RUNNING.to_owned())?
+            .open_file(path)
+            .await
+    }
+
     fn publish(&self, status: EditorStatus) {
         let status = self.set_status(status);
         let publisher = lock(&self.publisher).clone();
@@ -272,9 +379,15 @@ impl Editor {
         self.set_session(None).await;
 
         let weak: Weak<Self> = Arc::downgrade(self);
+        let events_target = Weak::clone(&weak);
         let handler = RedrawHandler::new(Arc::new(move |frame| {
             if let Some(editor) = weak.upgrade() {
                 editor.send_frame(&frame);
+            }
+        }))
+        .with_events(Arc::new(move |event| {
+            if let Some(editor) = events_target.upgrade() {
+                editor.on_plugin_event(&event);
             }
         }));
         self.set_grid(Some(handler.grid()));
@@ -425,6 +538,7 @@ mod tests {
             path_var: std::env::var_os("PATH"),
             home: home.to_path_buf(),
             working_dir: working_dir.to_path_buf(),
+            plugin: None,
             env: vec![
                 ("XDG_CONFIG_HOME".into(), home.join("config").into()),
                 ("XDG_DATA_HOME".into(), home.join("data").into()),
@@ -892,5 +1006,120 @@ mod tests {
         .unwrap();
         assert_eq!(json["state"], "exited");
         assert_eq!(json["crashed"], false);
+    }
+
+    #[test]
+    fn active_buffer_from_events() {
+        let wd = Path::new("/w");
+        let event = |path: &str, buftype: &str| PluginEvent::BufEnter {
+            path: (!path.is_empty()).then(|| PathBuf::from(path)),
+            buftype: buftype.into(),
+            filetype: "sql".into(),
+        };
+        assert_eq!(
+            ActiveBuffer::from_event(&event("/w/connections/pg/sql/a.sql", ""), wd),
+            ActiveBuffer {
+                path: Some("/w/connections/pg/sql/a.sql".into()),
+                connection_id: Some("pg".into()),
+            }
+        );
+        assert_eq!(
+            ActiveBuffer::from_event(&event("/tmp/x.sql", ""), wd),
+            ActiveBuffer {
+                path: Some("/tmp/x.sql".into()),
+                connection_id: None,
+            }
+        );
+        assert_eq!(
+            ActiveBuffer::from_event(&event("/w/connections/pg/sql/a.sql", "help"), wd),
+            ActiveBuffer::default()
+        );
+        assert_eq!(
+            ActiveBuffer::from_event(&event("", ""), wd),
+            ActiveBuffer::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn sql_files_attach_the_language_server_and_report_their_connection() {
+        let home = tempfile::tempdir().unwrap();
+        let wd = home.path().join("work");
+        let sql_dir = wd.join("connections/local/sql");
+        std::fs::create_dir_all(&sql_dir).unwrap();
+        let file = sql_dir.join("report.sql");
+        std::fs::write(&file, "select 1;").unwrap();
+
+        let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
+        let documents = neodb_lsp::Documents::new(&wd);
+        let _socket =
+            neodb_lsp::socket::LspSocket::bind(&runtime.socket(), documents.clone()).unwrap();
+
+        let editor = Arc::new(Editor::default());
+        let mut launch_input = input(&wd, home.path());
+        launch_input.plugin = Some(PluginSetup {
+            runtime: runtime.runtime(),
+            socket: runtime.socket(),
+        });
+        editor.configure(launch_input, Arc::new(|_| {}));
+        let buffers: Arc<Mutex<Vec<ActiveBuffer>>> = Arc::default();
+        let record = Arc::clone(&buffers);
+        editor.on_active_buffer(Arc::new(move |b| record.lock().unwrap().push(b.clone())));
+        editor.start().await.unwrap();
+        assert!(matches!(editor.status(), EditorStatus::Ready { .. }));
+
+        editor.open_file(&file).await.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let seen = buffers
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|b| b.connection_id.as_deref() == Some("local"));
+            let opened = documents.len() == 1;
+            if seen && opened {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no LSP document / active buffer: docs={} buffers={:?}",
+                documents.len(),
+                buffers.lock().unwrap()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            editor.active_buffer().connection_id.as_deref(),
+            Some("local")
+        );
+
+        // The plugin stored the binding in the buffer for statuslines.
+        let session = editor.session.lock().await;
+        let nvim = &session.as_ref().unwrap().nvim;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let value = nvim
+                .exec_lua("return vim.b.neodb_connection", vec![])
+                .await
+                .unwrap();
+            if value.as_str() == Some("local") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "b:neodb_connection = {value}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        drop(session);
+        editor.set_session(None).await;
+    }
+
+    #[tokio::test]
+    async fn open_file_needs_a_running_editor() {
+        let editor = Editor::default();
+        assert_eq!(
+            editor.open_file(Path::new("/x.sql")).await,
+            Err(NOT_RUNNING.to_owned())
+        );
     }
 }

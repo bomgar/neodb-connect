@@ -10,11 +10,52 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// Receives frames; called from Neovim's I/O task, so it must not block.
 pub type FrameSink = Arc<dyn Fn(Frame) + Send + Sync>;
 
+/// Receives events from the `neodb` plugin; must not block.
+pub type EventSink = Arc<dyn Fn(PluginEvent) + Send + Sync>;
+
+/// An event sent by the `neodb` Lua plugin (`rpcnotify(chan, "neodb", {...})`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginEvent {
+    /// The current buffer changed.
+    BufEnter {
+        /// File path; `None` for unnamed buffers.
+        path: Option<std::path::PathBuf>,
+        /// `buftype` (empty for normal file buffers).
+        buftype: String,
+        filetype: String,
+    },
+}
+
+impl PluginEvent {
+    /// Parses the arguments of a `neodb` notification; unknown events give `None`.
+    #[must_use]
+    pub fn parse(args: &[Value]) -> Option<Self> {
+        let map = args.first()?.as_map()?;
+        let get = |key: &str| {
+            map.iter()
+                .find(|(k, _)| k.as_str() == Some(key))
+                .and_then(|(_, v)| v.as_str())
+                .map(str::to_owned)
+        };
+        match get("event")?.as_str() {
+            "buf_enter" => Some(Self::BufEnter {
+                path: get("path")
+                    .filter(|p| !p.is_empty())
+                    .map(std::path::PathBuf::from),
+                buftype: get("buftype").unwrap_or_default(),
+                filetype: get("filetype").unwrap_or_default(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// [`Handler`] that maintains the main grid.
 #[derive(Clone)]
 pub struct RedrawHandler {
     grid: Arc<Mutex<Grid>>,
     sink: FrameSink,
+    events: Option<EventSink>,
 }
 
 impl RedrawHandler {
@@ -23,7 +64,15 @@ impl RedrawHandler {
         Self {
             grid: Arc::new(Mutex::new(Grid::new())),
             sink,
+            events: None,
         }
+    }
+
+    /// Also delivers `neodb` plugin events to `events`.
+    #[must_use]
+    pub fn with_events(mut self, events: EventSink) -> Self {
+        self.events = Some(events);
+        self
     }
 
     /// Shared access to the grid (e.g. for snapshots).
@@ -58,8 +107,14 @@ impl Handler for RedrawHandler {
         _neovim: Neovim<Writer>,
     ) -> impl Future<Output = ()> + Send {
         // Handled synchronously: notifications must be applied in order anyway.
-        if name == "redraw" {
-            self.handle_redraw(&args);
+        match name.as_str() {
+            "redraw" => self.handle_redraw(&args),
+            "neodb" => {
+                if let (Some(events), Some(event)) = (&self.events, PluginEvent::parse(&args)) {
+                    events(event);
+                }
+            }
+            _ => {}
         }
         std::future::ready(())
     }
@@ -108,5 +163,42 @@ mod tests {
         let handler = RedrawHandler::new(Arc::new(move |_| *seen.lock().unwrap() += 1));
         handler.handle_redraw(&[arr(vec!["grid_clear".into(), arr(vec![1.into()])])]);
         assert_eq!(*count.lock().unwrap(), 0);
+    }
+
+    fn map(pairs: Vec<(&str, &str)>) -> Value {
+        Value::Map(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn parses_plugin_events() {
+        assert_eq!(
+            PluginEvent::parse(&[map(vec![
+                ("event", "buf_enter"),
+                ("path", "/w/q.sql"),
+                ("buftype", ""),
+                ("filetype", "sql"),
+            ])]),
+            Some(PluginEvent::BufEnter {
+                path: Some("/w/q.sql".into()),
+                buftype: String::new(),
+                filetype: "sql".into(),
+            })
+        );
+        assert_eq!(
+            PluginEvent::parse(&[map(vec![("event", "buf_enter"), ("path", "")])]),
+            Some(PluginEvent::BufEnter {
+                path: None,
+                buftype: String::new(),
+                filetype: String::new(),
+            })
+        );
+        assert_eq!(PluginEvent::parse(&[map(vec![("event", "other")])]), None);
+        assert_eq!(PluginEvent::parse(&[Value::from(1)]), None);
+        assert_eq!(PluginEvent::parse(&[]), None);
     }
 }

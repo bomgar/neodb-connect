@@ -21,6 +21,23 @@ pub type Nvim = Neovim<Writer>;
 /// config can branch on `vim.g.neodb`.
 pub const SET_FLAG_CMD: &str = "lua vim.g.neodb = true";
 
+/// Ex command run via `--cmd`: prepends the app's runtime directory (from the
+/// `NEODB_RUNTIME` environment variable) so user config can `require("neodb")`.
+pub const RUNTIME_PATH_CMD: &str =
+    "lua if vim.env.NEODB_RUNTIME then vim.opt.rtp:prepend(vim.env.NEODB_RUNTIME) end";
+
+/// Environment variable naming the app's runtime directory.
+pub const RUNTIME_ENV: &str = "NEODB_RUNTIME";
+
+const ATTACH_LUA: &str = r#"
+local socket, working_dir, channel = ...
+local rt = vim.env.NEODB_RUNTIME
+if rt and not vim.tbl_contains(vim.opt.rtp:get(), rt) then
+  vim.opt.rtp:prepend(rt) -- a plugin manager may have reset runtimepath
+end
+require("neodb")._attach({ socket = socket, working_dir = working_dir, channel = channel })
+"#;
+
 /// How to launch Neovim.
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
@@ -41,6 +58,8 @@ pub fn command(opts: &LaunchOptions) -> Command {
     cmd.arg("--embed")
         .arg("--cmd")
         .arg(SET_FLAG_CMD)
+        .arg("--cmd")
+        .arg(RUNTIME_PATH_CMD)
         .current_dir(&opts.cwd)
         .envs(opts.env.iter().map(|(k, v)| (k, v)))
         .kill_on_drop(true);
@@ -238,6 +257,53 @@ impl Session {
         parse_info(&value)
     }
 
+    /// Activates the `neodb` plugin: language server socket, working directory and
+    /// the channel to report events on. Requires the runtime directory in
+    /// `NEODB_RUNTIME`.
+    ///
+    /// # Errors
+    ///
+    /// The RPC calls fail or the plugin cannot be loaded.
+    pub async fn attach_plugin(
+        &self,
+        socket: &std::path::Path,
+        working_dir: &std::path::Path,
+    ) -> Result<(), String> {
+        let info = self.nvim.get_api_info().await.map_err(|e| e.to_string())?;
+        let channel = info
+            .first()
+            .and_then(Value::as_i64)
+            .ok_or("nvim did not report its channel id")?;
+        self.nvim
+            .exec_lua(
+                ATTACH_LUA,
+                vec![
+                    Value::from(socket.display().to_string()),
+                    Value::from(working_dir.display().to_string()),
+                    Value::from(channel),
+                ],
+            )
+            .await
+            .map(drop)
+            .map_err(|e| format!("cannot load the neodb plugin: {e}"))
+    }
+
+    /// Opens a file with the plugin's configured open command (default `:drop`).
+    ///
+    /// # Errors
+    ///
+    /// The RPC call fails or the open command raised an error.
+    pub async fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
+        self.nvim
+            .exec_lua(
+                "require('neodb').open(...)",
+                vec![Value::from(path.display().to_string())],
+            )
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
     /// OS process id, if still known.
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
@@ -289,7 +355,10 @@ mod tests {
         let std = cmd.as_std();
         assert_eq!(std.get_program(), "/usr/bin/nvim");
         let args: Vec<_> = std.get_args().collect();
-        assert_eq!(args, ["--embed", "--cmd", SET_FLAG_CMD]);
+        assert_eq!(
+            args,
+            ["--embed", "--cmd", SET_FLAG_CMD, "--cmd", RUNTIME_PATH_CMD]
+        );
         assert_eq!(std.get_current_dir(), Some(std::path::Path::new("/work")));
         let envs: Vec<_> = std.get_envs().collect();
         assert_eq!(

@@ -3,6 +3,7 @@
 pub mod discovery;
 pub mod grid;
 pub mod redraw;
+pub mod runtime;
 pub mod session;
 pub mod style;
 pub mod ui;

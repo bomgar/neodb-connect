@@ -1,0 +1,56 @@
+//! The app's Neovim runtime files (the `neodb` Lua plugin), embedded in the binary.
+
+use std::path::Path;
+
+/// Runtime files as (relative path, contents).
+pub const FILES: &[(&str, &str)] = &[
+    (
+        "lua/neodb/init.lua",
+        include_str!("../runtime/lua/neodb/init.lua"),
+    ),
+    (
+        "lua/neodb/health.lua",
+        include_str!("../runtime/lua/neodb/health.lua"),
+    ),
+];
+
+/// Writes the runtime files below `dir` (creating directories).
+///
+/// # Errors
+///
+/// A directory or file cannot be written.
+pub fn write(dir: &Path) -> std::io::Result<()> {
+    for (relative, contents) in FILES {
+        let path = dir.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, contents)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_all_files() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path()).unwrap();
+        for (relative, contents) in FILES {
+            assert_eq!(
+                &std::fs::read_to_string(dir.path().join(relative)).unwrap(),
+                contents
+            );
+        }
+    }
+
+    #[test]
+    fn write_errors_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(write(&file).is_err());
+    }
+}

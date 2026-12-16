@@ -3,7 +3,7 @@
 
 use neodb_nvim::discovery::{self, SearchContext};
 use neodb_nvim::session::{IgnoreNotifications, LaunchOptions, Session, StartError};
-use neodb_nvim::ui::RedrawHandler;
+use neodb_nvim::ui::{PluginEvent, RedrawHandler};
 use neodb_nvim::version;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -170,4 +170,174 @@ async fn dropping_the_session_kills_neovim() {
         .await
         .unwrap();
     assert!(!info.is_clean(), "{info:?}");
+}
+
+/// Like `isolated`, plus the neodb plugin runtime in `NEODB_RUNTIME`.
+fn with_plugin(sandbox: &Path, init_lua: &str) -> LaunchOptions {
+    let mut opts = isolated(sandbox, init_lua);
+    let runtime = sandbox.join("runtime");
+    neodb_nvim::runtime::write(&runtime).unwrap();
+    opts.env
+        .push(("NEODB_RUNTIME".into(), runtime.into_os_string()));
+    opts
+}
+
+type Events = Arc<Mutex<Vec<PluginEvent>>>;
+
+fn recording_handler() -> (RedrawHandler, Events) {
+    let events: Events = Arc::default();
+    let store = Arc::clone(&events);
+    let handler = RedrawHandler::new(Arc::new(|_| {}))
+        .with_events(Arc::new(move |e| store.lock().unwrap().push(e)));
+    (handler, events)
+}
+
+async fn wait_for_event(events: &Events, pred: impl Fn(&PluginEvent) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !events.lock().unwrap().iter().any(&pred) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "event not seen; got {:?}",
+            events.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn current_buffer(session: &Session) -> String {
+    session
+        .nvim
+        .exec_lua("return vim.api.nvim_buf_get_name(0)", vec![])
+        .await
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn plugin_reports_buffers_and_opens_files() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = with_plugin(sandbox.path(), "");
+    let (handler, events) = recording_handler();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.info().await.unwrap();
+    session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .await
+        .unwrap();
+    wait_for_event(&events, |e| {
+        matches!(e, PluginEvent::BufEnter { path: None, .. })
+    })
+    .await;
+
+    let file = opts.cwd.join("my file.sql");
+    std::fs::write(&file, "select 1").unwrap();
+    session.open_file(&file).await.unwrap();
+    assert_eq!(
+        Path::new(&current_buffer(&session).await)
+            .canonicalize()
+            .unwrap(),
+        file.canonicalize().unwrap()
+    );
+    wait_for_event(&events, |e| {
+        matches!(e, PluginEvent::BufEnter { path: Some(p), filetype, .. }
+            if p.ends_with("my file.sql") && filetype == "sql")
+    })
+    .await;
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn user_config_can_customize_opening() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = with_plugin(
+        sandbox.path(),
+        "require('neodb').setup({ open = function(path) vim.g.opened = path end })",
+    );
+    let (handler, _) = recording_handler();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.info().await.unwrap();
+    session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .await
+        .unwrap();
+    session
+        .open_file(Path::new("/some/where.sql"))
+        .await
+        .unwrap();
+    let opened = session
+        .nvim
+        .exec_lua("return vim.g.opened", vec![])
+        .await
+        .unwrap();
+    assert_eq!(opened.as_str(), Some("/some/where.sql"));
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn attach_survives_a_runtimepath_reset() {
+    let sandbox = tempfile::tempdir().unwrap();
+    // Like lazy.nvim's default: runtimepath reset to (roughly) $VIMRUNTIME.
+    let opts = with_plugin(sandbox.path(), "vim.opt.rtp = { vim.env.VIMRUNTIME }");
+    let (handler, events) = recording_handler();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.info().await.unwrap();
+    session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .await
+        .unwrap();
+    wait_for_event(&events, |e| matches!(e, PluginEvent::BufEnter { .. })).await;
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn health_check_reports_attach_state() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = with_plugin(sandbox.path(), "");
+    let (handler, _) = recording_handler();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.info().await.unwrap();
+    session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .await
+        .unwrap();
+    session.nvim.command("checkhealth neodb").await.unwrap();
+    // The report is filled in asynchronously.
+    let read = r#"
+for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.bo[buf].filetype == "checkhealth" then
+    return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+  end
+end
+return ""
+"#;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        let text = session.nvim.exec_lua(read, vec![]).await.unwrap();
+        let text = text.as_str().unwrap_or_default().to_owned();
+        if text.contains("language server") || tokio::time::Instant::now() > deadline {
+            break neodb_nvim::Value::from(text);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let report = report.as_str().unwrap();
+    assert!(report.contains("neodb-connect"), "{report}");
+    assert!(report.contains("language server socket"), "{report}");
+    assert!(!report.contains("ERROR"), "{report}");
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn attach_without_runtime_fails_clearly() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = isolated(sandbox.path(), "");
+    let mut session = Session::start(&opts, IgnoreNotifications).await.unwrap();
+    session.info().await.unwrap();
+    let err = session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .await
+        .unwrap_err();
+    assert!(err.contains("neodb plugin"), "{err}");
+    session.kill().await;
 }

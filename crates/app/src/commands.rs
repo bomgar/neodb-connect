@@ -4,7 +4,7 @@
 use crate::connections::{
     ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordChange, TreeNode,
 };
-use crate::editor::{Editor, EditorStatus, MouseInput};
+use crate::editor::{ActiveBuffer, Editor, EditorStatus, MouseInput};
 use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
 use neodb_db::config::ConnectionConfig;
@@ -239,6 +239,48 @@ pub async fn connection_test(
     password: Option<String>,
 ) -> Result<String, String> {
     connections.test(&id, &config, password).await
+}
+
+/// The buffer currently shown in Neovim (changes are pushed as
+/// [`crate::editor::ACTIVE_BUFFER_EVENT`] events).
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn editor_active_buffer(editor: tauri::State<'_, Arc<Editor>>) -> ActiveBuffer {
+    editor.active_buffer()
+}
+
+/// Opens a file of the working directory in Neovim.
+///
+/// # Errors
+///
+/// The path is not a file inside the working directory, or Neovim cannot open it.
+#[tauri::command]
+pub async fn editor_open_file(
+    editor: tauri::State<'_, Arc<Editor>>,
+    workspace: tauri::State<'_, WorkspaceInfo>,
+    path: String,
+) -> Result<(), String> {
+    let path =
+        crate::files::validate_open_path(std::path::Path::new(&path), &workspace.working_dir_path)?;
+    editor.open_file(&path).await
+}
+
+/// Creates an empty SQL file for a connection; returns its path.
+///
+/// # Errors
+///
+/// Invalid name, missing connection or an existing file.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn connection_new_sql_file(
+    connections: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    name: String,
+) -> Result<String, String> {
+    connections
+        .new_sql_file(&id, &name)
+        .map(|p| p.display().to_string())
 }
 
 /// Forwards a frontend log message (e.g. an uncaught error) to the backend log.

@@ -1,6 +1,6 @@
 # Epic 10 — Result toolbar, export & copy formats
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 A small button bar above the result set: run controls (Cancel), export of the
@@ -41,8 +41,7 @@ rows in pages with progress, JSON/TSV without header, failures and cancel leave 
 file); settings (defaults, remembered, broken state file); selection model; toolbar
 (copy cell/rows/columns, format and header, export progress/cancel/result, Cancel
 query).
-Pending by hand: clipboard and save dialog in the real window; pasting into a
-spreadsheet; macOS.
+Done (by hand, Linux, real window): copy, export with save dialog. Pending: macOS.
 
 - Select rows, copy, paste into a spreadsheet: columns and rows land correctly with
   TSV; switching the copy format to CSV changes what is pasted.

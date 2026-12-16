@@ -73,7 +73,19 @@ all connections and their SQL files, so it can be put under version control:
 
 ## Repository layout
 
-To be established in Epic 00. Keep this section updated once it exists.
+```
+Cargo.toml          # Rust workspace (members: crates/*); shared lints
+crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connect_lib`)
+  tauri.conf.json   # Tauri config; frontend dist = ui/dist
+  capabilities/     # Tauri permission sets
+package.json        # frontend deps + scripts (pnpm); vite.config.ts, tsconfig.json at root
+ui/                 # React + TypeScript frontend (Vite root)
+  src/
+docs/epics/         # the plan
+justfile            # single entry point for all tasks
+```
+
+New crates (nvim bridge, lsp, db, ...) go under `crates/` when their epic needs them.
 
 ## Working agreements
 
@@ -91,8 +103,17 @@ To be established in Epic 00. Keep this section updated once it exists.
   exclusions from coverage need a reason and stay minimal.
 - DB integration tests run against real engines (SQLite in-process, PostgreSQL in a
   container/service in CI).
-- Commands for build / test / run go here once Epic 00 defines them.
 
 ## Commands
 
-_TBD in Epic 00._
+Requirements: Rust (stable), Node ≥ 22.12 (`.node-version` pins 24), pnpm, `just`,
+on Linux the WebKitGTK 4.1 dev packages.
+
+```
+just            # list recipes
+just install    # install frontend dependencies
+just dev        # run the app with hot reload
+just build      # release binary, no installer
+```
+
+Quality recipes (check, test, coverage) are added in Epic 00 slice 2.

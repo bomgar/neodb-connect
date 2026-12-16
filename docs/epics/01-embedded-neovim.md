@@ -1,6 +1,6 @@
 # Epic 01 — Embedded Neovim editor
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 The center pane is a fully usable Neovim: the app spawns `nvim --embed`, attaches as
@@ -13,35 +13,66 @@ speed and input fidelity in a webview).
 
 ## Scope
 In:
-- Spawn/supervise the Neovim process; locate the system `nvim` binary, check minimum
-  version (**0.13**), clear error if missing/too old
-- Attach as a UI using the linegrid protocol; render text, highlights, cursor, modes
-- Keyboard input incl. modifiers, IME basics, mouse (click, scroll, select)
-- Resize handling, font selection and size
-- User's own config is loaded; app sets `vim.g.neodb = true` *before* the user config
-  runs so users can branch on it (like `vim.g.vscode`)
-- Neovim's cwd is the app's working directory
-- Backend→frontend event stream (redraw batches) — first real use of Tauri events,
-  establishes the pattern for later epics
-- An app-owned Lua runtime path for our injected plugin (empty for now)
-- Clean shutdown / crash handling (restart editor, don't lose app)
+- Locate the system `nvim` (config `nvim` path → `PATH` → well-known locations, since
+  GUI apps on macOS get a minimal `PATH`); check minimum version **0.13**; clear
+  error in the editor pane if missing / too old
+- Spawn with the working directory as cwd and `vim.g.neodb = true` set *before* the
+  user config runs (like `vim.g.vscode`); attach as a UI with `ext_linegrid`
+- Grid model in Rust (cells, highlight table, cursor, mode, scroll); frontend
+  receives changed rows and draws them on a **canvas 2D**
+- Backend→frontend push: Neovim lifecycle status (starting / ready / failed /
+  exited) and the redraw stream — first real backend→frontend channel, establishes
+  the pattern for later epics
+- Keyboard input incl. modifiers and IME basics (hidden textarea), mouse (click,
+  drag, scroll)
+- Resize: pane size → grid size
+- Font from `vim.o.guifont` (set by the user, e.g. under `if vim.g.neodb`), built-in
+  monospace fallback
+- Neovim exit / crash: editor pane shows the reason and a Restart button; the app
+  stays open
 
 Out:
-- Externalized UI elements (native popupmenu, cmdline, messages) → backlog
+- Externalized UI elements (native popupmenu, cmdline, messages, tabline) → backlog
 - Multigrid / Neovim-managed splits as separate app panes → backlog
+- App-owned Lua runtime path / injected plugin → Epic 03 (first needed there)
 - LSP wiring (Epic 03)
+- Theme derivation for the rest of the app (Epic 07) — the grid uses Neovim's colors
+- Ligatures, emoji/wide-char perfection: basic support only; polish later
+
+## Slices
+1. **Process skeleton** — find and version-check nvim, spawn with flag + cwd,
+   attach, report status to the editor pane (version, cwd, `g:neodb` read back from
+   Neovim). Missing/old nvim shows an error. CI installs Neovim 0.13 and runs a
+   headless integration test.
+2. **Text on screen** — grid model for `grid_resize` / `grid_line` / `grid_clear` /
+   `grid_scroll` / `flush`, changed rows streamed to the frontend, canvas draws plain
+   text; keyboard input sent to Neovim. You can type and see text.
+3. **Highlights, cursor, modes** — `hl_attr_define`, default colors, cursor shape per
+   mode, `mode_info_set` / `mode_change`, busy state.
+4. **Mouse, resize, fonts** — mouse events, pane resize → `nvim_ui_try_resize`,
+   `guifont` via `option_set`, IME composition.
+5. **Exit & polish** — exit/crash detection with restart, responsiveness check on
+   Linux (WebKitGTK) and macOS, documentation.
 
 ## Validation
 - Open the app, edit a file with the user's normal config, plugins and keymaps work.
 - `:echo g:neodb` shows the flag; a config snippet `if vim.g.neodb then ... end` works.
 - Typing and scrolling feel responsive on Linux (WebKitGTK) and macOS.
-- Killing nvim externally shows a recoverable state.
+- `:qa` or killing nvim externally shows the exit reason and a working Restart.
 
 ## Open questions
-- Font rendering approach in the canvas (ligatures, fallback fonts, emoji)?
+- Glyph fallback / wide characters: how far in this epic vs. later polish?
 
 ## Decisions
 - Flag: `vim.g.neodb = true` (plain boolean is enough).
 - Neovim is a system dependency; the app does not bundle it.
 - SQL files live per connection in the working directory (see Epic 02 / 03); plain
   Neovim file handling otherwise.
+- RPC via **nvim-rs** (maintained, used by Neovide) rather than a hand-written
+  msgpack-rpc layer.
+- **Grid model lives in Rust** (testable, covered); the frontend only draws rows it is
+  sent.
+- Rendering: **canvas 2D**; input through a hidden textarea.
+- Font: **`vim.o.guifont`**, like Neovide.
+- Exit/crash: **restart prompt** in the editor pane.
+- Slicing: **walking skeleton first**.

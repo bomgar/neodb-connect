@@ -13,6 +13,8 @@ All SQL features (execution, diagnostics, completion) build on this channel.
 In:
 - Language server running inside the app process, reachable by Neovim's built-in
   LSP client over a local channel
+- App-owned Lua runtime directory, bundled with the app and prepended to
+  `runtimepath` (moved here from Epic 01)
 - App-injected Lua plugin that starts/attaches the client for SQL buffers (user can
   still customize keymaps via their config)
 - Document synchronisation

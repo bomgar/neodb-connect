@@ -26,7 +26,8 @@ Out:
 - Overriding a single token in the theme file takes effect without breaking the rest.
 
 ## Open questions
-- Override file format and location (shared with connection config dir?)
+- Override format: section in `~/.config/neodb-connect/config.toml` or a separate
+  theme file next to it?
 - Should overrides also be settable from Lua (e.g. `require("neodb").setup{ theme = … }`)?
 
 ## Decisions

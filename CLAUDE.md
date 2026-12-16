@@ -26,7 +26,8 @@ language server**. Runs on macOS and Linux.
 | Core language | Rust |
 | Editor | System-installed `nvim --embed` (not bundled, minimum 0.13), msgpack-RPC UI protocol (`ext_linegrid`), grid drawn by our frontend |
 | Neovim config | User's normal config; app sets `vim.g.neodb = true` (analogous to `vim.g.vscode`) before user config runs, and injects a small app-side Lua plugin that attaches the LSP |
-| Project data | Connections as TOML in the working directory, one subdirectory per connection, each with a `sql/` folder of SQL files bound to it |
+| App config | `~/.config/neodb-connect/config.toml` (XDG, also on macOS), read at startup |
+| Project data | Central working directory (config `working_dir`, default `~/.local/share/neodb-connect`): connections as TOML, one subdirectory per connection, each with a `sql/` folder of SQL files bound to it |
 | Testing | Measured coverage, **≥ 70%** for Rust and frontend, enforced in CI |
 | Language server | App-only, runs inside the app process; Neovim's built-in LSP client connects to it over a local channel |
 | Databases (first) | PostgreSQL, SQLite. Others later behind a driver abstraction |
@@ -47,10 +48,18 @@ Process / data flow sketch:
 The LSP, the DB layer and the UI bridge share state in-process (e.g. "which connection
 is this buffer bound to", "deliver this result set to the result panel").
 
-## Working directory layout
+## Config and working directory
 
-The app is opened on a working directory (like opening a project folder). It holds
-all connections and their SQL files, so it can be put under version control:
+Paths follow XDG on Linux **and** macOS (`XDG_CONFIG_HOME` / `XDG_DATA_HOME` respected):
+
+- Config: `~/.config/neodb-connect/config.toml`, read once at startup (restart to apply
+  changes). Missing file → defaults; invalid file → defaults + problem shown in UI.
+- Working directory: `working_dir` in the config, default `~/.local/share/neodb-connect`.
+  `NEODB_WORKING_DIR` overrides it for one run (use it in development and tests so the
+  real one stays untouched).
+
+The working directory holds all connections and their SQL files, so it can be put
+under version control:
 
 ```
 <working-dir>/

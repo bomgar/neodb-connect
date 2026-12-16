@@ -21,6 +21,8 @@ In:
 - User's own config is loaded; app sets `vim.g.neodb = true` *before* the user config
   runs so users can branch on it (like `vim.g.vscode`)
 - Neovim's cwd is the app's working directory
+- Backend→frontend event stream (redraw batches) — first real use of Tauri events,
+  establishes the pattern for later epics
 - An app-owned Lua runtime path for our injected plugin (empty for now)
 - Clean shutdown / crash handling (restart editor, don't lose app)
 

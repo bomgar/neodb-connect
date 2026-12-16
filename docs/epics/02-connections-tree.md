@@ -38,7 +38,6 @@ Out:
 ## Open questions
 - TOML schema (field names, per-engine options, how a secret reference looks)?
 - Directory name = connection id? Rename semantics?
-- Any app-wide (non-working-dir) settings, e.g. in XDG config / Application Support?
 - Connection pooling vs. one session per editor buffer (matters for transactions,
   `SET` statements, temp tables)?
 - Should the tree also be accessible from inside Neovim (e.g. a picker), or UI-only?

@@ -24,6 +24,13 @@ pub enum PluginEvent {
         buftype: String,
         filetype: String,
     },
+    /// The colorscheme (or `'background'`) changed: resolved highlight groups as
+    /// (name, fg, bg) in 24-bit RGB.
+    Theme {
+        /// `'background'`: `dark` or `light`.
+        background: String,
+        groups: Vec<(String, Option<u32>, Option<u32>)>,
+    },
 }
 
 impl PluginEvent {
@@ -45,6 +52,33 @@ impl PluginEvent {
                 buftype: get("buftype").unwrap_or_default(),
                 filetype: get("filetype").unwrap_or_default(),
             }),
+            "theme" => {
+                let color = |v: Option<&Value>| {
+                    v.and_then(Value::as_i64)
+                        .and_then(|c| u32::try_from(c).ok())
+                };
+                let groups = map
+                    .iter()
+                    .find(|(k, _)| k.as_str() == Some("groups"))
+                    .and_then(|(_, v)| v.as_array())
+                    .map_or_else(Vec::new, |groups| {
+                        groups
+                            .iter()
+                            .filter_map(|g| {
+                                let g = g.as_array()?;
+                                Some((
+                                    g.first()?.as_str()?.to_owned(),
+                                    color(g.get(1)),
+                                    color(g.get(2)),
+                                ))
+                            })
+                            .collect()
+                    });
+                Some(Self::Theme {
+                    background: get("background").unwrap_or_default(),
+                    groups,
+                })
+            }
             _ => None,
         }
     }
@@ -126,6 +160,41 @@ mod tests {
 
     fn arr(items: Vec<Value>) -> Value {
         Value::Array(items)
+    }
+
+    #[test]
+    #[allow(clippy::unreadable_literal)] // Colors read as #rrggbb.
+    fn parses_theme_events() {
+        let event = Value::Map(vec![
+            ("event".into(), "theme".into()),
+            ("background".into(), "light".into()),
+            (
+                "groups".into(),
+                arr(vec![
+                    arr(vec!["Normal".into(), 0x112233.into(), 0xffffff.into()]),
+                    arr(vec!["Title".into(), 0xc4a7e7.into(), (-1).into()]),
+                    arr(vec![1.into()]),
+                ]),
+            ),
+        ]);
+        assert_eq!(
+            PluginEvent::parse(&[event]),
+            Some(PluginEvent::Theme {
+                background: "light".into(),
+                groups: vec![
+                    ("Normal".into(), Some(0x112233), Some(0xffffff)),
+                    ("Title".into(), Some(0xc4a7e7), None),
+                ],
+            })
+        );
+        let empty = Value::Map(vec![("event".into(), "theme".into())]);
+        assert_eq!(
+            PluginEvent::parse(&[empty]),
+            Some(PluginEvent::Theme {
+                background: String::new(),
+                groups: Vec::new()
+            })
+        );
     }
 
     #[test]

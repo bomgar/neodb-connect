@@ -48,6 +48,12 @@ cancel = "<C-F2>"           # normal mode: cancel the running query
 page_size = 500             # rows fetched at once (more load on scroll), max 10000
 idle_close_secs = 60        # close a partly read result after this long without
                             # scrolling (frees database locks); 0 keeps it open
+
+# Theme overrides (colors otherwise come from your Neovim colorscheme).
+# Tokens: bg, surface, fg, muted, border, accent, selection, error, warning_fg,
+# warning_bg, menu, menu_selection.
+[theme]
+accent = "#c4a7e7"
 ```
 
 The config is read at startup. A broken file does not stop the app: the defaults
@@ -122,6 +128,10 @@ end
 - **Mouse and IME:** clicks, drags and scrolling are forwarded when `mouse` is
   enabled (Neovim's default); dead keys and input methods are supported.
 - **Quitting Neovim** (`:qa`) or a crash keeps the app open and offers a restart.
+- **Colors** of the whole app follow your colorscheme (`Normal`, `NormalFloat`,
+  `Comment`, `WinSeparator`, `Title`, `Visual`, `Pmenu`, `PmenuSel`,
+  `DiagnosticError`, `DiagnosticWarn`, `'background'`) and change with
+  `:colorscheme`. Single colors can be overridden in `[theme]`.
 
 ### The `neodb` plugin and language server
 

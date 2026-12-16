@@ -1,6 +1,6 @@
 # Epic 07 — Theming
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 The whole app (tree, tabs, tables, dialogs) looks consistent with the active Neovim
@@ -38,12 +38,17 @@ Out:
 4. **Docs**
 
 ## Progress
-- [ ] Slice 1 — Theme mapping
-- [ ] Slice 2 — Plugin & events
-- [ ] Slice 3 — Frontend
-- [ ] Slice 4 — Docs
+- [x] Slice 1 — Theme mapping
+- [x] Slice 2 — Plugin & events
+- [x] Slice 3 — Frontend
+- [x] Slice 4 — Docs
 
 ## Validation
+Done (automated): mapping with fallbacks and overrides; `[theme]` validation;
+real Neovim: theme event on attach, on `:colorscheme` and on `'background'`;
+frontend applies tokens live, drops stale ones, follows the color scheme.
+Pending by hand: in the real window with your colorscheme; macOS.
+
 - Switching colorscheme in Neovim restyles the whole app immediately.
 - Overriding a single token in `[theme]` takes effect without breaking the rest.
 
@@ -54,3 +59,10 @@ Out:
   settings, like `[keymaps]`.
 - **No font changes** (user's choice): monospace stays in the editor (and the
   result grid as today).
+- **Token mapping:** text/surface from `Normal`; app background from
+  `NormalFloat` (or a slight mix towards the text color); muted from `Comment`;
+  borders from `WinSeparator`; accent from `Title`; selection from `Visual`
+  (`CursorLine`); menus from `Pmenu`/`PmenuSel`; error/warning from diagnostics.
+- **Invalid `[theme]` entries** make the config invalid as a whole (defaults +
+  problem banner), like other config errors.
+

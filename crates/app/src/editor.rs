@@ -93,9 +93,10 @@ pub struct ActiveBuffer {
 }
 
 impl ActiveBuffer {
-    /// The active buffer after a `BufEnter` in `working_dir`.
+    /// The active buffer after a `BufEnter` in `working_dir`; `None` for other
+    /// events.
     #[must_use]
-    pub fn from_event(event: &PluginEvent, working_dir: &std::path::Path) -> Self {
+    pub fn from_event(event: &PluginEvent, working_dir: &std::path::Path) -> Option<Self> {
         match event {
             PluginEvent::BufEnter { path, buftype, .. } => {
                 let path = path.clone().filter(|_| buftype.is_empty());
@@ -103,11 +104,12 @@ impl ActiveBuffer {
                     .as_deref()
                     .and_then(|p| neodb_lsp::binding::connection_for(p, working_dir))
                     .map(|id| id.to_string());
-                Self {
+                Some(Self {
                     path,
                     connection_id,
-                }
+                })
             }
+            PluginEvent::Theme { .. } => None,
         }
     }
 }
@@ -117,6 +119,28 @@ pub const ACTIVE_BUFFER_EVENT: &str = "editor-active-buffer";
 
 /// Receives every active-buffer change.
 pub type BufferPublisher = Arc<dyn Fn(&ActiveBuffer) + Send + Sync>;
+
+/// Receives the colorscheme whenever Neovim reports it.
+pub type ThemePublisher = Arc<dyn Fn(crate::theme::NvimColors) + Send + Sync>;
+
+/// The colorscheme a theme event describes.
+#[must_use]
+pub fn colors_from_event(event: &PluginEvent) -> Option<crate::theme::NvimColors> {
+    let PluginEvent::Theme { background, groups } = event else {
+        return None;
+    };
+    Some(crate::theme::NvimColors {
+        scheme: if background == "light" {
+            crate::theme::Scheme::Light
+        } else {
+            crate::theme::Scheme::Dark
+        },
+        groups: groups
+            .iter()
+            .map(|(name, fg, bg)| (name.clone(), crate::theme::Highlight { fg: *fg, bg: *bg }))
+            .collect(),
+    })
+}
 
 /// Finds, version-checks and starts Neovim with `handler` receiving its redraws.
 /// Never fails: problems become [`EditorStatus::Failed`]. On success the running
@@ -196,6 +220,7 @@ pub struct Editor {
     publisher: Mutex<Option<StatusPublisher>>,
     active: Mutex<ActiveBuffer>,
     buffer_publisher: Mutex<Option<BufferPublisher>>,
+    theme_publisher: Mutex<Option<ThemePublisher>>,
     /// Incremented per start, so exits of replaced sessions are ignored.
     generation: AtomicU64,
 }
@@ -214,6 +239,7 @@ impl Default for Editor {
             publisher: Mutex::new(None),
             active: Mutex::new(ActiveBuffer::default()),
             buffer_publisher: Mutex::new(None),
+            theme_publisher: Mutex::new(None),
             generation: AtomicU64::new(0),
         }
     }
@@ -311,6 +337,11 @@ impl Editor {
         *lock(&self.buffer_publisher) = Some(publisher);
     }
 
+    /// Publishes colorschemes reported by Neovim.
+    pub fn on_theme(&self, publisher: ThemePublisher) {
+        *lock(&self.theme_publisher) = Some(publisher);
+    }
+
     /// The buffer currently shown in Neovim.
     #[must_use]
     pub fn active_buffer(&self) -> ActiveBuffer {
@@ -318,10 +349,19 @@ impl Editor {
     }
 
     fn on_plugin_event(&self, event: &PluginEvent) {
+        if let Some(colors) = colors_from_event(event) {
+            let publisher = lock(&self.theme_publisher).clone();
+            if let Some(publish) = publisher {
+                publish(colors);
+            }
+            return;
+        }
         let Some(working_dir) = lock(&self.launch).as_ref().map(|i| i.working_dir.clone()) else {
             return;
         };
-        let active = ActiveBuffer::from_event(event, &working_dir);
+        let Some(active) = ActiveBuffer::from_event(event, &working_dir) else {
+            return;
+        };
         {
             let mut current = lock(&self.active);
             if *current == active {
@@ -1020,25 +1060,42 @@ mod tests {
         };
         assert_eq!(
             ActiveBuffer::from_event(&event("/w/connections/pg/sql/a.sql", ""), wd),
-            ActiveBuffer {
+            Some(ActiveBuffer {
                 path: Some("/w/connections/pg/sql/a.sql".into()),
                 connection_id: Some("pg".into()),
-            }
+            })
         );
         assert_eq!(
             ActiveBuffer::from_event(&event("/tmp/x.sql", ""), wd),
-            ActiveBuffer {
+            Some(ActiveBuffer {
                 path: Some("/tmp/x.sql".into()),
                 connection_id: None,
-            }
+            })
         );
         assert_eq!(
             ActiveBuffer::from_event(&event("/w/connections/pg/sql/a.sql", "help"), wd),
-            ActiveBuffer::default()
+            Some(ActiveBuffer::default())
         );
         assert_eq!(
             ActiveBuffer::from_event(&event("", ""), wd),
-            ActiveBuffer::default()
+            Some(ActiveBuffer::default())
+        );
+        let theme = PluginEvent::Theme {
+            background: "light".into(),
+            groups: vec![("Normal".into(), Some(1), None)],
+        };
+        assert_eq!(ActiveBuffer::from_event(&theme, wd), None);
+        let colors = colors_from_event(&theme).unwrap();
+        assert_eq!(colors.scheme, crate::theme::Scheme::Light);
+        assert_eq!(colors.groups["Normal"].fg, Some(1));
+        assert!(colors_from_event(&event("", "")).is_none());
+        let dark = PluginEvent::Theme {
+            background: "dark".into(),
+            groups: Vec::new(),
+        };
+        assert_eq!(
+            colors_from_event(&dark).unwrap().scheme,
+            crate::theme::Scheme::Dark
         );
     }
 

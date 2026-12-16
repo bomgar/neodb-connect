@@ -399,3 +399,13 @@ pub fn catalog_refresh(
     execution.refresh_catalog(&id);
     Ok(())
 }
+
+/// The current app theme (tokens from the colorscheme plus overrides).
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn theme_current(
+    theme: tauri::State<'_, Arc<crate::theme::ThemeState>>,
+) -> crate::theme::Theme {
+    theme.current()
+}

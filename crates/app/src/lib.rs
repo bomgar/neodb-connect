@@ -12,6 +12,7 @@ pub mod fonts;
 pub mod logging;
 pub mod paths;
 pub mod runtime_dir;
+pub mod theme;
 pub mod watcher;
 pub mod workspace;
 
@@ -62,6 +63,7 @@ pub fn run() {
         runtime.as_ref(),
     );
     let editor = Arc::new(editor::Editor::default());
+    let theme = Arc::new(theme::ThemeState::new(loaded.config.theme.clone()));
     let events: Arc<Mutex<Option<AppHandle>>> = Arc::default();
     let (execution, language) = language_context(
         &connections,
@@ -77,31 +79,8 @@ pub fn run() {
         .manage(Arc::clone(&connections))
         .manage(documents)
         .manage(execution)
-        .invoke_handler(tauri::generate_handler![
-            commands::workspace_info,
-            commands::editor_status,
-            commands::editor_attach,
-            commands::editor_input,
-            commands::editor_resize,
-            commands::editor_mouse,
-            commands::editor_restart,
-            commands::editor_font_fallbacks,
-            commands::editor_active_buffer,
-            commands::editor_open_file,
-            commands::connection_new_sql_file,
-            commands::connections_list,
-            commands::connection_children,
-            commands::connection_connect,
-            commands::connection_disconnect,
-            commands::connection_details,
-            commands::connection_save,
-            commands::connection_delete,
-            commands::connection_test,
-            commands::result_fetch,
-            commands::query_cancel,
-            commands::catalog_refresh,
-            commands::log_frontend
-        ])
+        .manage(Arc::clone(&theme))
+        .invoke_handler(handlers())
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_title(&title)?;
@@ -115,7 +94,7 @@ pub fn run() {
             }
             watch_connections(&handle, &connections);
             warm_icon_fonts(&handle);
-            start_editor(&handle, editor, launch_input);
+            start_editor(&handle, editor, launch_input, theme);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -128,6 +107,36 @@ pub fn run() {
                 let _ = std::fs::remove_dir_all(path);
             }
         });
+}
+
+/// The Tauri commands the frontend can call.
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        commands::workspace_info,
+        commands::editor_status,
+        commands::editor_attach,
+        commands::editor_input,
+        commands::editor_resize,
+        commands::editor_mouse,
+        commands::editor_restart,
+        commands::editor_font_fallbacks,
+        commands::editor_active_buffer,
+        commands::editor_open_file,
+        commands::connection_new_sql_file,
+        commands::connections_list,
+        commands::connection_children,
+        commands::connection_connect,
+        commands::connection_disconnect,
+        commands::connection_details,
+        commands::connection_save,
+        commands::connection_delete,
+        commands::connection_test,
+        commands::result_fetch,
+        commands::query_cancel,
+        commands::catalog_refresh,
+        commands::theme_current,
+        commands::log_frontend
+    ]
 }
 
 /// The private runtime directory (language server socket, Lua runtime); without
@@ -289,7 +298,18 @@ fn serve_language_server(
 }
 
 /// Configures the editor to publish its status as events and starts Neovim.
-fn start_editor(handle: &AppHandle, editor: Arc<editor::Editor>, input: editor::LaunchInput) {
+fn start_editor(
+    handle: &AppHandle,
+    editor: Arc<editor::Editor>,
+    input: editor::LaunchInput,
+    theme: Arc<theme::ThemeState>,
+) {
+    let themes = handle.clone();
+    editor.on_theme(Arc::new(move |colors| {
+        if let Err(err) = themes.emit(theme::THEME_EVENT, theme.update(&colors)) {
+            tracing::error!("cannot publish the theme: {err}");
+        }
+    }));
     let buffers = handle.clone();
     editor.on_active_buffer(Arc::new(move |active| {
         if let Err(err) = buffers.emit(editor::ACTIVE_BUFFER_EVENT, active) {

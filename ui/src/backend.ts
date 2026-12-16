@@ -406,3 +406,18 @@ export const TREE_REVEAL_EVENT = "tree-reveal";
 export function onTreeReveal(handler: (target: RevealTarget) => void): Promise<UnlistenFn> {
   return listen<RevealTarget>(TREE_REVEAL_EVENT, (event) => handler(event.payload));
 }
+
+// ---- Theme ----------------------------------------------------------------------
+
+/** Mirrors `theme::Theme`: CSS colors per token; `scheme` is null until Neovim reported. */
+export type Theme = { scheme: "light" | "dark" | null; tokens: Record<string, string> };
+
+export const THEME_EVENT = "theme";
+
+export function getTheme(): Promise<Theme> {
+  return invoke<Theme>("theme_current");
+}
+
+export function onTheme(handler: (theme: Theme) => void): Promise<UnlistenFn> {
+  return listen<Theme>(THEME_EVENT, (event) => handler(event.payload));
+}

@@ -19,6 +19,9 @@ pub struct AppConfig {
     /// How results are fetched.
     #[serde(default)]
     pub results: ResultsConfig,
+    /// Theme token overrides, e.g. `accent = "#c4a7e7"` (see `theme::TOKENS`).
+    #[serde(default)]
+    pub theme: std::collections::BTreeMap<String, String>,
 }
 
 /// Keys of the neodb plugin's mappings in SQL buffers. An empty string disables
@@ -112,7 +115,10 @@ pub struct LoadedConfig {
 ///
 /// Returns the parser's message if `text` is not a valid config.
 pub fn parse(text: &str) -> Result<AppConfig, String> {
-    toml::from_str(text).map_err(|err| err.to_string().trim_end().to_owned())
+    let config: AppConfig =
+        toml::from_str(text).map_err(|err| err.to_string().trim_end().to_owned())?;
+    crate::theme::validate(&config.theme)?;
+    Ok(config)
 }
 
 /// Loads the config from `path`. A missing file is not a problem; an unreadable or
@@ -204,6 +210,23 @@ mod tests {
         assert_eq!(off.results.idle_timeout(), None);
         assert!(parse("[keymaps]\nrun = \"x\"").unwrap_err().contains("run"));
         assert!(parse("[results]\npagesize = 1").is_err());
+    }
+
+    #[test]
+    fn theme_overrides_are_parsed_and_checked() {
+        let config = parse("[theme]\naccent = \"#c4a7e7\"\n").unwrap();
+        assert_eq!(config.theme["accent"], "#c4a7e7");
+        assert!(parse("").unwrap().theme.is_empty());
+        assert!(
+            parse("[theme]\naccnt = \"#fff\"")
+                .unwrap_err()
+                .contains("accnt")
+        );
+        assert!(
+            parse("[theme]\nfg = \"blue\"")
+                .unwrap_err()
+                .contains("not a color")
+        );
     }
 
     #[test]

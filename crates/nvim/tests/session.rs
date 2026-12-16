@@ -385,3 +385,32 @@ vim.api.nvim_win_set_cursor(0, { 1, 0 })
     }
     session.kill().await;
 }
+
+#[tokio::test]
+async fn plugin_reports_the_colorscheme() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = with_plugin(sandbox.path(), "");
+    let (handler, events) = recording_handler();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.info().await.unwrap();
+    session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
+        .await
+        .unwrap();
+    // Once on attach, with the groups the app needs.
+    wait_for_event(&events, |e| {
+        matches!(e, PluginEvent::Theme { groups, .. }
+            if groups.iter().any(|(name, fg, _)| name == "Normal" && fg.is_some())
+                && groups.len() == 11)
+    })
+    .await;
+    // Again when the colorscheme or 'background' changes.
+    session.nvim.command("colorscheme habamax").await.unwrap();
+    session.nvim.command("set background=light").await.unwrap();
+    wait_for_event(
+        &events,
+        |e| matches!(e, PluginEvent::Theme { background, .. } if background == "light"),
+    )
+    .await;
+    session.kill().await;
+}

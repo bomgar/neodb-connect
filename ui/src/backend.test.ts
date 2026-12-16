@@ -15,6 +15,7 @@ import {
   getActiveBuffer,
   getEditorStatus,
   getFontFallbacks,
+  getTheme,
   getWorkspaceInfo,
   listConnections,
   logToBackend,
@@ -23,6 +24,7 @@ import {
   onConnectionsChanged,
   onEditorStatus,
   onQueryEvent,
+  onTheme,
   onTreeReveal,
   openFile,
   type QueryEvent,
@@ -33,6 +35,7 @@ import {
   saveConnection,
   sendEditorInput,
   sendEditorMouse,
+  type Theme,
   testConnection,
 } from "./backend";
 import { workspaceInfo } from "./test/fixtures";
@@ -238,5 +241,16 @@ describe("backend", () => {
     await emit("tree-reveal", target);
     unlisten();
     expect(seen).toEqual([target]);
+  });
+
+  it("fetches and follows the theme", async () => {
+    const theme = { scheme: "dark", tokens: { fg: "#ffffff" } };
+    mockIPC((cmd) => (cmd === "theme_current" ? theme : undefined), { shouldMockEvents: true });
+    await expect(getTheme()).resolves.toEqual(theme);
+    const seen: Theme[] = [];
+    const unlisten = await onTheme((t) => seen.push(t));
+    await emit("theme", theme);
+    unlisten();
+    expect(seen).toEqual([theme]);
   });
 });

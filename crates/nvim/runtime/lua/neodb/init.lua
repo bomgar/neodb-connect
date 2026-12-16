@@ -70,6 +70,31 @@ local function request_buffer_info(client, buf)
   end, buf)
 end
 
+-- Highlight groups the app derives its theme from.
+local theme_groups = {
+  "Normal", "NormalFloat", "Comment", "WinSeparator", "Title", "Visual", "CursorLine",
+  "Pmenu", "PmenuSel", "DiagnosticError", "DiagnosticWarn",
+}
+
+--- The colorscheme as the app needs it: resolved fg/bg per group (-1 if unset).
+function M._theme()
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  local groups = {}
+  for _, name in ipairs(theme_groups) do
+    local hl = vim.api.nvim_get_hl(0, { name = name, link = false })
+    local fg, bg = hl.fg, hl.bg
+    if hl.reverse then
+      fg, bg = bg or normal.bg, fg or normal.fg
+    end
+    table.insert(groups, { name, fg or -1, bg or -1 })
+  end
+  return { background = vim.o.background, groups = groups }
+end
+
+local function send_theme()
+  notify_app("theme", M._theme())
+end
+
 --- The neodb client attached to a buffer, or nil (with a message).
 local function client_for(buf)
   local client = vim.lsp.get_clients({ bufnr = buf, name = "neodb" })[1]
@@ -226,6 +251,8 @@ function M._attach(opts)
       notify_app("buf_enter", buffer_payload(ev.buf))
     end,
   })
+  vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = send_theme })
+  vim.api.nvim_create_autocmd("OptionSet", { group = group, pattern = "background", callback = send_theme })
 
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == "sql" then
@@ -233,6 +260,7 @@ function M._attach(opts)
     end
   end
   notify_app("buf_enter", buffer_payload(vim.api.nvim_get_current_buf()))
+  send_theme()
 end
 
 --- Opens a file using the configured command or function.

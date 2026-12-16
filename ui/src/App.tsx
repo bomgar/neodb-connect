@@ -9,6 +9,7 @@ import { ResultsPane } from "./results/ResultsPane";
 import { type ResultsSource, useQueryResults } from "./results/useQueryResults";
 import { ProblemsBanner } from "./status/ProblemsBanner";
 import { StatusBar } from "./status/StatusBar";
+import { type ThemeSource, useTheme } from "./theme/useTheme";
 import type { TreeBackend } from "./tree/useConnectionTree";
 import { useWorkspace, type WorkspaceState } from "./workspace/useWorkspace";
 
@@ -20,6 +21,7 @@ export type AppProps = {
   fileBackend?: FileBackend;
   activeBuffer?: ActiveBufferSource;
   resultsSource?: ResultsSource;
+  themeSource?: ThemeSource;
 };
 
 function problemsOf(workspace: WorkspaceState): string[] {
@@ -41,7 +43,9 @@ export function App({
   fileBackend,
   activeBuffer,
   resultsSource,
+  themeSource,
 }: AppProps) {
+  useTheme(themeSource);
   const workspace = useWorkspace(loadWorkspace);
   const editor = useEditorStatus(editorStatus);
   const active = useActiveBuffer(activeBuffer);

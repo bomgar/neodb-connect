@@ -94,6 +94,7 @@ crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connec
                     #   cancel; QueryEvents for the result panel
   src/runtime_dir.rs # private per-process dir: LSP socket + Lua runtime (stale ones cleaned)
   src/files.rs      # validation of files the frontend opens or creates
+  src/theme.rs      # theme tokens from Neovim highlight groups + [theme] overrides
 crates/db/          # neodb-db: connection.toml schema, working-dir store, keychain secrets,
                     #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite),
                     #   statement splitter (split.rs), paged execution on a separate connection,
@@ -116,6 +117,7 @@ ui/                 # React + TypeScript frontend (Vite root)
   src/tree/         # connection tree (model, state hook, component)
   src/connections/  # connections pane, dialog, form helpers
   src/results/      # result panel: reducer over query events, virtualized grid
+  src/theme/        # applies theme tokens as CSS variables (live)
   src/test/         # test setup and fixtures
 docs/epics/         # the plan
 justfile            # single entry point for all tasks

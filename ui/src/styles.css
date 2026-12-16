@@ -1,6 +1,7 @@
 /*
- * Theme tokens. Epic 07 will derive these from the Neovim colorscheme; until then
- * they follow the OS light/dark preference.
+ * Theme tokens. These are the defaults (following the OS light/dark preference);
+ * once Neovim reports its colorscheme, the app sets them on :root from the
+ * highlight groups plus [theme] overrides in config.toml (see ui/src/theme/).
  */
 :root {
   color-scheme: light dark;
@@ -17,6 +18,8 @@
   --color-warning-fg: #78350f;
   --color-error: #b91c1c;
   --color-selection: #e7e5e4;
+  --color-menu: var(--color-surface);
+  --color-menu-selection: var(--color-selection);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -31,6 +34,8 @@
     --color-warning-fg: #f5d68a;
     --color-error: #f87171;
     --color-selection: #2a2f3a;
+    --color-menu: var(--color-surface);
+    --color-menu-selection: var(--color-selection);
   }
 }
 
@@ -314,7 +319,7 @@ body,
   flex-direction: column;
   min-width: 160px;
   padding: 4px 0;
-  background: var(--color-surface);
+  background: var(--color-menu);
   border: 1px solid var(--color-border);
   border-radius: 4px;
   box-shadow: 0 4px 16px rgb(0 0 0 / 25%);
@@ -331,7 +336,7 @@ body,
 
 .context-menu-item:hover,
 .context-menu-item:focus-visible {
-  background: var(--color-selection);
+  background: var(--color-menu-selection);
   outline: none;
 }
 

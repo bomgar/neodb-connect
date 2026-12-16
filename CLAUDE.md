@@ -106,14 +106,23 @@ New crates (nvim bridge, lsp, db, ...) go under `crates/` when their epic needs 
 
 ## Commands
 
-Requirements: Rust (stable), Node ≥ 22.12 (`.node-version` pins 24), pnpm, `just`,
+Requirements: rustup (toolchain + components come from `rust-toolchain.toml`),
+`cargo install cargo-llvm-cov`, Node ≥ 22.12 (`.node-version` pins 24), pnpm, `just`,
 on Linux the WebKitGTK 4.1 dev packages.
 
 ```
-just            # list recipes
-just install    # install frontend dependencies
-just dev        # run the app with hot reload
-just build      # release binary, no installer
+just                # list recipes
+just install        # install frontend dependencies
+just dev            # run the app with hot reload
+just build          # release binary, no installer
+just fmt            # format Rust + frontend in place
+just lint           # clippy (-D warnings), biome, tsc
+just test           # all tests (test-rust / test-ui for one side)
+just coverage       # tests with coverage, fails below 70% (reports in coverage/)
+just coverage-html  # browse Rust coverage
+just check          # everything CI runs — run before committing
 ```
 
-Quality recipes (check, test, coverage) are added in Epic 00 slice 2.
+Logging: `NEODB_LOG=debug just dev` (tracing directive syntax, default `info`).
+Rust coverage exclusions are listed with reasons in the `justfile`; frontend ones in
+`vite.config.ts`.

@@ -50,6 +50,13 @@ Each slice ends in something runnable and is committed separately.
    command + event round trip, with tests on both sides.
 5. **CI** — GitHub Actions workflow for Linux + macOS; badge/summary of coverage.
 
+## Progress
+- [x] Slice 1 — Scaffold
+- [x] Slice 2 — Quality gate (Rust 85% / frontend 100% line coverage at completion)
+- [ ] Slice 3 — Layout
+- [ ] Slice 4 — Working directory
+- [ ] Slice 5 — CI
+
 ## Validation (demo)
 - `<run command> path/to/dir` opens the app with the directory name in the title;
   without an argument a folder picker appears first.
@@ -73,4 +80,11 @@ _none — ready to implement_
 - CI: **GitHub Actions**, Linux + macOS; public repository (free macOS runners).
 - Coverage reporting: **CI job summary** only.
 - Task runner: **`just`** (single entry point for run/check/test/coverage).
+- Rust `rust-version` tracks current stable (1.97): an app has no reason to support old
+  compilers, and an old MSRV made the resolver hold back dependencies.
+- Node 24 pinned via `.node-version` (Vite 8 needs ≥ 22.12).
+- Backend logging via `tracing`, filter from `NEODB_LOG`, invalid values fall back to
+  `info` with a warning.
+- Rust coverage counts everything except `src/main.rs`; glue in `lib.rs` is counted
+  (and currently uncovered) rather than excluded.
 - Minimum Neovim version: **0.13** (recorded here, enforced in Epic 01).

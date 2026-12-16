@@ -1,26 +1,54 @@
 # Epic 08 — Result grid power features
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
-The result panel becomes a productive tool: sort, filter and navigate.
+The result panel becomes a productive tool: sort and navigate.
 
 ## Scope
 In:
-- Client-side sort and quick filter
-- Column reorder (resize and a row detail view with formatted JSON came with 04)
-- Keyboard navigation (possibly vim-like)
-- Query history per connection (could also move to its own epic)
+- **Sorting re-runs the statement on the database:** clicking a column header
+  cycles ascending → descending → unsorted; the statement is run again as
+  `select * from (<statement>) as neodb_sorted order by <n> asc|desc` (by column
+  position, so names never need quoting), paging works as before. Only for results
+  with rows. The sorted column shows ▲/▼; other tabs of the run are untouched; a
+  failed sort keeps the rows and says why
+- **Vim-like keys inside the grid** (when it has focus): a cell cursor moved with
+  `h` `j` `k` `l` / arrows, `0` `$` (first/last column), `gg` `G`, `Ctrl-d`
+  `Ctrl-u` (half page), `Enter`/`o` opens the row detail; existing mouse handling
+  stays
+- **Column reorder** by dragging a header (display only; sorting still refers to
+  the query's column)
 
 Out:
+- Filtering (user's choice: not wanted)
+- Jumping into the grid from Neovim (user's choice: keys only inside the grid)
+- Query history → epic 12
 - Toolbar, row selection, copy formats and export → 10
 - Inline data editing and committing changes → backlog (large topic)
 
-## Validation
-- Sort and filter a loaded result without re-running it.
+## Slices
+1. **Sorted re-run** (app) — `result_sort` command: wraps the statement, runs it as
+   a one-statement run on the connection (busy check, cancel, paging), returns the
+   result. Tests against real SQLite/PostgreSQL wrapping.
+2. **Grid UI** — sort on header click with indicator, cell cursor and vim keys,
+   header drag to reorder.
+3. **Docs**
 
-## Open questions
-- Should the grid be navigable/controllable from Neovim keymaps or only when focused?
+## Progress
+- [ ] Slice 1 — Sorted re-run
+- [ ] Slice 2 — Grid UI
+- [ ] Slice 3 — Docs
+
+## Validation
+- Sorting a 200k-row result by a column shows the first page of the whole result
+  in that order, and scrolling continues in order.
+- The grid can be used without the mouse once focused.
+- Reordered columns stay reordered while sorting.
 
 ## Decisions
-_none yet_
+- **Sort = re-run with ORDER BY** (user's choice): correct for the whole result,
+  not just the loaded rows.
+- **No filter** (user's choice).
+- **Vim keys only inside the grid** (user's choice).
+- **Query history moves to its own epic** (user's choice).

@@ -196,6 +196,13 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
 - **Results** appear in the result panel, one tab per statement. Results belong to
   the file they were run from: switching buffers switches the panel. Large results
   load page by page while you scroll.
+- **Sorting:** click a column header (ascending → descending → off). The statement
+  runs again on the database as `select * from (<statement>) order by <column>`,
+  so the whole result is sorted, not just the loaded rows.
+- **In the grid** (click it or Tab to it): `h` `j` `k` `l` / arrows move a cell
+  cursor, `0` `$` first/last column, `gg` `G` first/last row, `Ctrl-d` `Ctrl-u`
+  half a page, `Enter` or `o` (or a double-click) opens the row details. Drag a
+  header to reorder columns, drag its right edge to resize.
 - **Errors** are shown in the panel and as a diagnostic on the failing statement,
   at the position the database reports. It stays until you edit that statement or
   run again.

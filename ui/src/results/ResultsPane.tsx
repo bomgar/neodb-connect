@@ -4,6 +4,7 @@ import { Pane } from "../layout/Pane";
 import {
   bufferKey,
   formatDuration,
+  nextSort,
   type RunState,
   type StatementState,
   summarize,
@@ -77,6 +78,18 @@ function RowsView({
         onOpen={(i) => {
           setSelected(i);
           setDetail(true);
+        }}
+        sort={statement.sort}
+        onSort={(column) => {
+          if (!statement.sorting) {
+            results.sort(
+              run.runId,
+              index,
+              run.connectionId,
+              statement.sql,
+              nextSort(statement.sort, column),
+            );
+          }
         }}
         onLoadMore={() => {
           if (statement.resultId !== null) {
@@ -171,6 +184,7 @@ function RunView({
         <div className="result-status">
           <span>{summarize(statement)}</span>
           {statement.loadingMore && <span>Loading more…</span>}
+          {statement.sorting && <span>Sorting…</span>}
           {statement.status === "done" && statement.message && (
             <span className="result-status-error">{statement.message}</span>
           )}

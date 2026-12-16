@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Cell, ResultColumn } from "../backend";
 import {
+  type Cursor,
   cellClass,
   columnWidths,
   display,
+  keyAction,
+  moveColumn,
   ROW_HEIGHT,
   resizedWidth,
   rowNumberWidth,
   scrollToRow,
+  scrollToSpan,
   shouldFetchMore,
   visibleRange,
 } from "./grid";
+import type { SortOrder } from "./model";
 
 export type ResultGridProps = {
   columns: ResultColumn[];
@@ -22,8 +27,12 @@ export type ResultGridProps = {
   /** The selected row, if any. */
   selected?: number | null;
   onSelect?: (index: number) => void;
-  /** Double-click or Enter on a row. */
+  /** Double-click, Enter or `o` on a row. */
   onOpen?: (index: number) => void;
+  /** The current sort (column = index in `columns`). */
+  sort?: SortOrder | null;
+  /** A header was clicked (column = index in `columns`). */
+  onSort?: (column: number) => void;
 };
 
 /** Key of the row-number column in the resized widths. */
@@ -34,7 +43,8 @@ const FALLBACK_HEIGHT = 400;
 
 /**
  * A virtualized table: only the rows in view are in the DOM. Column widths fit
- * the content and can be dragged; give the grid a new `key` for a new result.
+ * the content and can be dragged, columns can be reordered by dragging their
+ * header; give the grid a new `key` for a new result.
  */
 export function ResultGrid({
   columns,
@@ -45,18 +55,27 @@ export function ResultGrid({
   selected = null,
   onSelect,
   onOpen,
+  sort = null,
+  onSort,
 }: ResultGridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(FALLBACK_HEIGHT);
-  // Widths the user dragged, by column index.
+  // Widths the user dragged, by column index (in `columns`).
   const [resized, setResized] = useState<Record<number, number>>({});
+  // Display order: position → index in `columns`.
+  const [order, setOrder] = useState<number[]>(() => columns.map((_, i) => i));
+  // Cursor column (display position); the row is `selected`.
+  const [cursorCol, setCursorCol] = useState(0);
+  const pendingG = useRef(false);
+  const dragFrom = useRef<number | null>(null);
   const fitted = useMemo(() => columnWidths(columns, rows), [columns, rows]);
   const widths = fitted.map((w, i) => resized[i] ?? w);
   // The row-number column grows with the row count unless the user resized it.
   const numberWidth = resized[NUMBER_COLUMN] ?? rowNumberWidth(rows.length);
-  const totalWidth = numberWidth + widths.reduce((a, b) => a + b, 0);
-  const template = `${numberWidth}px ${widths.map((w) => `${w}px`).join(" ")}`;
+  const shown = order.filter((i) => i < columns.length);
+  const totalWidth = numberWidth + shown.reduce((sum, i) => sum + (widths[i] ?? 0), 0);
+  const template = `${numberWidth}px ${shown.map((i) => `${widths[i]}px`).join(" ")}`;
 
   useEffect(() => {
     const element = scroller.current;
@@ -70,6 +89,16 @@ export function ResultGrid({
     return () => observer.disconnect();
   }, []);
 
+  // A new sort brings a new first page: back to the top.
+  const sortKey = sort ? `${sort.column}:${sort.descending}` : "";
+  useEffect(() => {
+    void sortKey; // Runs when the sort changes.
+    if (scroller.current) {
+      scroller.current.scrollTop = 0;
+    }
+    setScrollTop(0);
+  }, [sortKey]);
+
   const { start, end } = visibleRange(scrollTop, height, rows.length);
 
   useEffect(() => {
@@ -78,49 +107,51 @@ export function ResultGrid({
     }
   }, [more, loadingMore, end, rows.length, onLoadMore]);
 
-  const reveal = (index: number) => {
+  /** Scrolls so that the cell is visible. */
+  const reveal = (cursor: Cursor) => {
     const element = scroller.current;
     if (!element) {
       return;
     }
-    const next = scrollToRow(index, element.scrollTop, element.clientHeight || height);
-    if (next !== element.scrollTop) {
-      element.scrollTop = next;
-      setScrollTop(next);
+    const top = scrollToRow(cursor.row, element.scrollTop, element.clientHeight || height);
+    if (top !== element.scrollTop) {
+      element.scrollTop = top;
+      setScrollTop(top);
     }
+    const left =
+      numberWidth + shown.slice(0, cursor.col).reduce((sum, i) => sum + (widths[i] ?? 0), 0);
+    const width = widths[shown[cursor.col] ?? 0] ?? 0;
+    // The row numbers stay in view on the left; scroll the rest.
+    element.scrollLeft = scrollToSpan(
+      left - numberWidth,
+      width,
+      element.scrollLeft,
+      Math.max(0, element.clientWidth - numberWidth),
+    );
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (rows.length === 0) {
-      return;
+    const cursor = selected === null ? null : { row: selected, col: cursorCol };
+    const pageRows = Math.floor(height / ROW_HEIGHT);
+    const action = keyAction(e, cursor, rows.length, shown.length, pageRows, pendingG.current);
+    pendingG.current = action.type === "pending";
+    switch (action.type) {
+      case "move":
+        e.preventDefault();
+        setCursorCol(action.cursor.col);
+        onSelect?.(action.cursor.row);
+        reveal(action.cursor);
+        break;
+      case "open":
+        e.preventDefault();
+        onOpen?.(action.row);
+        break;
+      case "pending":
+        e.preventDefault();
+        break;
+      case "none":
+        break;
     }
-    const current = selected ?? -1;
-    let next: number;
-    switch (e.key) {
-      case "ArrowDown":
-        next = Math.min(rows.length - 1, current + 1);
-        break;
-      case "ArrowUp":
-        next = Math.max(0, current - 1);
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = rows.length - 1;
-        break;
-      case "Enter":
-        if (selected !== null) {
-          e.preventDefault();
-          onOpen?.(selected);
-        }
-        return;
-      default:
-        return;
-    }
-    e.preventDefault();
-    onSelect?.(next);
-    reveal(next);
   };
 
   const startResize = (index: number, e: React.PointerEvent<HTMLElement>) => {
@@ -149,8 +180,22 @@ export function ResultGrid({
       return rest;
     });
 
+  const grip = (index: number, testId: string) => (
+    <span
+      className="grid-resize"
+      aria-hidden="true"
+      data-testid={testId}
+      onPointerDown={(e) => startResize(index, e)}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        fitColumn(index);
+      }}
+    />
+  );
+
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the grid takes arrow keys to move the selection.
+    // biome-ignore lint/a11y/noStaticElementInteractions: the grid takes vim-like keys to move the cursor.
     <div
       ref={scroller}
       className="grid"
@@ -163,61 +208,85 @@ export function ResultGrid({
         <thead className="grid-header">
           <tr className="grid-row" style={{ gridTemplateColumns: template }}>
             <th scope="col" className="grid-number" aria-label="Row number">
-              <span
-                className="grid-resize"
-                aria-hidden="true"
-                data-testid="resize-number"
-                onPointerDown={(e) => startResize(NUMBER_COLUMN, e)}
-                onDoubleClick={() => fitColumn(NUMBER_COLUMN)}
-              />
+              {grip(NUMBER_COLUMN, "resize-number")}
             </th>
-            {columns.map((column, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: column names may repeat.
-              <th key={i} scope="col" title={column.dataType || undefined}>
-                {column.name}
-                <span
-                  className="grid-resize"
-                  aria-hidden="true"
-                  data-testid={`resize-${i}`}
-                  onPointerDown={(e) => startResize(i, e)}
-                  onDoubleClick={() => fitColumn(i)}
-                />
-              </th>
-            ))}
+            {shown.map((index, position) => {
+              const column = columns[index] as ResultColumn;
+              const sorted = sort?.column === index ? sort : null;
+              return (
+                <th
+                  key={index}
+                  scope="col"
+                  title={column.dataType || undefined}
+                  aria-sort={sorted ? (sorted.descending ? "descending" : "ascending") : undefined}
+                  className={onSort ? "grid-sortable" : undefined}
+                  draggable
+                  onDragStart={(e) => {
+                    dragFrom.current = position;
+                    e.dataTransfer?.setData("text/plain", column.name);
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragFrom.current !== null) {
+                      setOrder(moveColumn(shown, dragFrom.current, position));
+                    }
+                    dragFrom.current = null;
+                  }}
+                  onClick={() => onSort?.(index)}
+                >
+                  {column.name}
+                  {sorted && (
+                    <span className="grid-sort" aria-hidden="true">
+                      {sorted.descending ? " ▼" : " ▲"}
+                    </span>
+                  )}
+                  {grip(index, `resize-${index}`)}
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody className="grid-body" style={{ height: rows.length * ROW_HEIGHT }}>
           {rows.slice(start, end).map((row, offset) => {
-            const index = start + offset;
+            const rowIndex = start + offset;
             const classes = ["grid-row"];
-            if (index % 2 === 1) {
+            if (rowIndex % 2 === 1) {
               classes.push("grid-row--alt");
             }
-            if (index === selected) {
+            if (rowIndex === selected) {
               classes.push("grid-row--selected");
             }
             return (
               <tr
-                key={index}
+                key={rowIndex}
                 className={classes.join(" ")}
-                aria-rowindex={index + 2}
-                aria-selected={index === selected}
-                style={{ top: index * ROW_HEIGHT, gridTemplateColumns: template }}
-                onClick={() => onSelect?.(index)}
-                onDoubleClick={() => onOpen?.(index)}
+                aria-rowindex={rowIndex + 2}
+                aria-selected={rowIndex === selected}
+                style={{ top: rowIndex * ROW_HEIGHT, gridTemplateColumns: template }}
+                onClick={(e) => {
+                  const col = (e.target as HTMLElement).closest("td")?.dataset.col;
+                  if (col !== undefined) {
+                    setCursorCol(Number(col));
+                  }
+                  onSelect?.(rowIndex);
+                }}
+                onDoubleClick={() => onOpen?.(rowIndex)}
               >
                 <th scope="row" className="grid-number">
-                  {index + 1}
+                  {rowIndex + 1}
                 </th>
-                {columns.map((column, i) => {
-                  const cell = row[i] ?? null;
+                {shown.map((index, position) => {
+                  const column = columns[index];
+                  const cell = row[index] ?? null;
                   const text = display(cell);
+                  const cursor = rowIndex === selected && position === cursorCol;
                   return (
                     <td
-                      // biome-ignore lint/suspicious/noArrayIndexKey: column names may repeat.
-                      key={i}
-                      className={cellClass(cell, column)}
+                      key={index}
+                      className={`${cellClass(cell, column)}${cursor ? " cell--cursor" : ""}`}
                       title={cell !== null && text.length > 40 ? cell : undefined}
+                      data-col={position}
                     >
                       {text}
                     </td>

@@ -381,6 +381,19 @@ export function fetchResultPage(connectionId: string, resultId: number): Promise
   return invoke<Page>("result_fetch", { connectionId, resultId });
 }
 
+/** Mirrors `execution::SingleResult`. */
+export type SingleResult = { outcome: Outcome; resultId: number | null; elapsedMs: number };
+
+/** Re-runs a statement sorted by a column (0-based); `column: null` runs it unsorted. */
+export function sortResult(
+  connectionId: string,
+  sql: string,
+  column: number | null,
+  descending: boolean,
+): Promise<SingleResult> {
+  return invoke<SingleResult>("result_sort", { connectionId, sql, column, descending });
+}
+
 /** Cancels the query running on a connection. */
 export function cancelQuery(connectionId: string): Promise<void> {
   return invoke<void>("query_cancel", { connectionId });

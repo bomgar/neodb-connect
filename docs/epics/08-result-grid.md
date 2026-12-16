@@ -1,6 +1,6 @@
 # Epic 08 — Result grid power features
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 The result panel becomes a productive tool: sort and navigate.
@@ -36,11 +36,17 @@ Out:
 3. **Docs**
 
 ## Progress
-- [ ] Slice 1 — Sorted re-run
-- [ ] Slice 2 — Grid UI
-- [ ] Slice 3 — Docs
+- [x] Slice 1 — Sorted re-run
+- [x] Slice 2 — Grid UI
+- [x] Slice 3 — Docs
 
 ## Validation
+Done (automated): wrapping (incl. CTEs, VALUES, trailing comments) on real SQLite
+and PostgreSQL; single runs with paging, busy check and cancel; sort cycle,
+indicator, failure keeps rows; vim keys and click cursor; header drag reorder;
+grip clicks do not sort.
+Pending by hand: in the real window; macOS.
+
 - Sorting a 200k-row result by a column shows the first page of the whole result
   in that order, and scrolling continues in order.
 - The grid can be used without the mouse once focused.
@@ -52,3 +58,7 @@ Out:
 - **No filter** (user's choice).
 - **Vim keys only inside the grid** (user's choice).
 - **Query history moves to its own epic** (user's choice).
+- **Sorted re-runs are not language-server runs:** they come from the result panel
+  (a grid action, not an editor interaction), replace only that statement's result
+  and keep its tab; they share the one-run-per-connection rule and Cancel.
+

@@ -109,3 +109,106 @@ export function detailText(cell: Cell, column: ResultColumn | undefined): string
   }
   return cell;
 }
+
+/** A cell of the grid: row index and display column position. */
+export type Cursor = { row: number; col: number };
+
+/** What a key does to the cell cursor. */
+export type KeyAction =
+  | { type: "move"; cursor: Cursor }
+  | { type: "open"; row: number }
+  /** First `g` of `gg`. */
+  | { type: "pending" }
+  | { type: "none" };
+
+/**
+ * Vim-like keys (and arrows) on the cell cursor: `h` `j` `k` `l`, `0` `$`, `gg` `G`,
+ * `Ctrl-d` `Ctrl-u` (half a page), `Home` `End`, `Enter`/`o` to open the row.
+ */
+export function keyAction(
+  event: { key: string; ctrlKey: boolean },
+  cursor: Cursor | null,
+  rowCount: number,
+  colCount: number,
+  pageRows: number,
+  pendingG: boolean,
+): KeyAction {
+  if (rowCount === 0 || colCount === 0) {
+    return { type: "none" };
+  }
+  const at = cursor ?? { row: -1, col: 0 };
+  const row = (r: number) => Math.max(0, Math.min(rowCount - 1, r));
+  const col = (c: number) => Math.max(0, Math.min(colCount - 1, c));
+  const move = (r: number, c: number): KeyAction => ({
+    type: "move",
+    cursor: { row: row(r), col: col(c) },
+  });
+  const half = Math.max(1, Math.floor(pageRows / 2));
+  if (event.ctrlKey) {
+    switch (event.key) {
+      case "d":
+        return move(at.row + half, at.col);
+      case "u":
+        return move(at.row - half, at.col);
+      default:
+        return { type: "none" };
+    }
+  }
+  switch (event.key) {
+    case "j":
+    case "ArrowDown":
+      return move(at.row + 1, at.col);
+    case "k":
+    case "ArrowUp":
+      return move(at.row - 1, at.col);
+    case "h":
+    case "ArrowLeft":
+      return move(Math.max(at.row, 0), at.col - 1);
+    case "l":
+    case "ArrowRight":
+      return move(Math.max(at.row, 0), at.col + 1);
+    case "0":
+      return move(Math.max(at.row, 0), 0);
+    case "$":
+      return move(Math.max(at.row, 0), colCount - 1);
+    case "G":
+    case "End":
+      return move(rowCount - 1, at.col);
+    case "Home":
+      return move(0, at.col);
+    case "g":
+      return pendingG ? move(0, at.col) : { type: "pending" };
+    case "Enter":
+    case "o":
+      return cursor ? { type: "open", row: cursor.row } : { type: "none" };
+    default:
+      return { type: "none" };
+  }
+}
+
+/** `order` with the column at display position `from` moved to position `to`. */
+export function moveColumn(order: number[], from: number, to: number): number[] {
+  if (from === to || from < 0 || to < 0 || from >= order.length || to >= order.length) {
+    return order;
+  }
+  const next = order.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved as number);
+  return next;
+}
+
+/** The horizontal scroll position that shows the span `[left, left + width)`. */
+export function scrollToSpan(
+  left: number,
+  width: number,
+  scrollLeft: number,
+  viewport: number,
+): number {
+  if (left < scrollLeft) {
+    return left;
+  }
+  if (left + width > scrollLeft + viewport) {
+    return Math.max(0, left + width - viewport);
+  }
+  return scrollLeft;
+}

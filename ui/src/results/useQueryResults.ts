@@ -1,18 +1,33 @@
 import { useCallback, useEffect, useReducer } from "react";
-import { cancelQuery, fetchResultPage, onQueryEvent, type Page, type QueryEvent } from "../backend";
-import { EMPTY_RESULTS, type ResultsState, resultsReducer } from "./model";
+import {
+  cancelQuery,
+  fetchResultPage,
+  onQueryEvent,
+  type Page,
+  type QueryEvent,
+  type SingleResult,
+  sortResult,
+} from "../backend";
+import { EMPTY_RESULTS, type ResultsState, resultsReducer, type SortOrder } from "./model";
 
 /** Where results come from (the backend; a fake in tests). */
 export type ResultsSource = {
   subscribe: (handler: (event: QueryEvent) => void) => Promise<() => void>;
   fetch: (connectionId: string, resultId: number) => Promise<Page>;
   cancel: (connectionId: string) => Promise<void>;
+  sort: (
+    connectionId: string,
+    sql: string,
+    column: number | null,
+    descending: boolean,
+  ) => Promise<SingleResult>;
 };
 
 const backendSource: ResultsSource = {
   subscribe: onQueryEvent,
   fetch: fetchResultPage,
   cancel: cancelQuery,
+  sort: sortResult,
 };
 
 export type QueryResults = {
@@ -20,6 +35,14 @@ export type QueryResults = {
   select: (path: string | null, index: number) => void;
   loadMore: (runId: number, index: number, connectionId: string, resultId: number) => void;
   cancel: (connectionId: string) => void;
+  /** Re-runs a statement of a run sorted (`null`: unsorted). */
+  sort: (
+    runId: number,
+    index: number,
+    connectionId: string,
+    sql: string,
+    sort: SortOrder | null,
+  ) => void;
 };
 
 /** Collects query results per buffer from the backend's events. */
@@ -74,5 +97,18 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
     [source],
   );
 
-  return { state, select, loadMore, cancel };
+  const sort = useCallback(
+    (runId: number, index: number, connectionId: string, sql: string, order: SortOrder | null) => {
+      dispatch({ type: "sortStarted", runId, index });
+      source
+        .sort(connectionId, sql, order?.column ?? null, order?.descending ?? false)
+        .then((result) => dispatch({ type: "sorted", runId, index, sort: order, result }))
+        .catch((err: unknown) =>
+          dispatch({ type: "sortFailed", runId, index, message: String(err) }),
+        );
+    },
+    [source],
+  );
+
+  return { state, select, loadMore, cancel, sort };
 }

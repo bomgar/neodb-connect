@@ -466,3 +466,24 @@ async fn loads_the_catalog() {
         .await
         .unwrap();
 }
+
+/// The result panel sorts by wrapping statements (see the app's `sorted_sql`).
+#[tokio::test]
+async fn wrapped_statements_sort_with_ctes_and_values() {
+    let session = require_session!();
+    for (inner, first) in [
+        (
+            "with x as (select 1 as a union all select 2) select a from x",
+            "2",
+        ),
+        ("values (1), (3), (2)", "3"),
+        (
+            "select n from generate_series(1, 5) n -- trailing comment",
+            "5",
+        ),
+    ] {
+        let sql = format!("select * from (\n{inner}\n) as neodb_sorted order by 1 desc");
+        let (_, page) = rows(session.execute(&sql, 10).await.unwrap());
+        assert_eq!(cells(&page.rows[0]), [Some(first)], "{inner}");
+    }
+}

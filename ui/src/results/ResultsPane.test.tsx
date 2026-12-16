@@ -370,4 +370,97 @@ describe("ResultsPane", () => {
     fireEvent.doubleClick(grip);
     expect(numberWidth()).toBe(before);
   });
+
+  it("sorts by re-running when a header is clicked", async () => {
+    const { fake } = await setup();
+    fake.push(
+      startRun(["select n, name from t"]),
+      rows(0, [
+        ["1", "a"],
+        ["2", "b"],
+      ]),
+      {
+        type: "runFinished",
+        runId: 1,
+        status: "completed",
+      },
+    );
+    fake.queueSorts(
+      {
+        outcome: {
+          type: "rows",
+          columns: [NUMBER_COLUMN, TEXT_COLUMN],
+          page: {
+            rows: [
+              ["2", "b"],
+              ["1", "a"],
+            ],
+            more: false,
+          },
+        },
+        resultId: null,
+        elapsedMs: 3,
+      },
+      new Error("A query is already running on pg; cancel it first"),
+    );
+    await userEvent.click(screen.getByRole("columnheader", { name: "n" }));
+    await screen.findByText("2 rows · 3 ms");
+    expect(fake.sorts).toEqual([
+      { connectionId: "pg", sql: "select n, name from t", column: 0, descending: false },
+    ]);
+    const n = screen.getByRole("columnheader", { name: "n" });
+    expect(n).toHaveAttribute("aria-sort", "ascending");
+    expect(n).toHaveTextContent("n ▲");
+    expect(screen.getAllByRole("cell").map((c) => c.textContent)).toEqual(["2", "b", "1", "a"]);
+    // A failed sort keeps the rows and says why.
+    await userEvent.click(screen.getByRole("columnheader", { name: "n" }));
+    expect(await screen.findByText(/already running/)).toBeInTheDocument();
+    expect(screen.getAllByRole("cell")).toHaveLength(4);
+    expect(fake.sorts[1]).toMatchObject({ column: 0, descending: true });
+    // Clicking the resize grip does not sort.
+    await userEvent.click(screen.getByTestId("resize-1"));
+    expect(fake.sorts).toHaveLength(2);
+  });
+
+  it("moves a cell cursor with vim keys and opens the row", async () => {
+    const { fake } = await setup();
+    fake.push(
+      startRun(["select n, name from t"]),
+      rows(0, [
+        ["1", "a"],
+        ["2", "b"],
+      ]),
+    );
+    const grid = screen.getByRole("table").parentElement as HTMLElement;
+    fireEvent.keyDown(grid, { key: "j" });
+    fireEvent.keyDown(grid, { key: "l" });
+    const cursor = () => screen.getByRole("table").querySelector(".cell--cursor")?.textContent;
+    expect(cursor()).toBe("a");
+    fireEvent.keyDown(grid, { key: "j" });
+    expect(cursor()).toBe("b");
+    fireEvent.keyDown(grid, { key: "g" });
+    fireEvent.keyDown(grid, { key: "g" });
+    fireEvent.keyDown(grid, { key: "0" });
+    expect(cursor()).toBe("1");
+    fireEvent.keyDown(grid, { key: "o" });
+    expect(screen.getByRole("complementary", { name: "Row 1" })).toBeInTheDocument();
+    // Clicking a cell moves the cursor there.
+    fireEvent.click(screen.getByText("b"));
+    expect(cursor()).toBe("b");
+  });
+
+  it("reorders columns by dragging headers", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n, name from t"]), rows(0, [["1", "a"]]));
+    const headers = () => screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers()).toEqual(["", "n", "name"]);
+    fireEvent.dragStart(screen.getByRole("columnheader", { name: "name" }));
+    fireEvent.dragOver(screen.getByRole("columnheader", { name: "n" }));
+    fireEvent.drop(screen.getByRole("columnheader", { name: "n" }));
+    expect(headers()).toEqual(["", "name", "n"]);
+    expect(screen.getAllByRole("cell").map((c) => c.textContent)).toEqual(["a", "1"]);
+    // A drop without a drag changes nothing.
+    fireEvent.drop(screen.getByRole("columnheader", { name: "n" }));
+    expect(headers()).toEqual(["", "name", "n"]);
+  });
 });

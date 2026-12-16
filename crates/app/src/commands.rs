@@ -409,3 +409,24 @@ pub fn theme_current(
 ) -> crate::theme::Theme {
     theme.current()
 }
+
+/// Re-runs a statement sorted by a column (`column: None` runs it unsorted).
+///
+/// # Errors
+///
+/// Invalid id, busy or unreachable connection, or the statement failed.
+#[tauri::command]
+pub async fn result_sort(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+    sql: String,
+    column: Option<usize>,
+    descending: bool,
+) -> Result<crate::execution::SingleResult, String> {
+    let id = ConnectionId::new(&connection_id)?;
+    let statement = match column {
+        Some(column) => crate::execution::sorted_sql(&sql, column, descending),
+        None => sql,
+    };
+    execution.run_one(&id, &statement).await
+}

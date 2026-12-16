@@ -5,6 +5,7 @@ import {
   type BufferResults,
   EMPTY_RESULTS,
   formatDuration,
+  nextSort,
   type ResultsState,
   type RunState,
   resultsReducer,
@@ -251,6 +252,53 @@ describe("results reducer", () => {
     expect(unknown).toBe(rejected);
   });
 
+  it("cycles sorting ascending, descending, off", () => {
+    expect(nextSort(null, 2)).toEqual({ column: 2, descending: false });
+    expect(nextSort({ column: 2, descending: false }, 2)).toEqual({ column: 2, descending: true });
+    expect(nextSort({ column: 2, descending: true }, 2)).toBeNull();
+    expect(nextSort({ column: 2, descending: true }, 0)).toEqual({ column: 0, descending: false });
+  });
+
+  it("replaces a statement's rows with the sorted result, or keeps them on failure", () => {
+    let state = apply(started, rowsFinished);
+    state = resultsReducer(state, { type: "sortStarted", runId: 1, index: 0 });
+    expect(run(state).statements[0]?.sorting).toBe(true);
+    state = resultsReducer(state, {
+      type: "sorted",
+      runId: 1,
+      index: 0,
+      sort: { column: 0, descending: true },
+      result: {
+        outcome: {
+          type: "rows",
+          columns: [NUMBER_COLUMN],
+          page: { rows: numberRows(3, 3), more: true },
+        },
+        resultId: 11,
+        elapsedMs: 4,
+      },
+    });
+    expect(run(state).statements[0]).toMatchObject({
+      rows: numberRows(3, 3),
+      more: true,
+      resultId: 11,
+      elapsedMs: 4,
+      sort: { column: 0, descending: true },
+      sorting: false,
+      sql: "select n from t",
+    });
+    const failed = resultsReducer(
+      resultsReducer(state, { type: "sortStarted", runId: 1, index: 0 }),
+      { type: "sortFailed", runId: 1, index: 0, message: "busy" },
+    );
+    expect(run(failed).statements[0]).toMatchObject({
+      rows: numberRows(3, 3),
+      sorting: false,
+      message: "busy",
+      sort: { column: 0, descending: true },
+    });
+  });
+
   it("does not offer more rows without a result id", () => {
     const state = apply(started, {
       ...rowsFinished,
@@ -273,6 +321,8 @@ function statement(overrides: Partial<StatementState>): StatementState {
     message: null,
     command: null,
     rowsAffected: null,
+    sort: null,
+    sorting: false,
     ...overrides,
   };
 }

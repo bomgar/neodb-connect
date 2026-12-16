@@ -1,5 +1,5 @@
 import { act } from "@testing-library/react";
-import type { Page, QueryEvent, ResultColumn } from "../backend";
+import type { Page, QueryEvent, ResultColumn, SingleResult } from "../backend";
 import type { ResultsSource } from "../results/useQueryResults";
 
 /** A controllable results source for tests. */
@@ -7,6 +7,9 @@ export function fakeResultsSource() {
   let handler: ((event: QueryEvent) => void) | undefined;
   const fetches: { connectionId: string; resultId: number }[] = [];
   const cancels: string[] = [];
+  const sorts: { connectionId: string; sql: string; column: number | null; descending: boolean }[] =
+    [];
+  let sortResults: (SingleResult | Error)[] = [];
   let pages: (Page | Error)[] = [];
   let unsubscribed = 0;
   const source: ResultsSource = {
@@ -25,6 +28,15 @@ export function fakeResultsSource() {
       cancels.push(connectionId);
       return Promise.resolve();
     },
+    sort: (connectionId, sql, column, descending) => {
+      sorts.push({ connectionId, sql, column, descending });
+      const next = sortResults.shift() ?? {
+        outcome: { type: "rows", columns: [], page: { rows: [], more: false } },
+        resultId: null,
+        elapsedMs: 0,
+      };
+      return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+    },
   };
   return {
     source,
@@ -37,8 +49,12 @@ export function fakeResultsSource() {
     queuePages: (...next: (Page | Error)[]) => {
       pages = pages.concat(next);
     },
+    queueSorts: (...next: (SingleResult | Error)[]) => {
+      sortResults = sortResults.concat(next);
+    },
     fetches,
     cancels,
+    sorts,
     unsubscribedCount: () => unsubscribed,
   };
 }

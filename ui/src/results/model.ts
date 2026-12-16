@@ -1,4 +1,23 @@
-import type { Cell, Page, QueryEvent, ResultColumn, RunStatus, StatementResult } from "../backend";
+import type {
+  Cell,
+  Page,
+  QueryEvent,
+  ResultColumn,
+  RunStatus,
+  SingleResult,
+  StatementResult,
+} from "../backend";
+
+/** How a result is sorted: by a column of the query (0-based). */
+export type SortOrder = { column: number; descending: boolean };
+
+/** The next sort when a column header is clicked: ascending → descending → none. */
+export function nextSort(current: SortOrder | null, column: number): SortOrder | null {
+  if (current?.column !== column) {
+    return { column, descending: false };
+  }
+  return current.descending ? null : { column, descending: true };
+}
 
 /** One statement of a run, as the panel shows it. */
 export type StatementState = {
@@ -17,6 +36,10 @@ export type StatementState = {
   /** Command and rows affected, for statements without a result set. */
   command: string | null;
   rowsAffected: number | null;
+  /** The current sort (results re-run sorted by the database). */
+  sort: SortOrder | null;
+  /** A sorted re-run is in progress. */
+  sorting: boolean;
 };
 
 export type RunState = {
@@ -58,6 +81,8 @@ function pending(sql: string): StatementState {
     message: null,
     command: null,
     rowsAffected: null,
+    sort: null,
+    sorting: false,
   };
 }
 
@@ -99,7 +124,16 @@ type Action =
   | { type: "select"; path: string | null; index: number }
   | { type: "loadingMore"; runId: number; index: number }
   | { type: "pageLoaded"; runId: number; index: number; page: Page }
-  | { type: "pageFailed"; runId: number; index: number; message: string };
+  | { type: "pageFailed"; runId: number; index: number; message: string }
+  | { type: "sortStarted"; runId: number; index: number }
+  | {
+      type: "sorted";
+      runId: number;
+      index: number;
+      sort: SortOrder | null;
+      result: SingleResult;
+    }
+  | { type: "sortFailed"; runId: number; index: number; message: string };
 
 /** Applies `update` to a statement of a run, if that run is still shown. */
 function updateStatement(
@@ -234,6 +268,28 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
 
 export function resultsReducer(state: ResultsState, action: Action): ResultsState {
   switch (action.type) {
+    case "sortStarted":
+      return updateStatement(state, action.runId, action.index, (statement) => ({
+        statement: { ...statement, sorting: true, message: null },
+      }));
+    case "sorted":
+      return updateStatement(state, action.runId, action.index, (statement) => ({
+        statement: {
+          ...finished(
+            statement,
+            { type: "ok", outcome: action.result.outcome, resultId: action.result.resultId },
+            action.result.elapsedMs,
+          ),
+          loadingMore: false,
+          message: null,
+          sort: action.sort,
+          sorting: false,
+        },
+      }));
+    case "sortFailed":
+      return updateStatement(state, action.runId, action.index, (statement) => ({
+        statement: { ...statement, sorting: false, message: action.message },
+      }));
     case "event":
       return applyEvent(state, action.event);
     case "select": {

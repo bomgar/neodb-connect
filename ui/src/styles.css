@@ -628,6 +628,19 @@ button.danger {
   font-weight: 600;
 }
 
+.grid-header .grid-sortable {
+  cursor: pointer;
+}
+
+.grid-sort {
+  color: var(--color-accent);
+}
+
+.grid-row > .cell--cursor {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+
 .grid-body {
   display: block;
   position: relative;

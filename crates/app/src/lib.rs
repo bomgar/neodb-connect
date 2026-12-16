@@ -135,6 +135,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::query_cancel,
         commands::catalog_refresh,
         commands::theme_current,
+        commands::result_sort,
         commands::log_frontend
     ]
 }

@@ -17,6 +17,27 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+/// The statement wrapped to sort its result by column `column` (0-based position
+/// in its output). Newlines keep a trailing `--` comment from swallowing the `)`.
+#[must_use]
+pub fn sorted_sql(sql: &str, column: usize, descending: bool) -> String {
+    let direction = if descending { "desc" } else { "asc" };
+    format!(
+        "select * from (\n{sql}\n) as neodb_sorted order by {} {direction}",
+        column + 1
+    )
+}
+
+/// The result of running one statement on its own (e.g. re-sorted).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SingleResult {
+    pub outcome: Outcome,
+    /// Set when more rows can be fetched.
+    pub result_id: Option<u64>,
+    pub elapsed_ms: u64,
+}
+
 /// How a run ended, for the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -313,6 +334,62 @@ impl Execution {
         })
         .await
         .cloned()
+    }
+
+    /// Runs one statement outside a language-server run (the result panel re-sorts
+    /// this way). Like a run: one per connection at a time, cancellable, and its
+    /// result pages like any other.
+    ///
+    /// # Errors
+    ///
+    /// The connection is busy or unreachable, or the statement failed.
+    pub async fn run_one(
+        &self,
+        connection: &ConnectionId,
+        sql: &str,
+    ) -> Result<SingleResult, String> {
+        let busy = || format!("A query is already running on {connection}; cancel it first");
+        if lock(&self.running).contains_key(connection) {
+            return Err(busy());
+        }
+        let session = self.sessions.session(connection).await?;
+        session.prepare_execution().await.map_err(|e| e.0)?;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        {
+            let mut running = lock(&self.running);
+            if running.contains_key(connection) {
+                return Err(busy());
+            }
+            running.insert(
+                connection.clone(),
+                Running {
+                    cancelled: Arc::clone(&cancelled),
+                    canceller: session.canceller(),
+                },
+            );
+        }
+        lock(&self.open_results).remove(connection);
+        let started = Instant::now();
+        let result = session.execute(sql, self.page_size).await;
+        let elapsed_ms = millis(started);
+        lock(&self.running).remove(connection);
+        match result {
+            Ok(outcome) => {
+                let more = matches!(&outcome, Outcome::Rows { page, .. } if page.more);
+                let result_id = more.then(|| {
+                    let id = self.id();
+                    self.open_result(connection, id);
+                    id
+                });
+                Ok(SingleResult {
+                    outcome,
+                    result_id,
+                    elapsed_ms,
+                })
+            }
+            Err(_) if cancelled.load(Ordering::SeqCst) => Err("Cancelled".to_owned()),
+            Err(err) => Err(err.message),
+        }
     }
 
     /// Forgets a connection's catalog; it reloads on next use.
@@ -1185,6 +1262,83 @@ mod tests {
             serde_json::to_value(&revealed[0]).unwrap()["connectionId"],
             "db"
         );
+    }
+
+    #[test]
+    fn wraps_statements_for_sorting() {
+        assert_eq!(
+            sorted_sql("select a, b from t -- note", 1, true),
+            "select * from (\nselect a, b from t -- note\n) as neodb_sorted order by 2 desc"
+        );
+        assert!(sorted_sql("values (1)", 0, false).ends_with("order by 1 asc"));
+    }
+
+    #[tokio::test]
+    async fn runs_single_statements_sorted_with_paging() {
+        let f = fixture(10);
+        let db = id("db");
+        let sql = sorted_sql("select v, v % 3 as m from n", 0, true);
+        let result = f.execution.run_one(&db, &sql).await.unwrap();
+        let Outcome::Rows { columns, page } = &result.outcome else {
+            panic!("{result:?}");
+        };
+        assert_eq!(columns[1].name, "m");
+        assert_eq!(page.rows[0][0].as_deref(), Some("25"));
+        assert_eq!(page.rows[9][0].as_deref(), Some("16"));
+        let result_id = result.result_id.expect("more rows");
+        let next = f.execution.fetch(&db, result_id).await.unwrap();
+        assert_eq!(next.rows[0][0].as_deref(), Some("15"));
+        // CTEs can be wrapped too.
+        let with = sorted_sql(
+            "with x as (select v from n where v < 4) select v from x",
+            0,
+            true,
+        );
+        let result = f.execution.run_one(&db, &with).await.unwrap();
+        let Outcome::Rows { page, .. } = &result.outcome else {
+            panic!("{result:?}");
+        };
+        assert_eq!(page.rows[0][0].as_deref(), Some("3"));
+        // Errors come back as messages; nothing is left running.
+        let err = f
+            .execution
+            .run_one(&db, "update n set v = v returning *x")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("syntax error") || err.contains("near"),
+            "{err}"
+        );
+        assert!(f.execution.run_one(&db, "select 1").await.is_ok());
+        assert!(f.execution.run_one(&id("down"), "select 1").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn single_runs_respect_running_queries_and_cancel() {
+        let f = fixture(10);
+        let endless = "with recursive s(v) as (select 1 union all select v + 1 from s) \
+                       select count(*) from s";
+        let running = {
+            let execution = Arc::clone(&f.execution);
+            tokio::spawn(async move { execution.run_one(&id("db"), endless).await })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !lock(&f.execution.running).contains_key(&id("db")) {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let busy = f
+            .execution
+            .run_one(&id("db"), "select 1")
+            .await
+            .unwrap_err();
+        assert!(busy.contains("already running"), "{busy}");
+        f.execution.cancel_connection(&id("db")).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, Err("Cancelled".to_owned()));
     }
 
     #[test]

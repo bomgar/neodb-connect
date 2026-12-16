@@ -131,6 +131,26 @@ describe("ResultsPane", () => {
     expect(fake.fetches).toEqual([{ connectionId: "pg", resultId: 42 }]);
   });
 
+  it("explains when an idle result was closed", async () => {
+    const { fake } = await setup();
+    fake.push(
+      startRun(["select n from t"]),
+      rows(
+        0,
+        numberRows(1, 100).map((r) => [r[0] ?? "", "x"]),
+        true,
+      ),
+    );
+    fake.push({
+      type: "resultClosed",
+      connectionId: "pg",
+      resultId: 42,
+      message: "Closed after 1 min without scrolling; run the statement again to see more rows",
+    });
+    expect(screen.getByText(/Closed after 1 min without scrolling/)).toBeInTheDocument();
+    expect(screen.getByText("100 rows · 7 ms")).toBeInTheDocument();
+  });
+
   it("explains when loading more fails", async () => {
     const { fake } = await setup();
     fake.queuePages(new Error("this result is closed"));

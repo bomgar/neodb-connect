@@ -245,3 +245,19 @@ async fn dialect_is_sqlite() {
     assert_eq!(session.dialect(), neodb_db::split::Dialect::Sqlite);
     session.close().await;
 }
+
+#[tokio::test]
+async fn closing_the_open_result_frees_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    session.close_result().await; // Nothing executed yet: no-op.
+    let (_, page) = rows(session.execute("select n from numbers", 10).await.unwrap());
+    assert!(page.more);
+    session.close_result().await;
+    let err = session.fetch(10).await.unwrap_err();
+    assert!(err.0.contains("closed"), "{err}");
+    // With the reading statement gone, another connection can write.
+    let other = rusqlite::Connection::open(dir.path().join("exec.db")).unwrap();
+    other.execute("delete from numbers", []).unwrap();
+    session.close_result().await; // Again: no-op.
+}

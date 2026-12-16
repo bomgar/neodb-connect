@@ -66,7 +66,7 @@ pub fn run() {
     let (execution, language) = language_context(
         &connections,
         &documents,
-        loaded.config.results.page_size,
+        &loaded.config.results,
         Arc::clone(&events),
     );
 
@@ -205,13 +205,14 @@ fn watch_connections(handle: &AppHandle, connections: &Arc<connections::Connecti
 fn language_context(
     connections: &Arc<connections::Connections>,
     documents: &neodb_lsp::Documents,
-    page_size: usize,
+    results: &config::ResultsConfig,
     events: Arc<Mutex<Option<AppHandle>>>,
 ) -> (Arc<execution::Execution>, neodb_lsp::Context) {
     let execution = Arc::new(execution::Execution::new(
         Arc::clone(connections) as Arc<dyn execution::Sessions>,
         query_event_sink(events),
-        page_size,
+        results.page_size,
+        results.idle_timeout(),
     ));
     let context = neodb_lsp::Context {
         documents: documents.clone(),

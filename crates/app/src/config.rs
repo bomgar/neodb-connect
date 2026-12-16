@@ -73,13 +73,28 @@ pub const DEFAULT_PAGE_SIZE: usize = 500;
 pub struct ResultsConfig {
     /// Rows fetched at once (first page and every further page), at most 10 000.
     pub page_size: usize,
+    /// Seconds a result that was not read to the end stays open without
+    /// scrolling; then it is closed (freeing database locks). 0 keeps it open.
+    pub idle_close_secs: u64,
 }
+
+/// Default for [`ResultsConfig::idle_close_secs`].
+pub const DEFAULT_IDLE_CLOSE_SECS: u64 = 60;
 
 impl Default for ResultsConfig {
     fn default() -> Self {
         Self {
             page_size: DEFAULT_PAGE_SIZE,
+            idle_close_secs: DEFAULT_IDLE_CLOSE_SECS,
         }
+    }
+}
+
+impl ResultsConfig {
+    /// The idle timeout, `None` when disabled.
+    #[must_use]
+    pub fn idle_timeout(&self) -> Option<std::time::Duration> {
+        (self.idle_close_secs > 0).then(|| std::time::Duration::from_secs(self.idle_close_secs))
     }
 }
 
@@ -181,6 +196,12 @@ mod tests {
             "{enabled:?}"
         );
         assert_eq!(config.results.page_size, 100);
+        assert_eq!(
+            config.results.idle_timeout(),
+            Some(std::time::Duration::from_secs(DEFAULT_IDLE_CLOSE_SECS))
+        );
+        let off = parse("[results]\nidle_close_secs = 0").unwrap();
+        assert_eq!(off.results.idle_timeout(), None);
         assert!(parse("[keymaps]\nrun = \"x\"").unwrap_err().contains("run"));
         assert!(parse("[results]\npagesize = 1").is_err());
     }

@@ -110,6 +110,12 @@ Pending: macOS (CI's macOS runner was unavailable for the last commits).
   `<C-S-…>` and `<C-CR>` apart, unlike most terminals.
 - **Selection of the shown statement:** the panel follows the running statement,
   jumps to a failure, and shows the last result set when a run completes.
+- **Idle results close after a minute** (user's request; `[results]
+  idle_close_secs`, 0 = never): a partly read result holds its query open, in
+  PostgreSQL with a snapshot and read locks, so it should not linger.
+- **Cancel is repeated until the run stops**, and the execution connection is
+  opened before a run starts: a cancel landing before the connection existed, or
+  between two statements, used to be lost (found by a flaky CI test).
 - **One open result per connection:** running another statement on the same
   connection closes the previous result (its rows stay visible; no more pages).
 

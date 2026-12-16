@@ -335,3 +335,21 @@ async fn cancels_a_running_statement() {
     assert!(session.execute("select 1", 1).await.is_ok());
     assert_eq!(session.dialect(), neodb_db::split::Dialect::Postgres);
 }
+
+#[tokio::test]
+async fn closing_a_huge_open_result_is_quick() {
+    let session = require_session!();
+    session.close_result().await; // Nothing executed yet: no-op.
+    let (_, page) = rows(
+        session
+            .execute("select n from generate_series(1, 100000000) n", 100)
+            .await
+            .unwrap(),
+    );
+    assert!(page.more);
+    tokio::time::timeout(Duration::from_secs(20), session.close_result())
+        .await
+        .expect("closing is quick");
+    assert!(session.fetch(10).await.is_err());
+    assert!(session.execute("select 1", 1).await.is_ok());
+}

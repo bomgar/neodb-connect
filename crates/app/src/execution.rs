@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How a run ended, for the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,6 +77,13 @@ pub enum QueryEvent {
         connection_id: String,
         message: String,
     },
+    /// An open result was closed without being read to the end (idle too long);
+    /// its loaded rows stay, no more can be fetched.
+    ResultClosed {
+        connection_id: String,
+        result_id: u64,
+        message: String,
+    },
 }
 
 /// Tauri event carrying [`QueryEvent`]s.
@@ -116,19 +123,48 @@ struct Running {
     canceller: neodb_db::driver::Canceller,
 }
 
+/// A result that can still fetch rows.
+struct OpenResult {
+    id: u64,
+    /// Last time it was created or fetched from.
+    touched: Instant,
+}
+
+type OpenResults = Arc<Mutex<HashMap<ConnectionId, OpenResult>>>;
+
 /// Runs SQL; implements the language server's [`Executor`].
 pub struct Execution {
     sessions: Arc<dyn Sessions>,
     events: EventSink,
     page_size: usize,
+    /// Open results unused for this long are closed; `None` keeps them.
+    idle_timeout: Option<Duration>,
     next_id: AtomicU64,
-    running: Mutex<HashMap<ConnectionId, Running>>,
+    running: Arc<Mutex<HashMap<ConnectionId, Running>>>,
     /// The result of each connection that can still fetch rows.
-    open_results: Mutex<HashMap<ConnectionId, u64>>,
+    open_results: OpenResults,
 }
+
+/// How often a cancel is repeated while the run has not stopped (a cancel that
+/// lands between two statements finds nothing to stop).
+const CANCEL_RETRY: Duration = Duration::from_millis(200);
+/// How long a cancel keeps being repeated.
+const CANCEL_PERSIST: Duration = Duration::from_secs(10);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// "1 min", "90 s".
+fn describe(timeout: Duration) -> String {
+    let secs = timeout.as_secs();
+    if secs >= 60 && secs.is_multiple_of(60) {
+        format!("{} min", secs / 60)
+    } else if secs > 0 {
+        format!("{secs} s")
+    } else {
+        format!("{} ms", timeout.as_millis())
+    }
 }
 
 fn millis(since: Instant) -> u64 {
@@ -137,14 +173,80 @@ fn millis(since: Instant) -> u64 {
 
 impl Execution {
     #[must_use]
-    pub fn new(sessions: Arc<dyn Sessions>, events: EventSink, page_size: usize) -> Self {
+    pub fn new(
+        sessions: Arc<dyn Sessions>,
+        events: EventSink,
+        page_size: usize,
+        idle_timeout: Option<Duration>,
+    ) -> Self {
         Self {
             sessions,
             events,
             page_size,
+            idle_timeout,
             next_id: AtomicU64::new(1),
-            running: Mutex::default(),
-            open_results: Mutex::default(),
+            running: Arc::default(),
+            open_results: Arc::default(),
+        }
+    }
+
+    /// Registers an open result and closes it once it was not used for the idle
+    /// timeout (the database then frees its locks and snapshot).
+    fn open_result(&self, connection: &ConnectionId, id: u64) {
+        lock(&self.open_results).insert(
+            connection.clone(),
+            OpenResult {
+                id,
+                touched: Instant::now(),
+            },
+        );
+        let Some(timeout) = self.idle_timeout else {
+            return;
+        };
+        let open = Arc::clone(&self.open_results);
+        let sessions = Arc::clone(&self.sessions);
+        let events = Arc::clone(&self.events);
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            loop {
+                let wait = {
+                    let open = lock(&open);
+                    match open.get(&connection) {
+                        Some(result) if result.id == id => {
+                            timeout.saturating_sub(result.touched.elapsed())
+                        }
+                        _ => return, // Read to the end, replaced or closed.
+                    }
+                };
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                lock(&open).remove(&connection);
+                if let Ok(session) = sessions.session(&connection).await {
+                    session.close_result().await;
+                }
+                events(QueryEvent::ResultClosed {
+                    connection_id: connection.to_string(),
+                    result_id: id,
+                    message: format!(
+                        "Closed after {} without scrolling; run the statement again to see more rows",
+                        describe(timeout)
+                    ),
+                });
+                return;
+            }
+        });
+    }
+
+    /// Marks an open result as used; false if it is not open (any more).
+    fn touch(&self, connection: &ConnectionId, id: u64) -> bool {
+        match lock(&self.open_results).get_mut(connection) {
+            Some(result) if result.id == id => {
+                result.touched = Instant::now();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -165,7 +267,7 @@ impl Execution {
     pub async fn fetch(&self, connection: &ConnectionId, result_id: u64) -> Result<Page, String> {
         let closed =
             || "this result is closed; run the statement again to see more rows".to_owned();
-        if lock(&self.open_results).get(connection) != Some(&result_id) {
+        if !self.touch(connection, result_id) {
             return Err(closed());
         }
         if lock(&self.running).contains_key(connection) {
@@ -173,22 +275,43 @@ impl Execution {
         }
         let session = self.sessions.session(connection).await?;
         let page = session.fetch(self.page_size).await.map_err(|e| e.0);
-        let mut open = lock(&self.open_results);
-        if !page.as_ref().is_ok_and(|p| p.more) && open.get(connection) == Some(&result_id) {
-            open.remove(connection);
+        let more = page.as_ref().is_ok_and(|p| p.more);
+        if !self.touch(connection, result_id) {
+            return Err(closed()); // Closed while fetching.
+        }
+        if !more {
+            lock(&self.open_results).remove(connection);
         }
         page
     }
 
-    /// Cancels the run on a connection; also closes its open result.
+    /// Cancels the run on a connection. The cancel is repeated in the background
+    /// until the run has stopped, so it also catches a statement that was just
+    /// starting.
     pub async fn cancel_connection(&self, connection: &ConnectionId) {
-        let canceller = lock(&self.running).get(connection).map(|r| {
+        let target = lock(&self.running).get(connection).map(|r| {
             r.cancelled.store(true, Ordering::SeqCst);
-            r.canceller.clone()
+            (Arc::clone(&r.cancelled), r.canceller.clone())
         });
-        if let Some(canceller) = canceller {
-            canceller.cancel().await;
-        }
+        let Some((flag, canceller)) = target else {
+            return;
+        };
+        canceller.cancel().await;
+        let running = Arc::clone(&self.running);
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            let deadline = Instant::now() + CANCEL_PERSIST;
+            while Instant::now() < deadline {
+                tokio::time::sleep(CANCEL_RETRY).await;
+                let still_running = lock(&running)
+                    .get(&connection)
+                    .is_some_and(|r| Arc::ptr_eq(&r.cancelled, &flag));
+                if !still_running {
+                    return;
+                }
+                canceller.cancel().await;
+            }
+        });
     }
 
     async fn run_statements(
@@ -214,7 +337,7 @@ impl Execution {
                     let more = matches!(&outcome, Outcome::Rows { page, .. } if page.more);
                     let result_id = more.then(|| {
                         let id = self.id();
-                        lock(&self.open_results).insert(request.connection.clone(), id);
+                        self.open_result(&request.connection, id);
                         id
                     });
                     self.emit(QueryEvent::StatementFinished {
@@ -277,6 +400,10 @@ impl Execution {
             Ok(session) => session,
             Err(err) => return reject(format!("Cannot connect to {connection_id}: {err}")),
         };
+        // Open the execution connection first, so cancelling can reach it at once.
+        if let Err(err) = session.prepare_execution().await {
+            return reject(format!("Cannot connect to {connection_id}: {}", err.0));
+        }
         {
             let mut running = lock(&self.running);
             if running.contains_key(&request.connection) {
@@ -376,6 +503,10 @@ mod tests {
     }
 
     fn fixture(page_size: usize) -> Fixture {
+        fixture_with(page_size, None)
+    }
+
+    fn fixture_with(page_size: usize, idle_timeout: Option<Duration>) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.db");
         rusqlite::Connection::open(&path)
@@ -395,6 +526,7 @@ mod tests {
             }),
             Arc::new(move |e| record.lock().unwrap().push(e)),
             page_size,
+            idle_timeout,
         ));
         Fixture {
             _dir: dir,
@@ -673,6 +805,129 @@ mod tests {
                 .await,
             RunOutcome::Completed
         );
+    }
+
+    /// The result id of the first statement with an open result.
+    fn open_result_id(events: &[QueryEvent]) -> u64 {
+        events
+            .iter()
+            .find_map(|e| match e {
+                QueryEvent::StatementFinished {
+                    result: StatementResult::Ok { result_id, .. },
+                    ..
+                } => *result_id,
+                _ => None,
+            })
+            .expect("an open result")
+    }
+
+    #[tokio::test]
+    async fn idle_results_are_closed() {
+        let f = fixture_with(10, Some(Duration::from_millis(150)));
+        let (progress, _) = sink();
+        f.execution
+            .run(request("db", &["select v from n order by v"]), progress)
+            .await;
+        let result_id = open_result_id(&f.events.lock().unwrap());
+        // Fetching keeps it open past the timeout.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(f.execution.fetch(&id("db"), result_id).await.is_ok());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !f.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, QueryEvent::ResultClosed { .. })),
+            "used within the timeout"
+        );
+        // Then left alone: closed, with an event for the panel.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let closed = f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                QueryEvent::ResultClosed {
+                    connection_id,
+                    result_id,
+                    message,
+                } => Some((connection_id.clone(), *result_id, message.clone())),
+                _ => None,
+            })
+            .expect("closed after the timeout");
+        assert_eq!(closed.0, "db");
+        assert_eq!(closed.1, result_id);
+        assert!(closed.2.contains("150 ms"), "{}", closed.2);
+        let err = f.execution.fetch(&id("db"), result_id).await.unwrap_err();
+        assert!(err.contains("closed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn results_read_to_the_end_or_replaced_are_not_closed_later() {
+        let f = fixture_with(10, Some(Duration::from_millis(100)));
+        let (progress, _) = sink();
+        f.execution
+            .run(
+                request("db", &["select v from n order by v"]),
+                progress.clone(),
+            )
+            .await;
+        f.execution
+            .run(request("db", &["select 1"]), progress)
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !f.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, QueryEvent::ResultClosed { .. }))
+        );
+    }
+
+    /// Regression: a cancel right at the start of the first run on a session used
+    /// to be lost (the execution connection did not exist yet), and one landing
+    /// just before a statement started found nothing to stop.
+    #[tokio::test]
+    async fn cancel_right_at_the_start_stops_the_run() {
+        for _ in 0..5 {
+            let f = fixture(10);
+            let endless = "with recursive s(v) as (select 1 union all select v + 1 from s) \
+                           select count(*) from s";
+            let running = {
+                let execution = Arc::clone(&f.execution);
+                tokio::spawn(async move {
+                    let (progress, _) = sink();
+                    execution.run(request("db", &[endless]), progress).await
+                })
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !f
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, QueryEvent::StatementStarted { .. }))
+            {
+                assert!(Instant::now() < deadline, "the statement did not start");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            f.execution.cancel(&id("db")).await;
+            let outcome = tokio::time::timeout(Duration::from_secs(10), running)
+                .await
+                .expect("the run stops")
+                .unwrap();
+            assert_eq!(outcome, RunOutcome::Cancelled);
+        }
+    }
+
+    #[test]
+    fn describes_timeouts() {
+        assert_eq!(describe(Duration::from_secs(60)), "1 min");
+        assert_eq!(describe(Duration::from_secs(90)), "90 s");
+        assert_eq!(describe(Duration::from_millis(150)), "150 ms");
     }
 
     #[test]

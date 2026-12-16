@@ -151,8 +151,8 @@ impl SqliteSession {
         Arc::clone(&self.interrupt)
     }
 
-    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
-        let mut exec = self.exec.lock().await;
+    /// Starts the execution worker if it is not running.
+    async fn ensure_exec(&self, exec: &mut Option<SqliteExec>) -> Result<(), DbError> {
         if exec.is_none() {
             let (worker, interrupt) = SqliteExec::open(self.path.clone()).await?;
             *self
@@ -161,9 +161,25 @@ impl SqliteSession {
                 .unwrap_or_else(PoisonError::into_inner) = Some(interrupt);
             *exec = Some(worker);
         }
+        Ok(())
+    }
+
+    pub async fn prepare_execution(&self) -> Result<(), DbError> {
+        self.ensure_exec(&mut *self.exec.lock().await).await
+    }
+
+    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
         match exec.as_ref() {
             Some(exec) => exec.execute(sql, page_size).await,
             None => Err(ExecError::new("no execution connection")),
+        }
+    }
+
+    pub async fn close_result(&self) {
+        if let Some(exec) = self.exec.lock().await.as_ref() {
+            exec.close_result().await;
         }
     }
 

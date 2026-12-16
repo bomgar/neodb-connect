@@ -1094,6 +1094,7 @@ mod tests {
             connections,
             Arc::new(move |e| record.lock().unwrap().push(e)),
             100,
+            None,
         ));
         let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
         let documents = neodb_lsp::Documents::new(&wd);

@@ -46,6 +46,8 @@ cancel = "<C-F2>"           # normal mode: cancel the running query
 
 [results]
 page_size = 500             # rows fetched at once (more load on scroll), max 10000
+idle_close_secs = 60        # close a partly read result after this long without
+                            # scrolling (frees database locks); 0 keeps it open
 ```
 
 The config is read at startup. A broken file does not stop the app: the defaults
@@ -163,8 +165,12 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   statusline); the panel has a Cancel button.
 - **Transactions:** every statement commits on its own, unless your SQL starts a
   transaction (`BEGIN` … `COMMIT`/`ROLLBACK`); each connection keeps one session
-  for running SQL. Running a statement ends the previous result's paging on that
-  connection.
+  for running SQL.
+- **Paging** reads the query's result as it comes: nothing is added to your SQL,
+  and pages never overlap or skip rows. A partly read result keeps its query open
+  (in PostgreSQL: its snapshot and read locks) until you scroll to the end, run
+  another statement on that connection, or leave it for a minute
+  (`idle_close_secs`). The loaded rows stay visible after that.
 
 ## License
 

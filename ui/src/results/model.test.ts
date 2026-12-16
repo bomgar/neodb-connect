@@ -230,6 +230,27 @@ describe("results reducer", () => {
     });
   });
 
+  it("stops paging a result closed by the backend", () => {
+    const state = apply(started, rowsFinished, {
+      type: "resultClosed",
+      connectionId: "pg",
+      resultId: 9,
+      message: "Closed after 1 min without scrolling",
+    });
+    expect(run(state).statements[0]).toMatchObject({
+      more: false,
+      resultId: null,
+      message: "Closed after 1 min without scrolling",
+      rows: numberRows(1, 3),
+    });
+    const rejected = apply({ type: "runRejected", path: "/x", connectionId: "pg", message: "m" });
+    const unknown = resultsReducer(rejected, {
+      type: "event",
+      event: { type: "resultClosed", connectionId: "pg", resultId: 1, message: "x" },
+    });
+    expect(unknown).toBe(rejected);
+  });
+
   it("does not offer more rows without a result id", () => {
     const state = apply(started, {
       ...rowsFinished,

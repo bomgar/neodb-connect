@@ -152,6 +152,26 @@ function updateRun(
   };
 }
 
+/** Stops paging the statement whose open result is `resultId`. */
+function closeResult(state: ResultsState, resultId: number, message: string): ResultsState {
+  for (const [key, shown] of Object.entries(state.buffers)) {
+    if (shown.kind !== "run") {
+      continue;
+    }
+    const index = shown.run.statements.findIndex((s) => s.resultId === resultId);
+    if (index >= 0) {
+      const statements = shown.run.statements.map((s, i) =>
+        i === index ? { ...s, more: false, resultId: null, loadingMore: false, message } : s,
+      );
+      return {
+        ...state,
+        buffers: { ...state.buffers, [key]: { kind: "run", run: { ...shown.run, statements } } },
+      };
+    }
+  }
+  return state;
+}
+
 /** The last statement with a result set, else the last statement. */
 function lastResultSet(statements: StatementState[]): number {
   for (let i = statements.length - 1; i >= 0; i--) {
@@ -195,6 +215,8 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
         status: event.status,
         selected: event.status === "completed" ? lastResultSet(run.statements) : run.selected,
       }));
+    case "resultClosed":
+      return closeResult(state, event.resultId, event.message);
     case "runRejected":
       return {
         ...state,

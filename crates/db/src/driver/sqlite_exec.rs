@@ -25,6 +25,8 @@ enum Request {
         page_size: usize,
         reply: Reply<Result<Page, DbError>>,
     },
+    /// Closes the open result, if any (answered once the statement is gone).
+    CloseResult { reply: Reply<()> },
 }
 
 /// Handle to the worker; dropping it ends the worker.
@@ -223,6 +225,9 @@ fn serve(conn: &Connection, requests: &mpsc::Receiver<Request>) {
             Request::Fetch { reply, .. } => {
                 let _ = reply.send(Err(closed()));
             }
+            Request::CloseResult { reply } => {
+                let _ = reply.send(());
+            }
         }
     }
 }
@@ -277,6 +282,14 @@ impl SqliteExec {
             .send(Request::Fetch { page_size, reply })
             .map_err(|_| gone())?;
         response.await.map_err(|_| gone())?
+    }
+
+    /// Closes the open result (its statement is finalized); no-op if none.
+    pub async fn close_result(&self) {
+        let (reply, response) = oneshot::channel();
+        if self.requests.send(Request::CloseResult { reply }).is_ok() {
+            let _ = response.await;
+        }
     }
 }
 

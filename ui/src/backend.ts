@@ -367,7 +367,8 @@ export type QueryEvent =
       result: StatementResult;
     }
   | { type: "runFinished"; runId: number; status: RunStatus }
-  | { type: "runRejected"; path: string | null; connectionId: string; message: string };
+  | { type: "runRejected"; path: string | null; connectionId: string; message: string }
+  | { type: "resultClosed"; connectionId: string; resultId: number; message: string };
 
 export const QUERY_EVENT = "query-event";
 

@@ -188,6 +188,28 @@ impl Session {
         }
     }
 
+    /// Opens the execution connection now (it opens on first use otherwise), so a
+    /// [`Canceller`] taken afterwards can reach every statement.
+    ///
+    /// # Errors
+    ///
+    /// Connecting failed.
+    pub async fn prepare_execution(&self) -> Result<(), DbError> {
+        match self {
+            Self::Postgres(s) => s.prepare_execution().await,
+            Self::Sqlite(s) => s.prepare_execution().await,
+        }
+    }
+
+    /// Closes the open result without running anything: the database stops the
+    /// query and frees what it holds (locks, snapshot). No-op if none is open.
+    pub async fn close_result(&self) {
+        match self {
+            Self::Postgres(s) => s.close_result().await,
+            Self::Sqlite(s) => s.close_result().await,
+        }
+    }
+
     /// A handle that cancels the statement running on this session. It does not
     /// borrow the session, so it can be used while a statement runs.
     #[must_use]

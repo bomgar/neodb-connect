@@ -109,8 +109,8 @@ impl PgSession {
         Arc::clone(&self.cancel)
     }
 
-    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
-        let mut exec = self.exec.lock().await;
+    /// Opens the execution connection if it is not open (or was lost).
+    async fn ensure_exec(&self, exec: &mut Option<PgExec>) -> Result<(), DbError> {
         if exec.as_ref().is_none_or(PgExec::is_closed) {
             if let Some(old) = exec.take() {
                 old.close();
@@ -121,9 +121,25 @@ impl PgSession {
                 Some(fresh.cancel_token());
             *exec = Some(fresh);
         }
+        Ok(())
+    }
+
+    pub async fn prepare_execution(&self) -> Result<(), DbError> {
+        self.ensure_exec(&mut *self.exec.lock().await).await
+    }
+
+    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
         match exec.as_mut() {
             Some(exec) => exec.execute(sql, page_size).await,
             None => Err(ExecError::new("no execution connection")),
+        }
+    }
+
+    pub async fn close_result(&self) {
+        if let Some(exec) = self.exec.lock().await.as_mut() {
+            exec.close_result().await;
         }
     }
 

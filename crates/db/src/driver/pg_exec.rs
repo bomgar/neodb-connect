@@ -233,6 +233,11 @@ impl PgExec {
         Ok(page)
     }
 
+    /// Closes the open result, if any.
+    pub async fn close_result(&mut self) {
+        self.close_open().await;
+    }
+
     pub fn close(self) {
         drop(self.client);
         self.connection.abort();

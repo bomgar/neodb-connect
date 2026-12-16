@@ -1,6 +1,6 @@
 # Epic 04 — Query execution & result tables
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 Execute SQL from the editor through the LSP (command / code action) and show results
@@ -11,30 +11,70 @@ This is the core loop of a DB client; it completes milestone M2.
 
 ## Scope
 In:
-- Execute statement under cursor, selection, or whole buffer, as LSP actions
-- Statement splitting appropriate for the dialect
+- Execute **statement under cursor**, **visual selection**, or **whole buffer** as
+  LSP actions (`workspace/executeCommand`, also offered as code actions)
+- Statement splitting appropriate for the dialect (quotes, comments, PostgreSQL
+  dollar quoting, SQLite trigger bodies)
+- Default **buffer-local keymaps** in SQL buffers, plus `:NeodbRun…` commands and
+  `<Plug>` mappings. Keymaps are configured in the app's `config.toml`
+  (`[keymaps]`), which the app hands to the plugin; an empty string disables one
 - Results delivered to the result panel (not into the buffer); **results belong to
   a buffer** — switching buffers in Neovim switches the panel to that buffer's last
   results
-- Virtualized table that handles large result sets; streaming/paging of rows
-- Non-query results (rows affected, timing, notices)
-- Multiple result sets → tabs
-- Cancellation of running queries; progress indication in Neovim and UI
-- Basic type-aware cell rendering (NULL, numbers, dates, JSON, binary)
+- Virtualized table that handles large result sets; rows are **paged**: the first
+  page arrives immediately, further pages are fetched on scroll. Page size is
+  configurable (`[results] page_size`, default 500, capped at 10 000)
+- Non-query results (rows affected, timing)
+- Multiple result sets (running several statements) → tabs
+- Cancellation of running queries from a keymap and from the UI; progress shown in
+  Neovim (LSP `$/progress`) and in the panel
+- Basic type-aware cell rendering (NULL, numbers, booleans, dates, JSON, binary)
+- **Errors** are shown in the panel *and* published as an LSP diagnostic on the
+  failed statement (at the database's position when it reports one). Running the
+  buffer again clears them. Epic 05 refines diagnostics (checks without running)
+- **Autocommit:** every statement commits on its own; explicit `BEGIN`/`COMMIT` in
+  SQL works because each connection keeps one session
 
 Out:
 - Sorting/filtering/export/editing in the grid (08)
 - Transaction management UI → backlog
+- Syntax checks without running (05)
+
+## Slices
+1. **Execution core** (`neodb-db`) — statement splitter, `Session::execute` returning
+   columns + first page or rows affected, typed cell values, paging of the open
+   result, cancellation handle. Real-engine tests.
+2. **Language server commands** (`neodb-lsp`) — `neodb.run` (statement / selection /
+   buffer) and `neodb.cancel` commands, code actions, `$/progress`, diagnostics on
+   failure; execution behind a trait the app implements. Protocol tests.
+3. **App wiring** — results per buffer, events to the UI, `result_fetch` (next page)
+   and `query_cancel` commands, config `[keymaps]` / `[results]`.
+4. **Neovim plugin** — commands, `<Plug>` mappings, default keymaps from config.
+5. **Result panel UI** — tabs per result set, virtualized grid, type-aware cells,
+   status line (rows, time), load-on-scroll, cancel button, error view, follows the
+   active buffer.
+6. **CI & docs** — README (keymaps, config), validation notes.
+
+## Progress
+- [ ] Slice 1 — Execution core
+- [ ] Slice 2 — Language server commands
+- [ ] Slice 3 — App wiring
+- [ ] Slice 4 — Neovim plugin
+- [ ] Slice 5 — Result panel UI
+- [ ] Slice 6 — CI & docs
 
 ## Validation
 - `SELECT` on a large table appears instantly with the first rows and scrolls smoothly.
 - Running a long query and cancelling it works from Neovim keymap and UI.
-- Default keymaps exist and the user can remap them in their config.
-
-## Open questions
-- Default keymaps and how they are exposed (commands, `<Plug>` mappings, code actions)?
-- Row fetch limits / paging defaults?
-- Where do execution errors go before Epic 05 exists (message vs. result panel)?
+- Default keymaps exist and the user can remap them in `config.toml`.
+- A failing statement shows the error in the panel and as a diagnostic.
 
 ## Decisions
-_none yet_
+- **Trigger:** LSP `workspace/executeCommand` (`neodb.run` with `{uri, mode, range}`),
+  also offered as code actions; the plugin maps keys to these. Keeps "everything SQL
+  goes through LSP".
+- **Keymap configuration in `config.toml`** (user's choice): one place for app
+  settings; the plugin gets them when it attaches.
+- **Paging** (user's choice): first page on run, more on scroll, page size limited.
+- **Errors:** panel + diagnostic already now (user's choice).
+- **Autocommit** (user's choice).

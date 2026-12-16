@@ -11,6 +11,7 @@ import {
   logToBackend,
   onEditorStatus,
   resizeEditor,
+  restartEditor,
   sendEditorInput,
   sendEditorMouse,
 } from "./backend";
@@ -97,5 +98,14 @@ describe("backend", () => {
   it("fetches icon font fallbacks", async () => {
     mockIPC((cmd) => (cmd === "editor_font_fallbacks" ? ["Symbols Nerd Font Mono"] : undefined));
     await expect(getFontFallbacks()).resolves.toEqual(["Symbols Nerd Font Mono"]);
+  });
+
+  it("restarts the editor", async () => {
+    const calls: string[] = [];
+    mockIPC((cmd) => {
+      calls.push(cmd);
+    });
+    await restartEditor();
+    expect(calls).toEqual(["editor_restart"]);
   });
 });

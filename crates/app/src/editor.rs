@@ -9,7 +9,8 @@ use neodb_nvim::version;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// Event name used to push [`EditorStatus`] changes to the frontend.
 pub const STATUS_EVENT: &str = "editor-status";
@@ -39,6 +40,23 @@ pub enum EditorStatus {
     Failed {
         message: String,
     },
+    /// Neovim ended after it was running (`:qa`, crash, killed).
+    Exited {
+        message: String,
+        /// False for a normal exit with status 0.
+        crashed: bool,
+    },
+}
+
+impl EditorStatus {
+    /// The status after Neovim ended with `info`.
+    #[must_use]
+    pub fn exited(info: &neodb_nvim::session::ExitInfo) -> Self {
+        Self::Exited {
+            message: format!("Neovim {}.", info.describe()),
+            crashed: !info.is_clean(),
+        }
+    }
 }
 
 /// Everything needed to launch the editor.
@@ -112,7 +130,14 @@ pub struct Editor {
     session: tokio::sync::Mutex<Option<Session>>,
     grid: Mutex<Option<Arc<Mutex<Grid>>>>,
     frontend: Mutex<Option<FrontendSink>>,
+    launch: Mutex<Option<LaunchInput>>,
+    publisher: Mutex<Option<StatusPublisher>>,
+    /// Incremented per start, so exits of replaced sessions are ignored.
+    generation: AtomicU64,
 }
+
+/// Receives every status change (e.g. to emit it to the frontend).
+pub type StatusPublisher = Arc<dyn Fn(&EditorStatus) + Send + Sync>;
 
 impl Default for Editor {
     fn default() -> Self {
@@ -121,8 +146,19 @@ impl Default for Editor {
             session: tokio::sync::Mutex::new(None),
             grid: Mutex::new(None),
             frontend: Mutex::new(None),
+            launch: Mutex::new(None),
+            publisher: Mutex::new(None),
+            generation: AtomicU64::new(0),
         }
     }
+}
+
+/// [`Editor::start`] was called while a start is in progress, or unconfigured.
+pub const ALREADY_STARTING: &str = "neovim is already starting";
+pub const NOT_CONFIGURED: &str = "editor is not configured";
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Neovim is not running, so input cannot be delivered.
@@ -196,6 +232,79 @@ impl Editor {
         if let Some(mut old) = std::mem::replace(&mut *slot, session) {
             old.kill().await;
         }
+    }
+
+    /// Sets how Neovim is launched and where status changes are published.
+    pub fn configure(&self, input: LaunchInput, publisher: StatusPublisher) {
+        *lock(&self.launch) = Some(input);
+        *lock(&self.publisher) = Some(publisher);
+    }
+
+    fn publish(&self, status: EditorStatus) {
+        let status = self.set_status(status);
+        let publisher = lock(&self.publisher).clone();
+        if let Some(publish) = publisher {
+            publish(&status);
+        }
+    }
+
+    /// (Re)starts Neovim: replaces any running session, publishes `Starting` and
+    /// then the outcome, and watches the new process so its exit is published.
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_CONFIGURED`] before [`Editor::configure`], [`ALREADY_STARTING`] while
+    /// another start is in progress.
+    pub async fn start(self: &Arc<Self>) -> Result<(), String> {
+        let input = lock(&self.launch)
+            .clone()
+            .ok_or_else(|| NOT_CONFIGURED.to_owned())?;
+        {
+            let mut status = lock(&self.status);
+            let starting = matches!(*status, EditorStatus::Starting);
+            if starting && self.generation.load(Ordering::SeqCst) > 0 {
+                return Err(ALREADY_STARTING.to_owned());
+            }
+            *status = EditorStatus::Starting;
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.publish(EditorStatus::Starting);
+        self.set_session(None).await;
+
+        let weak: Weak<Self> = Arc::downgrade(self);
+        let handler = RedrawHandler::new(Arc::new(move |frame| {
+            if let Some(editor) = weak.upgrade() {
+                editor.send_frame(&frame);
+            }
+        }));
+        self.set_grid(Some(handler.grid()));
+        let (status, session) = launch(input, handler).await;
+        let exited = session.as_ref().map(Session::exited);
+        self.set_session(session).await;
+        if let EditorStatus::Failed { message } = &status {
+            tracing::error!("editor failed to start: {message}");
+        }
+        self.publish(status);
+
+        if let Some(exited) = exited {
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                let info = exited.await;
+                if let Some(editor) = weak.upgrade() {
+                    editor.on_exit(generation, &info).await;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    async fn on_exit(&self, generation: u64, info: &neodb_nvim::session::ExitInfo) {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return; // A newer session replaced this one on purpose.
+        }
+        tracing::info!("neovim {}", info.describe());
+        self.set_session(None).await;
+        self.publish(EditorStatus::exited(info));
     }
 
     /// Whether a session is currently held.
@@ -657,5 +766,131 @@ mod tests {
         assert!(!editor.has_session().await);
         // On Linux the process entry disappears once killed and reaped.
         assert!(!Path::new(&format!("/proc/{first_pid}")).exists());
+    }
+
+    type Statuses = Arc<Mutex<Vec<EditorStatus>>>;
+
+    fn configured(home: &Path) -> (Arc<Editor>, Statuses) {
+        let editor = Arc::new(Editor::default());
+        let statuses: Statuses = Arc::default();
+        let record = Arc::clone(&statuses);
+        editor.configure(
+            input(home, home),
+            Arc::new(move |s| record.lock().unwrap().push(s.clone())),
+        );
+        (editor, statuses)
+    }
+
+    async fn wait_until(statuses: &Statuses, what: &str, pred: impl Fn(&EditorStatus) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !statuses.lock().unwrap().iter().any(&pred) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never saw {what}; got {:?}",
+                statuses.lock().unwrap()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    fn is_ready(s: &EditorStatus) -> bool {
+        matches!(s, EditorStatus::Ready { .. })
+    }
+
+    #[tokio::test]
+    async fn start_requires_configuration() {
+        let editor = Arc::new(Editor::default());
+        assert_eq!(editor.start().await, Err(NOT_CONFIGURED.to_owned()));
+    }
+
+    #[tokio::test]
+    async fn quit_is_reported_as_clean_exit_and_restart_works() {
+        let home = tempfile::tempdir().unwrap();
+        let (editor, statuses) = configured(home.path());
+        editor.start().await.unwrap();
+        assert_eq!(statuses.lock().unwrap()[0], EditorStatus::Starting);
+        assert!(is_ready(&editor.status()));
+
+        let _ = editor.input("<Esc>:qa!<CR>").await;
+        wait_until(&statuses, "clean exit", |s| {
+            matches!(s, EditorStatus::Exited { crashed: false, .. })
+        })
+        .await;
+        assert!(!editor.has_session().await);
+        assert_eq!(
+            editor.status(),
+            EditorStatus::Exited {
+                message: "Neovim exited normally.".into(),
+                crashed: false,
+            }
+        );
+
+        statuses.lock().unwrap().clear();
+        editor.start().await.unwrap();
+        assert!(is_ready(&editor.status()));
+        assert!(editor.has_session().await);
+        editor.set_session(None).await;
+    }
+
+    #[tokio::test]
+    async fn crash_is_reported() {
+        let home = tempfile::tempdir().unwrap();
+        let (editor, statuses) = configured(home.path());
+        editor.start().await.unwrap();
+        let pid = editor
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .and_then(Session::pid)
+            .unwrap();
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .unwrap();
+        wait_until(&statuses, "crash", |s| {
+            matches!(s, EditorStatus::Exited { crashed: true, message } if message.contains("signal 9"))
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn restarting_a_running_editor_does_not_report_the_old_exit() {
+        let home = tempfile::tempdir().unwrap();
+        let (editor, statuses) = configured(home.path());
+        editor.start().await.unwrap();
+        editor.start().await.unwrap();
+        // Give the old session's exit watcher time to fire.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let seen = statuses.lock().unwrap().clone();
+        assert!(
+            !seen
+                .iter()
+                .any(|s| matches!(s, EditorStatus::Exited { .. })),
+            "{seen:?}"
+        );
+        assert!(is_ready(&editor.status()));
+        editor.set_session(None).await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_are_rejected() {
+        let home = tempfile::tempdir().unwrap();
+        let (editor, _) = configured(home.path());
+        let (first, second) = tokio::join!(editor.start(), editor.start());
+        assert_eq!(first, Ok(()));
+        assert_eq!(second, Err(ALREADY_STARTING.to_owned()));
+        editor.set_session(None).await;
+    }
+
+    #[test]
+    fn exited_status_serializes_for_frontend() {
+        let json = serde_json::to_value(EditorStatus::Exited {
+            message: "Neovim exited normally.".into(),
+            crashed: false,
+        })
+        .unwrap();
+        assert_eq!(json["state"], "exited");
+        assert_eq!(json["crashed"], false);
     }
 }

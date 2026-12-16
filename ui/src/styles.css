@@ -181,3 +181,18 @@ body,
   letter-spacing: normal;
   text-transform: none;
 }
+
+.editor-stopped {
+  margin: 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--color-border);
+}
+
+.editor-stopped p,
+.editor-error p {
+  margin: 4px 0 8px;
+}
+
+.editor-stopped-error {
+  color: var(--color-warning-fg);
+}

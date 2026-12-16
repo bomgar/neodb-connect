@@ -87,7 +87,8 @@ Cargo.toml          # Rust workspace (members: crates/*); shared lints
 crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connect_lib`)
   src/lib.rs        # startup glue only; commands.rs = Tauri commands (thin wrappers)
   src/{paths,config,workspace,logging}.rs  # tested logic
-  src/editor.rs     # launches embedded Neovim, EditorStatus for the UI
+  src/editor.rs     # embedded Neovim lifecycle (start/restart/exit), EditorStatus, input
+  src/fonts.rs      # detects installed Nerd Fonts as icon fallbacks
 crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
   tests/            # integration tests against a real headless nvim (needs 0.13+)
   tauri.conf.json   # Tauri config; frontend dist = ui/dist
@@ -150,5 +151,8 @@ CI: `.github/workflows/ci.yml` (GitHub Actions). Linux runs `just check`, macOS 
 Logging: `NEODB_LOG=debug just dev` (tracing directive syntax, default `info`).
 Sandbox a dev run: `XDG_CONFIG_HOME=/tmp/x/cfg XDG_DATA_HOME=/tmp/x/data just dev`, or
 just `NEODB_WORKING_DIR=/tmp/demo just dev` to only redirect the working directory.
+When driving a dev run from scripts, identify the app's processes by exact name or
+parent (`pgrep -x neodb-connect`, `pgrep -P <pid>`), never with `pgrep -f <pattern>`:
+the pattern also matches the shell running the script.
 Rust coverage exclusions are listed with reasons in the `justfile`; frontend ones in
 `vite.config.ts`.

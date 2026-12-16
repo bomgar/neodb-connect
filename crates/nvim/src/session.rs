@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 /// Writer half of the RPC connection to an embedded Neovim.
@@ -84,8 +85,71 @@ impl Handler for IgnoreNotifications {
 /// A running, UI-attached Neovim.
 pub struct Session {
     pub nvim: Nvim,
-    child: Child,
+    pid: Option<u32>,
     io: JoinHandle<Result<(), Box<LoopError>>>,
+    /// Dropping (or sending) asks the process task to kill Neovim.
+    kill: Option<oneshot::Sender<()>>,
+    exit: watch::Receiver<Option<ExitInfo>>,
+}
+
+/// How the Neovim process ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitInfo {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl ExitInfo {
+    fn from_status(status: std::process::ExitStatus) -> Self {
+        use std::os::unix::process::ExitStatusExt;
+        Self {
+            code: status.code(),
+            signal: status.signal(),
+        }
+    }
+
+    /// A normal exit with status 0 (e.g. `:qa`).
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    /// Human-readable description, e.g. "exited with code 1".
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match (self.code, self.signal) {
+            (Some(0), _) => "exited normally".to_owned(),
+            (Some(code), _) => format!("exited with code {code}"),
+            (None, Some(signal)) => format!("was killed by signal {signal}"),
+            (None, None) => "ended for an unknown reason".to_owned(),
+        }
+    }
+}
+
+/// Owns the child process: waits for it to end (reporting via `exit`) or kills it
+/// when asked to (or when the [`Session`] is dropped).
+fn watch_process(
+    mut child: Child,
+    kill: oneshot::Receiver<()>,
+    exit: watch::Sender<Option<ExitInfo>>,
+) {
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            status = child.wait() => status,
+            _ = kill => {
+                let _ = child.start_kill();
+                child.wait().await
+            }
+        };
+        let info = status.map_or(
+            ExitInfo {
+                code: None,
+                signal: None,
+            },
+            ExitInfo::from_status,
+        );
+        let _ = exit.send(Some(info));
+    });
 }
 
 /// What we read back from Neovim after attaching.
@@ -137,7 +201,17 @@ impl Session {
         let (nvim, io, child) = create::new_child_cmd(&mut cmd, handler)
             .await
             .map_err(StartError::Spawn)?;
-        let mut session = Self { nvim, child, io };
+        let pid = child.id();
+        let (kill_tx, kill_rx) = oneshot::channel();
+        let (exit_tx, exit_rx) = watch::channel(None);
+        watch_process(child, kill_rx, exit_tx);
+        let mut session = Self {
+            nvim,
+            pid,
+            io,
+            kill: Some(kill_tx),
+            exit: exit_rx,
+        };
         let options = ui_options();
         let attach =
             session
@@ -167,12 +241,30 @@ impl Session {
     /// OS process id, if still known.
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        self.child.id()
+        self.pid
     }
 
-    /// Kills the process and stops the RPC loop.
+    /// A future that resolves when the process has ended, however that happened.
+    /// Independent of the session's lifetime.
+    pub fn exited(&self) -> impl Future<Output = ExitInfo> + Send + 'static {
+        let mut exit = self.exit.clone();
+        async move {
+            let unknown = ExitInfo {
+                code: None,
+                signal: None,
+            };
+            exit.wait_for(Option::is_some)
+                .await
+                .map_or(unknown, |info| info.unwrap_or(unknown))
+        }
+    }
+
+    /// Kills the process, waits until it is gone and stops the RPC loop.
     pub async fn kill(&mut self) {
-        let _ = self.child.kill().await;
+        if let Some(kill) = self.kill.take() {
+            let _ = kill.send(());
+        }
+        self.exited().await;
         self.io.abort();
     }
 }
@@ -252,6 +344,17 @@ mod tests {
             let err = parse_info(&value).unwrap_err();
             assert!(err.starts_with("unexpected info from nvim"), "{err}");
         }
+    }
+
+    #[test]
+    fn exit_info_descriptions() {
+        let info = |code, signal| ExitInfo { code, signal };
+        assert!(info(Some(0), None).is_clean());
+        assert_eq!(info(Some(0), None).describe(), "exited normally");
+        assert!(!info(Some(1), None).is_clean());
+        assert_eq!(info(Some(1), None).describe(), "exited with code 1");
+        assert_eq!(info(None, Some(9)).describe(), "was killed by signal 9");
+        assert_eq!(info(None, None).describe(), "ended for an unknown reason");
     }
 
     #[test]

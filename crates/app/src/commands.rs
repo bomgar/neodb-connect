@@ -6,6 +6,7 @@ use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
 use neodb_nvim::grid::Frame;
 use serde::Deserialize;
+use std::sync::Arc;
 use tauri::ipc::Channel;
 
 /// Log level of a message forwarded from the frontend.
@@ -41,7 +42,7 @@ pub fn workspace_info(state: tauri::State<'_, WorkspaceInfo>) -> WorkspaceInfo {
 #[tauri::command]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
-pub fn editor_status(editor: tauri::State<'_, Editor>) -> EditorStatus {
+pub fn editor_status(editor: tauri::State<'_, Arc<Editor>>) -> EditorStatus {
     editor.status()
 }
 
@@ -53,7 +54,7 @@ pub fn editor_status(editor: tauri::State<'_, Editor>) -> EditorStatus {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes State and Channel by value.
 pub fn editor_attach(
-    editor: tauri::State<'_, Editor>,
+    editor: tauri::State<'_, Arc<Editor>>,
     on_frame: Channel<Frame>,
 ) -> Result<(), String> {
     editor.attach(Box::new(move |frame: &Frame| {
@@ -67,7 +68,10 @@ pub fn editor_attach(
 ///
 /// If Neovim is not running or rejects the input.
 #[tauri::command]
-pub async fn editor_input(editor: tauri::State<'_, Editor>, keys: String) -> Result<(), String> {
+pub async fn editor_input(
+    editor: tauri::State<'_, Arc<Editor>>,
+    keys: String,
+) -> Result<(), String> {
     editor.input(&keys).await
 }
 
@@ -78,7 +82,7 @@ pub async fn editor_input(editor: tauri::State<'_, Editor>, keys: String) -> Res
 /// If the size is invalid or Neovim is not running.
 #[tauri::command]
 pub async fn editor_resize(
-    editor: tauri::State<'_, Editor>,
+    editor: tauri::State<'_, Arc<Editor>>,
     width: u16,
     height: u16,
 ) -> Result<(), String> {
@@ -92,10 +96,21 @@ pub async fn editor_resize(
 /// If the event is invalid or Neovim is not running.
 #[tauri::command]
 pub async fn editor_mouse(
-    editor: tauri::State<'_, Editor>,
+    editor: tauri::State<'_, Arc<Editor>>,
     event: MouseInput,
 ) -> Result<(), String> {
     editor.mouse(&event).await
+}
+
+/// Restarts the embedded Neovim (e.g. after it exited or failed to start).
+///
+/// # Errors
+///
+/// If a start is already in progress.
+#[tauri::command]
+pub async fn editor_restart(editor: tauri::State<'_, Arc<Editor>>) -> Result<(), String> {
+    let editor = Arc::clone(&editor);
+    editor.start().await
 }
 
 /// Installed fonts with Nerd Font icons, to append to the editor's font list.

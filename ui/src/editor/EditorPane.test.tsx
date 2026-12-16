@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { EditorPane } from "./EditorPane";
 
 describe("EditorPane", () => {
@@ -54,5 +54,43 @@ describe("EditorPane", () => {
       />,
     );
     expect(screen.getByText("Neovim 0.13.0 · n · g:neodb unknown")).toBeInTheDocument();
+  });
+
+  it("offers a restart after Neovim was closed", async () => {
+    const onRestart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <EditorPane
+        status={{ state: "exited", message: "Neovim exited normally.", crashed: false }}
+        onRestart={onRestart}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Neovim was closed");
+    const button = screen.getByRole("button", { name: "Restart Neovim" });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(onRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it("alerts on a crash and shows restart errors", async () => {
+    const onRestart = vi.fn().mockRejectedValue("neovim is already starting");
+    render(
+      <EditorPane
+        status={{ state: "exited", message: "Neovim was killed by signal 9.", crashed: true }}
+        onRestart={onRestart}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Neovim crashed");
+    fireEvent.click(screen.getByRole("button", { name: "Restart Neovim" }));
+    expect(await screen.findByText("neovim is already starting")).toBeInTheDocument();
+  });
+
+  it("offers to try again after a failed start", () => {
+    const onRestart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <EditorPane status={{ state: "failed", message: "nvim not found" }} onRestart={onRestart} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRestart).toHaveBeenCalled();
   });
 });

@@ -38,7 +38,9 @@ export type EditorStatus =
       /** `vim.g.neodb` as read back from Neovim; null if it did not answer. */
       neodbFlag: boolean | null;
     }
-  | { state: "failed"; message: string };
+  | { state: "failed"; message: string }
+  /** Neovim ended after it was running; `crashed` is false for a normal `:qa`. */
+  | { state: "exited"; message: string; crashed: boolean };
 
 export const EDITOR_STATUS_EVENT = "editor-status";
 
@@ -160,4 +162,9 @@ export function sendEditorMouse(event: MouseInput): Promise<void> {
 /** Installed fonts with Nerd Font icons, to append to the editor's font list. */
 export function getFontFallbacks(): Promise<string[]> {
   return invoke<string[]>("editor_font_fallbacks");
+}
+
+/** Restarts the embedded Neovim. */
+export function restartEditor(): Promise<void> {
+  return invoke<void>("editor_restart");
 }

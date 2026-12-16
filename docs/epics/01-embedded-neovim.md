@@ -1,6 +1,6 @@
 # Epic 01 — Embedded Neovim editor
 
-**Status:** in progress
+**Status:** validating
 
 ## Goal
 The center pane is a fully usable Neovim: the app spawns `nvim --embed`, attaches as
@@ -59,9 +59,14 @@ Out:
 - [x] Slice 2 — Text on screen
 - [x] Slice 3 — Highlights, cursor, modes (no cursor blinking yet)
 - [x] Slice 4 — Mouse, resize, fonts
-- [ ] Slice 5 — Exit & polish
+- [x] Slice 5 — Exit & polish (manual checks below pending)
 
 ## Validation
+Done (automated, real Neovim): typing, resize, mouse, `:qa` → clean exit → restart,
+`kill -9` → crash report, flag seen by user config. Done (by hand, Linux): typing,
+icons, colors, font. Pending by hand: restart UI after `:qa` / crash, mouse and
+dead keys, responsiveness — and all of it on macOS (only CI runs there so far).
+
 - Open the app, edit a file with the user's normal config, plugins and keymaps work.
 - `:echo g:neodb` shows the flag; a config snippet `if vim.g.neodb then ... end` works.
 - Typing and scrolling feel responsive on Linux (WebKitGTK) and macOS.
@@ -120,6 +125,10 @@ Out:
   `compositionend` or the textarea's `input` event (guarded against engines that
   repeat the text after composition). The hidden textarea follows the cursor so
   IME candidates appear in place.
+- Lifecycle: `Editor::start` (startup and restart) bumps a generation; a watcher
+  task owns the Neovim process and reports how it ended. Exits of replaced
+  sessions are ignored; otherwise the status becomes `exited` (clean `:qa` vs.
+  crash) and the pane offers a restart. Dropping a session kills Neovim.
 - Key translation in the frontend (`editor/keys.ts`): AltGr counts as plain text
   (German layouts), macOS Option types characters for printable keys.
 - Tests start a real headless Neovim with isolated `XDG_*` dirs; CI installs the

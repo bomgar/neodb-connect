@@ -46,9 +46,11 @@ pub fn run() {
         env: Vec::new(),
     };
 
+    let editor = std::sync::Arc::new(editor::Editor::default());
+
     tauri::Builder::default()
         .manage(workspace)
-        .manage(editor::Editor::default())
+        .manage(std::sync::Arc::clone(&editor))
         .manage(fonts::IconFonts::default())
         .invoke_handler(tauri::generate_handler![
             commands::workspace_info,
@@ -57,6 +59,7 @@ pub fn run() {
             commands::editor_input,
             commands::editor_resize,
             commands::editor_mouse,
+            commands::editor_restart,
             commands::editor_font_fallbacks,
             commands::log_frontend
         ])
@@ -73,26 +76,17 @@ pub fn run() {
                     .get_or_detect(fonts::detect_icon_fallbacks)
                     .await;
             });
-            let sink_handle = handle.clone();
-            let handler = neodb_nvim::ui::RedrawHandler::new(std::sync::Arc::new(move |frame| {
-                sink_handle.state::<editor::Editor>().send_frame(&frame);
-            }));
-            handle
-                .state::<editor::Editor>()
-                .set_grid(Some(handler.grid()));
-            tauri::async_runtime::spawn(async move {
-                let (status, session) = editor::launch(launch_input, handler).await;
-                match &status {
-                    editor::EditorStatus::Failed { message } => {
-                        tracing::error!("editor failed to start: {message}");
+            editor.configure(
+                launch_input,
+                std::sync::Arc::new(move |status| {
+                    if let Err(err) = handle.emit(editor::STATUS_EVENT, status) {
+                        tracing::error!("cannot publish editor status: {err}");
                     }
-                    other => tracing::info!(status = ?other, "editor started"),
-                }
-                let editor = handle.state::<editor::Editor>();
-                editor.set_session(session).await;
-                let status = editor.set_status(status);
-                if let Err(err) = handle.emit(editor::STATUS_EVENT, status) {
-                    tracing::error!("cannot publish editor status: {err}");
+                }),
+            );
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = editor.start().await {
+                    tracing::error!("cannot start editor: {err}");
                 }
             });
             Ok(())

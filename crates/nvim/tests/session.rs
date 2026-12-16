@@ -126,3 +126,48 @@ async fn typed_text_appears_in_grid() {
     assert!(*frames.lock().unwrap() > 0);
     session.kill().await;
 }
+
+#[tokio::test]
+async fn reports_a_clean_quit() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = isolated(sandbox.path(), "");
+    let session = Session::start(&opts, IgnoreNotifications).await.unwrap();
+    let exited = session.exited();
+    // :qa ends Neovim; the request itself may fail as the connection closes.
+    let _ = session.nvim.command("qa!").await;
+    let info = tokio::time::timeout(Duration::from_secs(10), exited)
+        .await
+        .unwrap();
+    assert!(info.is_clean(), "{info:?}");
+}
+
+#[tokio::test]
+async fn reports_a_crash() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = isolated(sandbox.path(), "");
+    let session = Session::start(&opts, IgnoreNotifications).await.unwrap();
+    let pid = session.pid().unwrap();
+    let exited = session.exited();
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    let info = tokio::time::timeout(Duration::from_secs(10), exited)
+        .await
+        .unwrap();
+    assert_eq!(info.signal, Some(9), "{info:?}");
+    assert!(!info.is_clean());
+}
+
+#[tokio::test]
+async fn dropping_the_session_kills_neovim() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let opts = isolated(sandbox.path(), "");
+    let session = Session::start(&opts, IgnoreNotifications).await.unwrap();
+    let exited = session.exited();
+    drop(session);
+    let info = tokio::time::timeout(Duration::from_secs(10), exited)
+        .await
+        .unwrap();
+    assert!(!info.is_clean(), "{info:?}");
+}

@@ -1,8 +1,25 @@
-import { type KeyboardEvent, useEffect, useRef } from "react";
-import { attachEditor, type GridFrame, sendEditorInput } from "../backend";
+import {
+  type CompositionEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  type WheelEvent,
+} from "react";
+import {
+  attachEditor,
+  type GridFrame,
+  type MouseInput,
+  resizeEditor,
+  sendEditorInput,
+  sendEditorMouse,
+} from "../backend";
 import { describeError } from "../errorForwarding";
+import { fontSpecFrom } from "./font";
 import { GridBuffer } from "./gridBuffer";
-import { toNvimKey } from "./keys";
+import { escapeText, toNvimKey } from "./keys";
+import { buttonName, cellAt, modifierString, WheelAccumulator } from "./mouse";
 import {
   backgroundColor,
   type CellMetrics,
@@ -13,13 +30,21 @@ import {
   render,
   type ThemeColors,
 } from "./renderer";
+import { gridSizeFor } from "./sizing";
 
 export type EditorBackend = {
   attach: (onFrame: (frame: GridFrame) => void) => Promise<void>;
   input: (keys: string) => Promise<void>;
+  resize: (cols: number, rows: number) => Promise<void>;
+  mouse: (event: MouseInput) => Promise<void>;
 };
 
-const defaultBackend: EditorBackend = { attach: attachEditor, input: sendEditorInput };
+const defaultBackend: EditorBackend = {
+  attach: attachEditor,
+  input: sendEditorInput,
+  resize: resizeEditor,
+  mouse: sendEditorMouse,
+};
 
 function themeColors(element: Element): ThemeColors {
   const style = getComputedStyle(element);
@@ -32,9 +57,15 @@ function themeColors(element: Element): ThemeColors {
 
 const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
+/** Builds error handlers that prefix what failed. */
+const reporter = (onError: (message: string) => void) => (what: string) => (err: unknown) =>
+  onError(`${what}: ${describeError(err)}`);
+
 /**
- * Draws the Neovim grid on a canvas and forwards keyboard input. A hidden
- * textarea holds focus so the webview delivers key events (and later IME).
+ * Draws the Neovim grid on a canvas, keeps the grid sized to the pane and
+ * forwards keyboard (incl. IME / dead keys), mouse and wheel input. A hidden
+ * textarea, placed at the cursor, holds focus so the webview delivers key and
+ * composition events and shows IME candidates in the right spot.
  */
 export function EditorCanvas({
   backend = defaultBackend,
@@ -46,45 +77,92 @@ export function EditorCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const bufferRef = useRef(new GridBuffer());
+  const metricsRef = useRef<CellMetrics | null>(null);
+  const composingRef = useRef(false);
+  const justComposedRef = useRef(false);
+  const dragRef = useRef<{ button: "left" | "middle" | "right"; row: number; col: number } | null>(
+    null,
+  );
+  const wheelRef = useRef(new WheelAccumulator());
+
+  const report = reporter(onError);
 
   useEffect(() => {
+    const container = containerRef.current;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d") as DrawContext | null | undefined;
-    if (!canvas || !ctx) {
+    if (!container || !canvas || !ctx) {
       return;
     }
     const buffer = new GridBuffer();
-    const metrics: CellMetrics = measureCell(ctx, DEFAULT_FONT);
+    bufferRef.current = buffer;
+    let metrics = measureCell(ctx, DEFAULT_FONT);
+    metricsRef.current = metrics;
     const colors = themeColors(canvas);
+    let requested = { cols: 0, rows: 0 };
     let active = true;
-    backend
-      .attach((frame) => {
-        if (!active) {
-          return;
-        }
-        const damage = buffer.apply(frame);
-        const ratio = window.devicePixelRatio || 1;
-        if (damage.all) {
-          const size = gridPixelSize(buffer, metrics);
-          canvas.width = Math.ceil(size.width * ratio);
-          canvas.height = Math.ceil(size.height * ratio);
-          canvas.style.width = `${size.width}px`;
-          canvas.style.height = `${size.height}px`;
-        }
-        render(ctx, buffer, damage, metrics, colors, ratio);
-        if (damage.all && containerRef.current) {
-          // Fill the area around the grid with Neovim's background.
-          containerRef.current.style.background = backgroundColor(buffer, colors);
-        }
-      })
-      .catch((err: unknown) => onError(`cannot attach editor: ${describeError(err)}`));
+    const report = reporter(onError);
+
+    const requestResize = () => {
+      const size = gridSizeFor(container.clientWidth, container.clientHeight, metrics);
+      if (!active || !size || (size.cols === requested.cols && size.rows === requested.rows)) {
+        return;
+      }
+      requested = size;
+      backend.resize(size.cols, size.rows).catch(report("cannot resize editor"));
+    };
+
+    const onFrame = (frame: GridFrame) => {
+      if (!active) {
+        return;
+      }
+      if (frame.font) {
+        metrics = measureCell(ctx, fontSpecFrom(frame.font));
+        metricsRef.current = metrics;
+      }
+      let damage = buffer.apply(frame);
+      if (frame.font) {
+        // New cell size: everything moves.
+        damage = { all: true };
+      }
+      const ratio = window.devicePixelRatio || 1;
+      if (damage.all) {
+        const size = gridPixelSize(buffer, metrics);
+        canvas.width = Math.ceil(size.width * ratio);
+        canvas.height = Math.ceil(size.height * ratio);
+        canvas.style.width = `${size.width}px`;
+        canvas.style.height = `${size.height}px`;
+        // Fill the area around the grid with Neovim's background.
+        container.style.background = backgroundColor(buffer, colors);
+      }
+      render(ctx, buffer, damage, metrics, colors, ratio);
+      const input = inputRef.current;
+      if (input) {
+        input.style.left = `${buffer.cursor.col * metrics.width}px`;
+        input.style.top = `${buffer.cursor.row * metrics.height}px`;
+      }
+      if (frame.font) {
+        requestResize();
+      }
+    };
+
+    backend.attach(onFrame).then(requestResize).catch(report("cannot attach editor"));
+    const observer = new ResizeObserver(requestResize);
+    observer.observe(container);
     inputRef.current?.focus();
     return () => {
       active = false;
+      observer.disconnect();
     };
   }, [backend, onError]);
 
+  const send = (keys: string) => {
+    backend.input(keys).catch(report("cannot send input"));
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    justComposedRef.current = false;
     const keys = toNvimKey(
       {
         key: event.key,
@@ -93,27 +171,124 @@ export function EditorCanvas({
         metaKey: event.metaKey,
         shiftKey: event.shiftKey,
         altGraph: event.getModifierState?.("AltGraph"),
-        isComposing: event.nativeEvent.isComposing,
+        isComposing: event.nativeEvent.isComposing || composingRef.current,
       },
       isMac,
     );
     if (keys === null) {
+      // Dead keys and IME: the text arrives via composition / input events.
       return;
     }
     event.preventDefault();
-    backend
-      .input(keys)
-      .catch((err: unknown) => onError(`cannot send input: ${describeError(err)}`));
+    send(keys);
+  };
+
+  const onCompositionStart = () => {
+    composingRef.current = true;
+  };
+
+  const onCompositionEnd = (event: CompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = false;
+    justComposedRef.current = true;
+    event.currentTarget.value = "";
+    if (event.data) {
+      send(escapeText(event.data));
+    }
+  };
+
+  /** Text the browser inserted itself (e.g. dead-key results). */
+  const onInput = (event: FormEvent<HTMLTextAreaElement>) => {
+    const native = event.nativeEvent as InputEvent;
+    if (composingRef.current || native.isComposing) {
+      return;
+    }
+    const text = event.currentTarget.value;
+    event.currentTarget.value = "";
+    if (justComposedRef.current) {
+      // Some engines insert the composed text again after compositionend.
+      justComposedRef.current = false;
+      return;
+    }
+    if (text) {
+      send(escapeText(text));
+    }
+  };
+
+  const cellOf = (event: { clientX: number; clientY: number }) => {
+    const canvas = canvasRef.current;
+    const metrics = metricsRef.current;
+    if (!canvas || !metrics) {
+      return null;
+    }
+    const rect = canvas.getBoundingClientRect();
+    return cellAt(event.clientX - rect.left, event.clientY - rect.top, metrics, bufferRef.current);
+  };
+
+  const mouse = (input: MouseInput) => {
+    backend.mouse(input).catch(report("cannot send mouse event"));
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    inputRef.current?.focus();
+    const button = buttonName(event.button);
+    const cell = cellOf(event);
+    if (!button || !cell) {
+      return;
+    }
+    dragRef.current = { button, ...cell };
+    mouse({ button, action: "press", modifier: modifierString(event), ...cell });
+    try {
+      // Keep receiving moves/release when the pointer leaves the pane mid-drag.
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Not an active pointer (e.g. synthetic events): dragging still works inside.
+    }
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    const cell = cellOf(event);
+    if (!drag || !cell || (cell.row === drag.row && cell.col === drag.col)) {
+      return;
+    }
+    dragRef.current = { ...drag, ...cell };
+    mouse({ button: drag.button, action: "drag", modifier: modifierString(event), ...cell });
+  };
+
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) {
+      return;
+    }
+    dragRef.current = null;
+    const cell = cellOf(event) ?? drag;
+    mouse({ button: drag.button, action: "release", modifier: modifierString(event), ...cell });
+  };
+
+  const onWheel = (event: WheelEvent<HTMLDivElement>) => {
+    const metrics = metricsRef.current;
+    const cell = cellOf(event);
+    if (!metrics || !cell) {
+      return;
+    }
+    const modifier = modifierString(event);
+    for (const action of wheelRef.current.add(event, metrics)) {
+      mouse({ button: "wheel", action, modifier, ...cell });
+    }
   };
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: clicks only move focus to the input
-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard input goes to the textarea
+    // biome-ignore lint/a11y/noStaticElementInteractions: pointer input goes to Neovim; keyboard input arrives through the textarea
     <div
       ref={containerRef}
       className="editor-canvas"
       data-testid="editor-container"
-      onClick={() => inputRef.current?.focus()}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onWheel={onWheel}
+      onContextMenu={(event) => event.preventDefault()}
     >
       <canvas ref={canvasRef} data-testid="editor-canvas" />
       <textarea
@@ -125,6 +300,9 @@ export function EditorCanvas({
         autoCorrect="off"
         spellCheck={false}
         onKeyDown={onKeyDown}
+        onCompositionStart={onCompositionStart}
+        onCompositionEnd={onCompositionEnd}
+        onInput={onInput}
       />
     </div>
   );

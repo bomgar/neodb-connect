@@ -9,7 +9,7 @@ export function textFrame(
     reset?: boolean;
     cursor?: Partial<GridCursor>;
     hl?: number;
-  } & Partial<Pick<GridFrame, "defaultColors" | "highlights">> = {},
+  } & Partial<Pick<GridFrame, "defaultColors" | "highlights" | "font">> = {},
 ): GridFrame {
   const width = opts.width ?? Math.max(1, ...lines.map((l) => l.length));
   return {
@@ -19,6 +19,7 @@ export function textFrame(
     cursor: { ...INITIAL_CURSOR, ...opts.cursor },
     defaultColors: opts.defaultColors ?? null,
     highlights: opts.highlights ?? [],
+    font: opts.font ?? null,
     rows: lines.map((line, row) => ({
       row,
       runs: [{ col: 0, hl: opts.hl ?? 0, cells: [...line.padEnd(width)] }],

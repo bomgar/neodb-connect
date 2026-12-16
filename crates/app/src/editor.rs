@@ -6,7 +6,7 @@ use neodb_nvim::grid::{Frame, Grid};
 use neodb_nvim::session::{LaunchOptions, Session};
 use neodb_nvim::ui::RedrawHandler;
 use neodb_nvim::version;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -128,6 +128,46 @@ impl Default for Editor {
 /// Neovim is not running, so input cannot be delivered.
 pub const NOT_RUNNING: &str = "neovim is not running";
 
+/// A mouse event from the frontend, for `nvim_input_mouse`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MouseInput {
+    /// `left`, `right`, `middle`, `wheel` (or `move`).
+    pub button: String,
+    /// `press`, `drag`, `release`; for the wheel `up`, `down`, `left`, `right`.
+    pub action: String,
+    /// Modifier letters, e.g. `CS` for Ctrl+Shift.
+    pub modifier: String,
+    pub row: u16,
+    pub col: u16,
+}
+
+impl MouseInput {
+    /// Checks the combination against what Neovim accepts.
+    ///
+    /// # Errors
+    ///
+    /// Describes the invalid field.
+    pub fn validate(&self) -> Result<(), String> {
+        let actions: &[&str] = match self.button.as_str() {
+            "left" | "right" | "middle" => &["press", "drag", "release"],
+            "wheel" => &["up", "down", "left", "right"],
+            "move" => &[""],
+            other => return Err(format!("invalid mouse button {other:?}")),
+        };
+        if !actions.contains(&self.action.as_str()) {
+            return Err(format!(
+                "invalid action {:?} for mouse button {:?}",
+                self.action, self.button
+            ));
+        }
+        if !self.modifier.chars().all(|c| "CSAD".contains(c)) {
+            return Err(format!("invalid mouse modifier {:?}", self.modifier));
+        }
+        Ok(())
+    }
+}
+
 impl Editor {
     /// The latest status.
     ///
@@ -213,17 +253,55 @@ impl Editor {
     ///
     /// [`NOT_RUNNING`] without a session, or the RPC error.
     pub async fn input(&self, keys: &str) -> Result<(), String> {
-        let nvim = self
-            .session
-            .lock()
-            .await
-            .as_ref()
-            .map(|s| s.nvim.clone())
-            .ok_or_else(|| NOT_RUNNING.to_owned())?;
+        let nvim = self.nvim().await?;
         nvim.input(keys)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// Asks Neovim to resize the grid (in cells).
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_RUNNING`] without a session, or the RPC error.
+    pub async fn resize(&self, width: u16, height: u16) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Err(format!("invalid grid size {width}x{height}"));
+        }
+        let nvim = self.nvim().await?;
+        nvim.ui_try_resize(i64::from(width), i64::from(height))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Sends a mouse event to Neovim.
+    ///
+    /// # Errors
+    ///
+    /// An invalid event, [`NOT_RUNNING`] without a session, or the RPC error.
+    pub async fn mouse(&self, event: &MouseInput) -> Result<(), String> {
+        event.validate()?;
+        let nvim = self.nvim().await?;
+        nvim.input_mouse(
+            &event.button,
+            &event.action,
+            &event.modifier,
+            0,
+            i64::from(event.row),
+            i64::from(event.col),
+        )
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    async fn nvim(&self) -> Result<neodb_nvim::session::Nvim, String> {
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| s.nvim.clone())
+            .ok_or_else(|| NOT_RUNNING.to_owned())
     }
 }
 
@@ -338,6 +416,88 @@ mod tests {
     async fn input_without_session_fails() {
         let editor = Editor::default();
         assert_eq!(editor.input("i").await, Err(NOT_RUNNING.to_owned()));
+        assert_eq!(editor.resize(80, 24).await, Err(NOT_RUNNING.to_owned()));
+        assert_eq!(
+            editor.mouse(&mouse("left", "press", "")).await,
+            Err(NOT_RUNNING.to_owned())
+        );
+    }
+
+    fn mouse(button: &str, action: &str, modifier: &str) -> MouseInput {
+        MouseInput {
+            button: button.into(),
+            action: action.into(),
+            modifier: modifier.into(),
+            row: 1,
+            col: 2,
+        }
+    }
+
+    #[test]
+    fn mouse_input_validation() {
+        for ok in [
+            mouse("left", "press", ""),
+            mouse("right", "drag", "CS"),
+            mouse("middle", "release", "AD"),
+            mouse("wheel", "down", "C"),
+            mouse("wheel", "left", ""),
+            mouse("move", "", ""),
+        ] {
+            assert_eq!(ok.validate(), Ok(()), "{ok:?}");
+        }
+        assert!(
+            mouse("x1", "press", "")
+                .validate()
+                .unwrap_err()
+                .contains("button")
+        );
+        assert!(
+            mouse("left", "up", "")
+                .validate()
+                .unwrap_err()
+                .contains("action")
+        );
+        assert!(
+            mouse("wheel", "press", "")
+                .validate()
+                .unwrap_err()
+                .contains("action")
+        );
+        assert!(
+            mouse("left", "press", "X")
+                .validate()
+                .unwrap_err()
+                .contains("modifier")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_requests_before_needing_neovim() {
+        let editor = Editor::default();
+        assert!(
+            editor
+                .resize(0, 24)
+                .await
+                .unwrap_err()
+                .contains("invalid grid size")
+        );
+        assert!(
+            editor
+                .mouse(&mouse("x", "press", ""))
+                .await
+                .unwrap_err()
+                .contains("button")
+        );
+    }
+
+    #[test]
+    fn mouse_input_deserializes_from_frontend() {
+        let event: MouseInput = serde_json::from_str(
+            r#"{"button":"wheel","action":"up","modifier":"","row":3,"col":4}"#,
+        )
+        .unwrap();
+        assert_eq!(event.button, "wheel");
+        assert_eq!((event.row, event.col), (3, 4));
     }
 
     #[tokio::test]
@@ -353,6 +513,9 @@ mod tests {
         let (sink, received) = recording_sink();
         editor.attach(sink).unwrap();
         editor.input("ihi<Esc>").await.unwrap();
+        editor.resize(100, 30).await.unwrap();
+        editor.mouse(&mouse("left", "press", "")).await.unwrap();
+        editor.mouse(&mouse("left", "release", "")).await.unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
@@ -368,7 +531,12 @@ mod tests {
                             == "hi"
                 })
             });
-            if shown {
+            let resized = received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|f| f.width == 100 && f.height == 30);
+            if shown && resized {
                 break;
             }
             assert!(

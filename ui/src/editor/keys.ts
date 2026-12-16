@@ -75,3 +75,8 @@ export function toNvimKey(e: KeyLike, isMac = false): string | null {
   const name = e.key === "<" ? "lt" : e.key === " " ? "Space" : e.key;
   return `<${mods}${name}>`;
 }
+
+/** Escapes typed text for `nvim_input` (only `<` is special). */
+export function escapeText(text: string): string {
+  return text.replaceAll("<", "<lt>");
+}

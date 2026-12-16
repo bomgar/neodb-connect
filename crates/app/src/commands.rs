@@ -1,7 +1,7 @@
 //! Tauri commands callable from the frontend. Keep these as thin wrappers around
 //! tested functions.
 
-use crate::editor::{Editor, EditorStatus};
+use crate::editor::{Editor, EditorStatus, MouseInput};
 use crate::workspace::WorkspaceInfo;
 use neodb_nvim::grid::Frame;
 use serde::Deserialize;
@@ -68,6 +68,33 @@ pub fn editor_attach(
 #[tauri::command]
 pub async fn editor_input(editor: tauri::State<'_, Editor>, keys: String) -> Result<(), String> {
     editor.input(&keys).await
+}
+
+/// Asks Neovim to resize its grid to the given size in cells.
+///
+/// # Errors
+///
+/// If the size is invalid or Neovim is not running.
+#[tauri::command]
+pub async fn editor_resize(
+    editor: tauri::State<'_, Editor>,
+    width: u16,
+    height: u16,
+) -> Result<(), String> {
+    editor.resize(width, height).await
+}
+
+/// Sends a mouse event (cell coordinates) to Neovim.
+///
+/// # Errors
+///
+/// If the event is invalid or Neovim is not running.
+#[tauri::command]
+pub async fn editor_mouse(
+    editor: tauri::State<'_, Editor>,
+    event: MouseInput,
+) -> Result<(), String> {
+    editor.mouse(&event).await
 }
 
 /// Forwards a frontend log message (e.g. an uncaught error) to the backend log.

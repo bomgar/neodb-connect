@@ -13,6 +13,19 @@ if (!("ResizeObserver" in globalThis)) {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 }
 
+// jsdom has no PointerEvent; without it fireEvent.pointer* creates plain Events
+// that lack button and coordinates.
+if (!("PointerEvent" in globalThis)) {
+  class PointerEventStub extends MouseEvent {
+    readonly pointerId: number;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 1;
+    }
+  }
+  globalThis.PointerEvent = PointerEventStub as unknown as typeof PointerEvent;
+}
+
 afterEach(() => {
   cleanup();
 });

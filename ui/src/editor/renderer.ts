@@ -12,9 +12,11 @@ export type DrawContext = {
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
 };
 
-export type FontSpec = { family: string; size: number };
+/** A CSS font family list, a size in CSS pixels and extra line spacing. */
+export type FontSpec = { family: string; size: number; linespace: number };
 
-export type CellMetrics = { width: number; height: number; font: string };
+/** Cell size in CSS pixels, the CSS font, and the text offset within a cell. */
+export type CellMetrics = { width: number; height: number; font: string; textY: number };
 
 /** App theme colors used until Neovim reports its default colors. */
 export type ThemeColors = { foreground: string; background: string };
@@ -22,6 +24,7 @@ export type ThemeColors = { foreground: string; background: string };
 export const DEFAULT_FONT: FontSpec = {
   family: 'ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", Menlo, monospace',
   size: 14,
+  linespace: 0,
 };
 
 /** Measures one cell of the given monospace font. */
@@ -29,7 +32,13 @@ export function measureCell(ctx: DrawContext, font: FontSpec): CellMetrics {
   const css = `${font.size}px ${font.family}`;
   ctx.font = css;
   const width = ctx.measureText("M").width;
-  return { width, height: Math.ceil(font.size * 1.3), font: css };
+  const linespace = Math.max(0, Math.round(font.linespace));
+  return {
+    width,
+    height: Math.ceil(font.size * 1.3) + linespace,
+    font: css,
+    textY: Math.floor(linespace / 2),
+  };
 }
 
 /** Pixel size of the whole grid. */
@@ -113,12 +122,12 @@ function drawUnderline(
 function drawCells(ctx: DrawContext, cells: string[], col: number, y: number, m: CellMetrics) {
   if (isPlainAscii(cells)) {
     // Monospace ASCII: one call per run keeps glyphs on the cell grid.
-    ctx.fillText(cells.join(""), col * m.width, y);
+    ctx.fillText(cells.join(""), col * m.width, y + m.textY);
     return;
   }
   cells.forEach((cell, i) => {
     if (cell !== "" && cell !== " ") {
-      ctx.fillText(cell, (col + i) * m.width, y);
+      ctx.fillText(cell, (col + i) * m.width, y + m.textY);
     }
   });
 }
@@ -189,7 +198,7 @@ function drawCursor(ctx: DrawContext, buffer: GridBuffer, m: CellMetrics, theme:
       ctx.fillRect(x, y, m.width, m.height);
       ctx.font = fontFor(cellAttrs, m);
       ctx.fillStyle = colors.text;
-      ctx.fillText(cell.text, x, y);
+      ctx.fillText(cell.text, x, y + m.textY);
       return;
   }
 }

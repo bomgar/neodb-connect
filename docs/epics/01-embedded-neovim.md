@@ -56,9 +56,9 @@ Out:
 
 ## Progress
 - [x] Slice 1 — Process skeleton
-- [x] Slice 2 — Text on screen (fixed 80×24 until slice 4)
+- [x] Slice 2 — Text on screen
 - [x] Slice 3 — Highlights, cursor, modes (no cursor blinking yet)
-- [ ] Slice 4 — Mouse, resize, fonts
+- [x] Slice 4 — Mouse, resize, fonts
 - [ ] Slice 5 — Exit & polish
 
 ## Validation
@@ -104,6 +104,17 @@ Out:
   (shape, percentage, attr id, hidden while busy). Any style change redraws the
   whole grid. Decorations use a highlight's explicit `special` color, otherwise the
   text color — like Neovim's TUI (the default special color is red).
+- Sizing: the frontend observes the pane, computes whole cells and calls
+  `nvim_ui_try_resize` when the cell count changes (also after font changes).
+- Font: `guifont` families (`_` / `\ ` = space) and `:h<size>` in points (× 4/3 →
+  CSS px, like terminals); other `guifont` flags are ignored. `linespace` adds
+  pixels per row.
+- Mouse via pointer events (captured during drags) → `nvim_input_mouse` with cell
+  coordinates; wheel deltas are accumulated so trackpad pixels become whole steps.
+- IME / dead keys: keydown handles plain keys; composed text comes from
+  `compositionend` or the textarea's `input` event (guarded against engines that
+  repeat the text after composition). The hidden textarea follows the cursor so
+  IME candidates appear in place.
 - Key translation in the frontend (`editor/keys.ts`): AltGr counts as plain text
   (German layouts), macOS Option types characters for printable keys.
 - Tests start a real headless Neovim with isolated `XDG_*` dirs; CI installs the

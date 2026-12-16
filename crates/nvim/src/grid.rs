@@ -2,7 +2,7 @@
 //! rows that changed since the last flush.
 
 use crate::redraw::{LineCell, RedrawEvent};
-use crate::style::{CursorShape, DefaultColors, HlAttrs, ModeInfo};
+use crate::style::{CursorShape, DefaultColors, FontSettings, HlAttrs, ModeInfo, parse_guifont};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,7 +66,7 @@ pub struct Highlight {
 }
 
 /// What the frontend needs to update its copy of the grid.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Frame {
     pub width: u16,
@@ -79,6 +79,8 @@ pub struct Frame {
     pub default_colors: Option<DefaultColors>,
     /// Highlight definitions added or changed (all of them in snapshots).
     pub highlights: Vec<Highlight>,
+    /// Present when `guifont` / `linespace` changed (always in snapshots).
+    pub font: Option<FontSettings>,
 }
 
 /// The main grid's state.
@@ -96,6 +98,8 @@ pub struct Grid {
     default_colors: DefaultColors,
     default_colors_changed: bool,
     modes: CursorModes,
+    font: FontSettings,
+    font_changed: bool,
 }
 
 /// Mode information that determines the cursor style.
@@ -266,6 +270,14 @@ impl Grid {
                 self.modes.modes.clone_from(modes);
             }
             RedrawEvent::ModeChange { mode_idx, .. } => self.modes.current = to_usize(mode_idx),
+            RedrawEvent::GuiFont(ref raw) => {
+                (self.font.families, self.font.size) = parse_guifont(raw);
+                self.font_changed = true;
+            }
+            RedrawEvent::LineSpace(linespace) => {
+                self.font.linespace = linespace;
+                self.font_changed = true;
+            }
             RedrawEvent::BusyStart => self.modes.busy = true,
             RedrawEvent::BusyStop => self.modes.busy = false,
             RedrawEvent::Flush => return Some(self.take_frame()),
@@ -332,6 +344,7 @@ impl Grid {
             cursor: self.cursor(),
             default_colors: None,
             highlights: Vec::new(),
+            font: None,
         }
     }
 
@@ -345,6 +358,9 @@ impl Grid {
         if std::mem::take(&mut self.default_colors_changed) {
             frame.default_colors = Some(self.default_colors);
         }
+        if std::mem::take(&mut self.font_changed) {
+            frame.font = Some(self.font.clone());
+        }
         frame
     }
 
@@ -354,6 +370,7 @@ impl Grid {
         let mut frame = self.frame_for(0..self.height, true);
         frame.highlights = self.highlights_for(self.highlights.keys().copied());
         frame.default_colors = Some(self.default_colors);
+        frame.font = Some(self.font.clone());
         frame
     }
 }
@@ -680,5 +697,19 @@ mod tests {
             [1, 2]
         );
         assert_eq!(snap.default_colors, Some(DefaultColors::default()));
+    }
+
+    #[test]
+    fn frames_carry_font_changes_once_and_snapshots_always() {
+        let mut g = resized(1, 1);
+        g.take_frame();
+        g.apply(&RedrawEvent::GuiFont("Fira_Code:h13".into()));
+        g.apply(&RedrawEvent::LineSpace(2));
+        let font = g.take_frame().font.expect("font in frame");
+        assert_eq!(font.families, ["Fira Code"]);
+        assert_eq!(font.size, Some(13.0));
+        assert_eq!(font.linespace, 2);
+        assert_eq!(g.take_frame().font, None);
+        assert_eq!(g.snapshot().font, Some(font));
     }
 }

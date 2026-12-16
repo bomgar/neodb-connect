@@ -111,6 +111,28 @@ export type GridFrame = {
   defaultColors: DefaultColors | null;
   /** Added or changed highlight definitions. */
   highlights: { id: number; attrs: HlAttrs }[];
+  /** Present when `guifont` / `linespace` changed. */
+  font: FontSettings | null;
+};
+
+/** Mirrors `style::FontSettings`. */
+export type FontSettings = {
+  /** Families in preference order; empty means the app default. */
+  families: string[];
+  /** Size in points, if set in `guifont`. */
+  size: number | null;
+  /** Extra pixels between lines. */
+  linespace: number;
+};
+
+/** A mouse event for `nvim_input_mouse`. Mirrors `editor::MouseInput`. */
+export type MouseInput = {
+  button: "left" | "right" | "middle" | "wheel";
+  action: "press" | "drag" | "release" | "up" | "down" | "left" | "right";
+  /** Modifier letters, e.g. "CS" for Ctrl+Shift. */
+  modifier: string;
+  row: number;
+  col: number;
 };
 
 /** Attaches the grid renderer: receives a snapshot first, then every frame. */
@@ -123,4 +145,14 @@ export function attachEditor(onFrame: (frame: GridFrame) => void): Promise<void>
 /** Sends keys in Neovim notation (e.g. `<C-w>`). */
 export function sendEditorInput(keys: string): Promise<void> {
   return invoke<void>("editor_input", { keys });
+}
+
+/** Asks Neovim to resize its grid (in cells). */
+export function resizeEditor(width: number, height: number): Promise<void> {
+  return invoke<void>("editor_resize", { width, height });
+}
+
+/** Sends a mouse event to Neovim. */
+export function sendEditorMouse(event: MouseInput): Promise<void> {
+  return invoke<void>("editor_mouse", { event });
 }

@@ -61,6 +61,10 @@ pub enum RedrawEvent {
     },
     BusyStart,
     BusyStop,
+    /// `option_set` for `guifont`.
+    GuiFont(String),
+    /// `option_set` for `linespace`.
+    LineSpace(i64),
     Flush,
     /// An event we do not handle (yet), by name.
     Unknown(String),
@@ -164,6 +168,14 @@ fn parse_one(name: &str, a: &Value) -> Option<RedrawEvent> {
             RedrawEvent::ModeChange {
                 mode: mode.as_str()?.to_owned(),
                 mode_idx: u(mode_idx)?,
+            }
+        }
+        "option_set" => {
+            let [name, value] = args(a)?;
+            match name.as_str()? {
+                "guifont" => RedrawEvent::GuiFont(value.as_str()?.to_owned()),
+                "linespace" => RedrawEvent::LineSpace(value.as_i64()?),
+                other => RedrawEvent::Unknown(format!("option_set:{other}")),
             }
         }
         "busy_start" => RedrawEvent::BusyStart,
@@ -436,5 +448,28 @@ mod tests {
         let (events, malformed) = parse_redraw(&batches);
         assert_eq!(malformed, 7);
         assert_eq!(events, vec![RedrawEvent::GridClear { grid: 1 }]);
+    }
+
+    #[test]
+    fn parses_ui_options() {
+        let batches = vec![batch(
+            "option_set",
+            vec![
+                arr(vec![v("guifont"), v("Mono:h12")]),
+                arr(vec![v("linespace"), v(2)]),
+                arr(vec![v("arabicshape"), v(true)]),
+                arr(vec![v("guifont"), v(3)]),
+            ],
+        )];
+        let (events, malformed) = parse_redraw(&batches);
+        assert_eq!(malformed, 1);
+        assert_eq!(
+            events,
+            vec![
+                RedrawEvent::GuiFont("Mono:h12".into()),
+                RedrawEvent::LineSpace(2),
+                RedrawEvent::Unknown("option_set:arabicshape".into()),
+            ]
+        );
     }
 }

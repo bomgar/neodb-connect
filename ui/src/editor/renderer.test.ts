@@ -58,7 +58,7 @@ describe("colors", () => {
   });
 
   it("builds fonts with style prefixes", () => {
-    const m = { width: 8, height: 18, font: "14px mono" };
+    const m = { width: 8, height: 18, font: "14px mono", textY: 0 };
     expect(fontFor({}, m)).toBe("14px mono");
     expect(fontFor({ bold: true, italic: true }, m)).toBe("italic bold 14px mono");
   });
@@ -67,8 +67,12 @@ describe("colors", () => {
 describe("renderer", () => {
   it("measures a cell and the grid", () => {
     const ctx = fakeContext();
-    const m = measureCell(ctx, { family: "mono", size: 10 });
-    expect(m).toEqual({ width: 8, height: 13, font: "10px mono" });
+    const m = measureCell(ctx, { family: "mono", size: 10, linespace: 0 });
+    expect(m).toEqual({ width: 8, height: 13, font: "10px mono", textY: 0 });
+    expect(measureCell(ctx, { family: "mono", size: 10, linespace: 5 })).toMatchObject({
+      height: 18,
+      textY: 2,
+    });
     const buffer = new GridBuffer();
     buffer.apply(textFrame(["abc", "def"]));
     expect(gridPixelSize(buffer, m)).toEqual({ width: 24, height: 26 });

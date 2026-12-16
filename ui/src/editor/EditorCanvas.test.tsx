@@ -1,38 +1,61 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GridFrame } from "../backend";
+import type { GridFrame, MouseInput } from "../backend";
 import { fakeContext, texts } from "../test/fakeCanvas";
 import { textFrame } from "../test/frames";
 import { type EditorBackend, EditorCanvas } from "./EditorCanvas";
 
 let ctx: ReturnType<typeof fakeContext>;
+let paneSize = { width: 0, height: 0 };
+let resizeCallbacks: (() => void)[] = [];
 
 beforeEach(() => {
   ctx = fakeContext();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () => ctx as unknown as CanvasRenderingContext2D,
   );
+  paneSize = { width: 0, height: 0 };
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => paneSize.width);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => paneSize.height);
+  resizeCallbacks = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function fakeBackend() {
   let onFrame: ((frame: GridFrame) => void) | undefined;
   const input = vi.fn<(keys: string) => Promise<void>>().mockResolvedValue(undefined);
+  const resize = vi
+    .fn<(cols: number, rows: number) => Promise<void>>()
+    .mockResolvedValue(undefined);
+  const mouse = vi.fn<(event: MouseInput) => Promise<void>>().mockResolvedValue(undefined);
   const backend: EditorBackend = {
     attach: (handler) => {
       onFrame = handler;
       return Promise.resolve();
     },
     input,
+    resize,
+    mouse,
   };
-  return { backend, input, push: (frame: GridFrame) => onFrame?.(frame) };
+  return { backend, input, resize, mouse, push: (frame: GridFrame) => onFrame?.(frame) };
 }
 
 describe("EditorCanvas", () => {
-  it("draws frames and sizes the canvas to the grid", async () => {
+  it("draws frames, sizes the canvas and follows Neovim's background", async () => {
     const fake = fakeBackend();
     render(<EditorCanvas backend={fake.backend} />);
     act(() => fake.push(textFrame(["hello", "world"])));
@@ -50,39 +73,197 @@ describe("EditorCanvas", () => {
     await waitFor(() => expect(screen.getByLabelText("Editor input")).toHaveFocus());
   });
 
-  it("sends translated keys and ignores bare modifiers", () => {
+  it("moves the hidden input to the cursor for IME placement", () => {
     const fake = fakeBackend();
     render(<EditorCanvas backend={fake.backend} />);
+    act(() => fake.push(textFrame(["abc", "def"], { cursor: { row: 1, col: 2 } })));
     const input = screen.getByLabelText("Editor input");
-    fireEvent.keyDown(input, { key: "i" });
-    fireEvent.keyDown(input, { key: "Escape" });
-    fireEvent.keyDown(input, { key: "w", ctrlKey: true });
-    fireEvent.keyDown(input, { key: "Shift", shiftKey: true });
-    expect(fake.input.mock.calls.map((c) => c[0])).toEqual(["i", "<Esc>", "<C-w>"]);
+    expect(input.style.left).toBe("16px");
+    expect(input.style.top).toBe("19px");
   });
 
-  it("refocuses the input when clicked", () => {
-    const fake = fakeBackend();
-    render(<EditorCanvas backend={fake.backend} />);
-    const input = screen.getByLabelText("Editor input");
-    input.blur();
-    fireEvent.click(screen.getByTestId("editor-canvas"));
-    expect(input).toHaveFocus();
+  describe("sizing", () => {
+    it("requests a grid size that fits the pane once attached", async () => {
+      paneSize = { width: 800, height: 380 };
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      await waitFor(() => expect(fake.resize).toHaveBeenCalledWith(100, 20));
+    });
+
+    it("re-requests on pane resize only when the cell count changes", async () => {
+      paneSize = { width: 800, height: 380 };
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      await waitFor(() => expect(fake.resize).toHaveBeenCalledTimes(1));
+      paneSize = { width: 805, height: 385 };
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      expect(fake.resize).toHaveBeenCalledTimes(1);
+      paneSize = { width: 400, height: 380 };
+      act(() => {
+        for (const cb of resizeCallbacks) cb();
+      });
+      expect(fake.resize).toHaveBeenLastCalledWith(50, 20);
+    });
+
+    it("skips sizing while the pane has no size", async () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      await act(async () => {});
+      expect(fake.resize).not.toHaveBeenCalled();
+    });
+
+    it("re-measures and resizes when Neovim's font changes", async () => {
+      paneSize = { width: 800, height: 380 };
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      await waitFor(() => expect(fake.resize).toHaveBeenCalledWith(100, 20));
+      // h18 = 24px font → cells 32px high (fake glyphs stay 8px wide).
+      act(() =>
+        fake.push(
+          textFrame(["x"], { reset: false, font: { families: ["Mono"], size: 18, linespace: 0 } }),
+        ),
+      );
+      expect(fake.resize).toHaveBeenLastCalledWith(100, 11);
+      expect(ctx.font).toContain('"Mono"');
+    });
   });
 
-  it("reports attach and input failures", async () => {
+  describe("keyboard", () => {
+    it("sends translated keys and ignores bare modifiers", () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      const input = screen.getByLabelText("Editor input");
+      fireEvent.keyDown(input, { key: "i" });
+      fireEvent.keyDown(input, { key: "Escape" });
+      fireEvent.keyDown(input, { key: "w", ctrlKey: true });
+      fireEvent.keyDown(input, { key: "Shift", shiftKey: true });
+      expect(fake.input.mock.calls.map((c) => c[0])).toEqual(["i", "<Esc>", "<C-w>"]);
+    });
+
+    it("sends text produced by dead keys via input events", () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      const input = screen.getByLabelText("Editor input") as HTMLTextAreaElement;
+      fireEvent.keyDown(input, { key: "Dead" });
+      fireEvent.input(input, { target: { value: "ê" } });
+      expect(fake.input.mock.calls.map((c) => c[0])).toEqual(["ê"]);
+      expect(input.value).toBe("");
+    });
+
+    it("sends IME compositions once, escaped", () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      const input = screen.getByLabelText("Editor input") as HTMLTextAreaElement;
+      fireEvent.compositionStart(input);
+      fireEvent.keyDown(input, { key: "a" });
+      fireEvent.input(input, { target: { value: "あ" } });
+      fireEvent.compositionEnd(input, { data: "<あ" });
+      // Some engines repeat the text in an input event after compositionend.
+      fireEvent.input(input, { target: { value: "<あ" } });
+      fireEvent.compositionStart(input);
+      fireEvent.compositionEnd(input, { data: "" });
+      expect(fake.input.mock.calls.map((c) => c[0])).toEqual(["<lt>あ"]);
+    });
+
+    it("ignores empty input events", () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      fireEvent.input(screen.getByLabelText("Editor input"), { target: { value: "" } });
+      expect(fake.input).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("mouse", () => {
+    function setupMouse() {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      act(() => fake.push(textFrame(["0123456789", "0123456789", "0123456789"])));
+      const container = screen.getByTestId("editor-container");
+      return { fake, container };
+    }
+
+    it("sends press, drag (on cell change only) and release with modifiers", () => {
+      const { fake, container } = setupMouse();
+      fireEvent.pointerDown(container, { button: 0, clientX: 17, clientY: 20, ctrlKey: true });
+      fireEvent.pointerMove(container, { clientX: 18, clientY: 22 });
+      fireEvent.pointerMove(container, { clientX: 33, clientY: 40 });
+      fireEvent.pointerUp(container, { clientX: 33, clientY: 40 });
+      fireEvent.pointerMove(container, { clientX: 50, clientY: 40 });
+      expect(fake.mouse.mock.calls.map((c) => c[0])).toEqual([
+        { button: "left", action: "press", modifier: "C", row: 1, col: 2 },
+        { button: "left", action: "drag", modifier: "", row: 2, col: 4 },
+        { button: "left", action: "release", modifier: "", row: 2, col: 4 },
+      ]);
+      expect(screen.getByLabelText("Editor input")).toHaveFocus();
+    });
+
+    it("ignores unknown buttons and stray releases", () => {
+      const { fake, container } = setupMouse();
+      fireEvent.pointerDown(container, { button: 4, clientX: 1, clientY: 1 });
+      fireEvent.pointerUp(container, { clientX: 1, clientY: 1 });
+      expect(fake.mouse).not.toHaveBeenCalled();
+    });
+
+    it("turns wheel deltas into scroll steps at the pointer's cell", () => {
+      const { fake, container } = setupMouse();
+      fireEvent.wheel(container, {
+        deltaY: 3,
+        deltaMode: 1,
+        clientX: 9,
+        clientY: 0,
+        shiftKey: true,
+      });
+      expect(fake.mouse.mock.calls.map((c) => c[0])).toEqual(
+        Array(3).fill({ button: "wheel", action: "down", modifier: "S", row: 0, col: 1 }),
+      );
+    });
+
+    it("suppresses the context menu", () => {
+      const { container } = setupMouse();
+      expect(fireEvent.contextMenu(container)).toBe(false);
+    });
+  });
+
+  it("reports attach, input, resize and mouse failures", async () => {
+    paneSize = { width: 800, height: 380 };
     const onError = vi.fn();
+    let onFrame: ((frame: GridFrame) => void) | undefined;
     const backend: EditorBackend = {
-      attach: () => Promise.reject("no channel"),
+      attach: (handler) => {
+        onFrame = handler;
+        return Promise.resolve();
+      },
       input: () => Promise.reject("not running"),
+      resize: () => Promise.reject("too big"),
+      mouse: () => Promise.reject("no mouse"),
     };
     render(<EditorCanvas backend={backend} onError={onError} />);
+    act(() => onFrame?.(textFrame(["ab"])));
     fireEvent.keyDown(screen.getByLabelText("Editor input"), { key: "x" });
-    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    fireEvent.pointerDown(screen.getByTestId("editor-container"), {
+      button: 0,
+      clientX: 1,
+      clientY: 1,
+    });
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
     expect(onError.mock.calls.map((c) => c[0]).sort()).toEqual([
-      "cannot attach editor: no channel",
+      "cannot resize editor: too big",
       "cannot send input: not running",
+      "cannot send mouse event: no mouse",
     ]);
+
+    const failingAttach = vi.fn();
+    render(
+      <EditorCanvas
+        backend={{ ...backend, attach: () => Promise.reject("no channel") }}
+        onError={failingAttach}
+      />,
+    );
+    await waitFor(() =>
+      expect(failingAttach).toHaveBeenCalledWith("cannot attach editor: no channel"),
+    );
   });
 
   it("stops drawing after unmount and copes without a 2D context", () => {
@@ -94,7 +275,15 @@ describe("EditorCanvas", () => {
 
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const attach = vi.fn();
-    render(<EditorCanvas backend={{ attach, input: fake.input }} />);
+    render(<EditorCanvas backend={{ ...fake.backend, attach }} />);
     expect(attach).not.toHaveBeenCalled();
+    // Without metrics, mouse events are ignored.
+    fireEvent.pointerDown(screen.getByTestId("editor-container"), {
+      button: 0,
+      clientX: 1,
+      clientY: 1,
+    });
+    fireEvent.wheel(screen.getByTestId("editor-container"), { deltaY: 3, deltaMode: 1 });
+    expect(fake.mouse).not.toHaveBeenCalled();
   });
 });

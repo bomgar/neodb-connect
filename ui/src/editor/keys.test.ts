@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type KeyLike, toNvimKey } from "./keys";
+import { escapeText, type KeyLike, toNvimKey } from "./keys";
 
 function key(k: string, mods: Partial<KeyLike> = {}): KeyLike {
   return { key: k, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, ...mods };
@@ -51,5 +51,11 @@ describe("toNvimKey", () => {
     expect(toNvimKey(key("a", { isComposing: true }))).toBeNull();
     expect(toNvimKey(key("MediaPlayPause"))).toBeNull();
     expect(toNvimKey(key("F13"))).toBeNull();
+  });
+});
+
+describe("escapeText", () => {
+  it("escapes only <", () => {
+    expect(escapeText("a<b>ê")).toBe("a<lt>b>ê");
   });
 });

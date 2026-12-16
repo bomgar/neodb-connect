@@ -53,6 +53,8 @@ pub fn run() {
             commands::editor_status,
             commands::editor_attach,
             commands::editor_input,
+            commands::editor_resize,
+            commands::editor_mouse,
             commands::log_frontend
         ])
         .setup(move |app| {

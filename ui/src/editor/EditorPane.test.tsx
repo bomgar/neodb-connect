@@ -16,7 +16,12 @@ describe("EditorPane", () => {
   });
 
   it("shows the grid and Neovim details when ready", () => {
-    const backend = { attach: () => new Promise<void>(() => {}), input: () => Promise.resolve() };
+    const backend = {
+      attach: () => new Promise<void>(() => {}),
+      input: () => Promise.resolve(),
+      resize: () => Promise.resolve(),
+      mouse: () => Promise.resolve(),
+    };
     render(
       <EditorPane
         backend={backend}
@@ -34,7 +39,12 @@ describe("EditorPane", () => {
   });
 
   it("explains an unknown flag", () => {
-    const backend = { attach: () => new Promise<void>(() => {}), input: () => Promise.resolve() };
+    const backend = {
+      attach: () => new Promise<void>(() => {}),
+      input: () => Promise.resolve(),
+      resize: () => Promise.resolve(),
+      mouse: () => Promise.resolve(),
+    };
     render(
       <EditorPane
         backend={backend}

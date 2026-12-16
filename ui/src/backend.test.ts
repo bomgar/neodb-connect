@@ -9,7 +9,9 @@ import {
   getWorkspaceInfo,
   logToBackend,
   onEditorStatus,
+  resizeEditor,
   sendEditorInput,
+  sendEditorMouse,
 } from "./backend";
 import { workspaceInfo } from "./test/fixtures";
 import { textFrame } from "./test/frames";
@@ -75,5 +77,19 @@ describe("backend", () => {
     });
     await sendEditorInput("<Esc>");
     expect(payloads).toEqual([{ cmd: "editor_input", payload: { keys: "<Esc>" } }]);
+  });
+
+  it("sends resize and mouse requests", async () => {
+    const payloads: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      payloads.push({ cmd, payload });
+    });
+    await resizeEditor(100, 30);
+    const event = { button: "left", action: "press", modifier: "", row: 1, col: 2 } as const;
+    await sendEditorMouse(event);
+    expect(payloads).toEqual([
+      { cmd: "editor_resize", payload: { width: 100, height: 30 } },
+      { cmd: "editor_mouse", payload: { event } },
+    ]);
   });
 });

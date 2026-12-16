@@ -287,3 +287,69 @@ mod tests {
         assert_eq!(default.cell_percentage, 100);
     }
 }
+
+/// Font settings derived from the `guifont` and `linespace` options.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontSettings {
+    /// Font families in preference order; empty means "use the app default".
+    pub families: Vec<String>,
+    /// Size in points (`:h<size>`), if given.
+    pub size: Option<f64>,
+    /// Extra pixels between lines (`linespace`).
+    pub linespace: i64,
+}
+
+/// Parses a `guifont` value such as `JetBrains Mono,Noto Color Emoji:h13:b`.
+/// Families are comma-separated; `_` and `\ ` stand for spaces (Vim convention).
+/// Of the `:` options only `h<size>` is used; the others are ignored.
+#[must_use]
+pub fn parse_guifont(raw: &str) -> (Vec<String>, Option<f64>) {
+    let mut parts = raw.split(':');
+    let families = parts
+        .next()
+        .unwrap_or_default()
+        .split(',')
+        .map(|f| f.replace("\\ ", " ").replace('_', " ").trim().to_owned())
+        .filter(|f| !f.is_empty())
+        .collect();
+    let size = parts
+        .filter_map(|opt| opt.strip_prefix('h'))
+        .filter_map(|n| n.parse::<f64>().ok())
+        .rfind(|n| n.is_finite() && *n > 0.0);
+    (families, size)
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn parses_families_and_size() {
+        assert_eq!(
+            parse_guifont("JetBrains Mono,Noto Color Emoji:h13.5:b"),
+            (
+                vec!["JetBrains Mono".to_owned(), "Noto Color Emoji".to_owned()],
+                Some(13.5)
+            )
+        );
+    }
+
+    #[test]
+    fn handles_vim_space_escapes_and_blanks() {
+        assert_eq!(
+            parse_guifont("Fira_Code, ,Source\\ Code\\ Pro"),
+            (
+                vec!["Fira Code".to_owned(), "Source Code Pro".to_owned()],
+                None
+            )
+        );
+        assert_eq!(parse_guifont(""), (vec![], None));
+    }
+
+    #[test]
+    fn ignores_invalid_sizes() {
+        assert_eq!(parse_guifont("Mono:hx:h0:h-3").1, None);
+        assert_eq!(parse_guifont("Mono:h12:h14").1, Some(14.0));
+    }
+}

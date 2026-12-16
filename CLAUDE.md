@@ -99,6 +99,11 @@ justfile            # single entry point for all tasks
 
 New crates (nvim bridge, lsp, db, ...) go under `crates/` when their epic needs them.
 
+## License
+
+Apache-2.0 (`LICENSE`), also set in `Cargo.toml` and `package.json`. New dependencies
+must be compatible with it (no GPL-only crates/packages).
+
 ## Working agreements
 
 - Plan lives in `docs/epics/`. `docs/epics/README.md` is the index with status.

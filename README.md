@@ -35,6 +35,17 @@ working_dir = "~/databases"
 # Neovim executable. Default: searched on PATH and in common install locations
 # (Homebrew, MacPorts, Nix, ~/.local/bin, …).
 nvim = "/opt/homebrew/bin/nvim"
+
+# Keys for running SQL, set in every SQL buffer (Neovim key notation).
+# An empty string turns a mapping off. Shown are the defaults.
+[keymaps]
+run_statement = "<C-CR>"    # normal mode: the statement under the cursor
+run_selection = "<C-CR>"    # visual mode: the selection
+run_file = "<C-S-CR>"       # normal mode: the whole file
+cancel = "<C-F2>"           # normal mode: cancel the running query
+
+[results]
+page_size = 500             # rows fetched at once (more load on scroll), max 10000
 ```
 
 The config is read at startup. A broken file does not stop the app: the defaults
@@ -126,6 +137,34 @@ end
 ```
 
 `:checkhealth neodb` shows whether the plugin and the language server are attached.
+
+### Running SQL
+
+In a SQL file that belongs to a connection:
+
+| Keys (default) | Command | Runs |
+|---|---|---|
+| `<C-CR>` | `:NeodbRun` | the statement under the cursor |
+| `<C-CR>` in visual mode | `:'<,'>NeodbRun` | the selection (may hold several statements) |
+| `<C-S-CR>` | `:NeodbRunFile` | the whole file |
+| `<C-F2>` | `:NeodbCancel` | cancels the running query |
+
+The same actions are code actions (`vim.lsp.buf.code_action()`: "Run statement",
+"Run selection", "Run file"), and `<Plug>(neodb-run-statement)`,
+`<Plug>(neodb-run-selection)`, `<Plug>(neodb-run-file)`, `<Plug>(neodb-cancel)` are
+there for your own mappings (turn the defaults off in `[keymaps]`).
+
+- **Results** appear in the result panel, one tab per statement. Results belong to
+  the file they were run from: switching buffers switches the panel. Large results
+  load page by page while you scroll.
+- **Errors** are shown in the panel and as a diagnostic on the failing statement,
+  at the position the database reports. The next run in that file clears them.
+- **Progress** is reported through LSP progress (e.g. `vim.lsp.status()` in your
+  statusline); the panel has a Cancel button.
+- **Transactions:** every statement commits on its own, unless your SQL starts a
+  transaction (`BEGIN` … `COMMIT`/`ROLLBACK`); each connection keeps one session
+  for running SQL. Running a statement ends the previous result's paging on that
+  connection.
 
 ## License
 

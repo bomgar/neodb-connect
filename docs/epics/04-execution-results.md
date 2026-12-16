@@ -1,6 +1,6 @@
 # Epic 04 — Query execution & result tables
 
-**Status:** in progress
+**Status:** validating (ready for review)
 
 ## Goal
 Execute SQL from the editor through the LSP (command / code action) and show results
@@ -57,13 +57,24 @@ Out:
 
 ## Progress
 - [x] Slice 1 — Execution core
-- [ ] Slice 2 — Language server commands
-- [ ] Slice 3 — App wiring
-- [ ] Slice 4 — Neovim plugin
-- [ ] Slice 5 — Result panel UI
-- [ ] Slice 6 — CI & docs
+- [x] Slice 2 — Language server commands
+- [x] Slice 3 — App wiring
+- [x] Slice 4 — Neovim plugin
+- [x] Slice 5 — Result panel UI
+- [x] Slice 6 — CI & docs
 
 ## Validation
+Done (automated): splitter (quotes, comments, dollar quoting, trigger/`BEGIN ATOMIC`
+bodies); execution against real SQLite and PostgreSQL (typed columns, text cells,
+paging, closing a 100M-row result quickly, error positions, cancellation, explicit
+transactions); language server protocol (run modes, UTF-8/16 positions, progress,
+diagnostics, cancel, code actions); app executor (events, one run per connection,
+paging by result id, cancel); end to end with real Neovim + language server +
+SQLite: default keymaps (statement, next line, visual selection), `:NeodbRunFile`,
+failure diagnostic at the token; result panel (tabs, virtualization, load more,
+errors, follows the active buffer).
+Pending by hand: everything below in the real window; macOS.
+
 - `SELECT` on a large table appears instantly with the first rows and scrolls smoothly.
 - Running a long query and cancelling it works from Neovim keymap and UI.
 - Default keymaps exist and the user can remap them in `config.toml`.
@@ -90,6 +101,11 @@ Out:
   keeps the open statement between page requests.
 - **Cells are text or NULL**, numbers included (no precision loss in JS); cells are
   cut at 10 000 characters, binary is shown as hex.
+- **Default keymaps:** `<C-CR>` (statement / selection), `<C-S-CR>` (file),
+  `<C-F2>` (cancel). `<C-c>` was avoided (Neovim's interrupt key); our GUI tells
+  `<C-S-…>` and `<C-CR>` apart, unlike most terminals.
+- **Selection of the shown statement:** the panel follows the running statement,
+  jumps to a failure, and shows the last result set when a run completes.
 - **One open result per connection:** running another statement on the same
   connection closes the previous result (its rows stay visible; no more pages).
 

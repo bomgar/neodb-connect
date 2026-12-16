@@ -1,6 +1,6 @@
 # Epic 10 — Result toolbar, export & copy formats
 
-**Status:** in progress
+**Status:** planned (scope agreed)
 
 ## Goal
 A small button bar above the result set: run controls (Cancel), export of the

@@ -1,6 +1,6 @@
 # Epic 04 — Query execution & result tables
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 Execute SQL from the editor through the LSP (command / code action) and show results
@@ -73,7 +73,11 @@ paging by result id, cancel); end to end with real Neovim + language server +
 SQLite: default keymaps (statement, next line, visual selection), `:NeodbRunFile`,
 failure diagnostic at the token; result panel (tabs, virtualization, load more,
 errors, follows the active buffer).
-Pending by hand: everything below in the real window; macOS.
+Done (by hand, Linux, real window): running statements, selections and files,
+paging through a 200k-row table, cancelling, errors as diagnostics, results per
+buffer. Added after review: resizable columns (incl. row numbers), row detail view
+with indented JSON, a prominent Cancel query button with elapsed time.
+Pending: macOS (CI's macOS runner was unavailable for the last commits).
 
 - `SELECT` on a large table appears instantly with the first rows and scrolls smoothly.
 - Running a long query and cancelling it works from Neovim keymap and UI.

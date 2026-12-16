@@ -12,7 +12,7 @@ Status values: `planned` · `refining` · `in progress` · `validating` · `done
 | 01 | [Embedded Neovim editor](01-embedded-neovim.md) | 00 | done |
 | 02 | [Connections & database tree](02-connections-tree.md) | 00 | done |
 | 03 | [Language server foundation](03-lsp-foundation.md) | 01, 02 | done |
-| 04 | [Query execution & result tables](04-execution-results.md) | 03 | validating |
+| 04 | [Query execution & result tables](04-execution-results.md) | 03 | done |
 | 05 | [Diagnostics](05-diagnostics.md) | 04 | planned |
 | 06 | [Schema-aware SQL intelligence](06-sql-intelligence.md) | 03, 02 | planned |
 | 07 | [Theming](07-theming.md) | 01 | planned |

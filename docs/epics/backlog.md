@@ -21,3 +21,4 @@ Unordered ideas, to be promoted into epics when relevant.
 - AI-assisted SQL
 - Windows support
 - SQL formatting (LSP `textDocument/formatting`): dialect-aware, configurable style (deferred from epic 06)
+- Theming polish (from epic 07): revisit the overall look, e.g. stronger borders when a colorscheme's `WinSeparator` is very subtle

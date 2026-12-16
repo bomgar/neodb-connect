@@ -1,6 +1,6 @@
 # Epic 07 — Theming
 
-**Status:** validating (ready for review)
+**Status:** done (to revisit)
 
 ## Goal
 The whole app (tree, tabs, tables, dialogs) looks consistent with the active Neovim
@@ -47,7 +47,9 @@ Out:
 Done (automated): mapping with fallbacks and overrides; `[theme]` validation;
 real Neovim: theme event on attach, on `:colorscheme` and on `'background'`;
 frontend applies tokens live, drops stale ones, follows the color scheme.
-Pending by hand: in the real window with your colorscheme; macOS.
+Done (by hand, Linux, real window): Rosé Pine light and dark; the whole app follows.
+To revisit later (user): overall look, e.g. faint borders with subtle
+`WinSeparator` colors. Pending: macOS.
 
 - Switching colorscheme in Neovim restyles the whole app immediately.
 - Overriding a single token in `[theme]` takes effect without breaking the rest.

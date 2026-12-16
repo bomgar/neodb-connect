@@ -14,7 +14,7 @@ Status values: `planned` · `refining` · `in progress` · `validating` · `done
 | 03 | [Language server foundation](03-lsp-foundation.md) | 01, 02 | done |
 | 04 | [Query execution & result tables](04-execution-results.md) | 03 | done |
 | 05 | [Diagnostics](05-diagnostics.md) | 04 | done |
-| 06 | [Schema-aware SQL intelligence](06-sql-intelligence.md) | 03, 02 | planned |
+| 06 | [Schema-aware SQL intelligence](06-sql-intelligence.md) | 03, 02 | in progress |
 | 07 | [Theming](07-theming.md) | 01 | planned |
 | 08 | [Result grid power features](08-result-grid.md) | 04 | planned |
 | 09 | [Packaging & distribution](09-packaging.md) | 01–04 | planned |

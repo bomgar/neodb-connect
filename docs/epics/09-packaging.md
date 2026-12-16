@@ -1,6 +1,6 @@
 # Epic 09 — Packaging & distribution
 
-**Status:** in progress
+**Status:** validating (waiting for secrets and the first release)
 
 ## Goal
 Installable builds for macOS and Linux.
@@ -47,6 +47,13 @@ Out:
 - [x] Slice 5 — Docs
 
 ## Validation
+Done: `.deb` built locally and in CI (dependencies, recommends Neovim, desktop
+file, icons); AUR package built from it with `makepkg`, `.SRCINFO` matches
+`makepkg --printsrcinfo`; version recipes incl. pre-releases; release workflow dry
+run: `.deb` and macOS universal app (x86_64 + arm64, ad-hoc signature) built.
+Pending: secrets (tap token, AUR key), first tag, install tests (Linux, macOS by a
+colleague).
+
 - A clean machine with Neovim installed can install and run the app and connect to a
   database; without Neovim, the app explains what is missing.
 - Linux: `apt install ./neodb-connect_X.Y.Z_amd64.deb` and `yay -S

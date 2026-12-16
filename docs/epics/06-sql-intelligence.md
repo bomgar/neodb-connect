@@ -1,6 +1,6 @@
 # Epic 06 — Schema-aware SQL intelligence
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 Completion, hover and navigation informed by the live schema of the bound connection.
@@ -56,7 +56,10 @@ CTEs incl. `*`, derived tables, INSERT targets, quoting, only the statement at t
 cursor); completion/hover/definition resolution; protocol tests; app (catalog
 cache, reload after DDL and on refresh, reveal with kind); end to end in real
 Neovim: completion after `q.` and hover on a table; tree reveal and refresh.
-Pending by hand: in the real window with your completion plugin; macOS.
+Done (by hand, Linux, real window, blink.cmp): completion with aliases and CTEs,
+hover, reveal in tree. (blink.cmp showed only buffer words at first because the
+user's config limited SQL buffers to `snippets` and `buffer` sources.)
+Pending: macOS.
 
 - `SELECT u.| FROM users u` completes columns of `users` in the user's completion UI.
 - Hover over a column shows its type.

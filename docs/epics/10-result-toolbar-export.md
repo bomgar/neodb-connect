@@ -1,6 +1,6 @@
 # Epic 10 — Result toolbar, export & copy formats
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 A small button bar above the result set: run controls (Cancel), export of the
@@ -41,15 +41,23 @@ Out:
   NULLs.
 - Cancel works from the toolbar.
 
-## Open questions
-- How NULL is written: proposal empty field in CSV/TSV, `null` in JSON, `NULL`
-  for a single copied cell; configurable later if needed.
-- JSON shape: proposal an array of objects keyed by column name (repeated names get
-  a suffix), numbers/booleans/JSON columns as JSON values, the rest as strings.
-- Export connection: proposal its own connection, so the visible result keeps
-  paging while an export runs.
-- Where "remembered for the whole app" lives: proposal a small state file under
-  `$XDG_STATE_HOME/neodb-connect/` (config.toml stays hand-edited).
+## Slices
+1. **Formats** — CSV, TSV, JSON Lines writers in Rust (one implementation for copy
+   and export), header option, NULL handling.
+2. **Export** — re-run on its own connection, stream pages into the file, progress
+   and cancel; save dialog.
+3. **Settings** — `[results]` defaults in `config.toml`, app-wide state file for the
+   chosen copy format and header option.
+4. **Toolbar & selection UI** — toolbar (Cancel, Export, copy format, header,
+   Copy), row/column/cell selection, copy to the clipboard.
+5. **Docs**
+
+## Progress
+- [ ] Slice 1 — Formats
+- [ ] Slice 2 — Export
+- [ ] Slice 3 — Settings
+- [ ] Slice 4 — Toolbar & selection UI
+- [ ] Slice 5 — Docs
 
 ## Decisions
 - **Export re-runs the statement and streams to the file** (user's choice): no
@@ -60,3 +68,10 @@ Out:
   choice).
 - **Rows and columns copy in the copy format; a single cell copies its raw value**
   (user's choice).
+- **JSON = JSON Lines** (user's choice): one compact object per row and line, keyed
+  by column name (repeated names get a suffix); numbers, booleans and JSON columns
+  as JSON values, other values as strings, NULL as `null`. No header.
+- **NULL:** empty field in CSV/TSV, `null` in JSON, `NULL` for a single copied cell.
+- **Export on its own connection**, so the visible result keeps paging.
+- **Remembered settings in `$XDG_STATE_HOME/neodb-connect/state.toml`**; the app
+  never writes `config.toml`.

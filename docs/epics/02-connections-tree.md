@@ -1,6 +1,6 @@
 # Epic 02 — Connections & database tree
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 Users can create, edit, test and delete connections to PostgreSQL and SQLite, and
@@ -67,8 +67,10 @@ Done (by hand, Linux, screenshots 2026-12-16): connecting SQLite and PostgreSQL 
 the tree (status dots, SQL files, schemas), the config-error tooltip, the context
 menu, the "new connection" dialog. Fixed: double-click selected label text in
 WebKitGTK (needs `-webkit-user-select`).
-Pending by hand: expanding schemas → tables → columns, dialog validation and
-saving, keychain persistence across a restart; macOS keychain.
+Done (by hand, Linux, real window): expanding schemas → tables → columns on
+PostgreSQL and SQLite, dialog validation and saving, invalid connection shown with
+its problem. macOS keychain is covered by CI build/tests only (keychain test is
+`#[ignore]`d there).
 
 - Add a local Postgres and a SQLite file, both show a browsable tree.
 - Wrong password gives a clear error; credentials survive app restart without

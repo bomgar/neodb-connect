@@ -1,6 +1,6 @@
 # Epic 03 — Language server foundation
 
-**Status:** validating (ready for review)
+**Status:** done
 
 ## Goal
 An in-process SQL language server that the embedded Neovim attaches to automatically
@@ -69,9 +69,9 @@ path validation for opening; new SQL files; tree opening/highlighting/new-file U
 Done (by hand, Linux, log only): app starts the language server on
 `$XDG_RUNTIME_DIR/neodb-connect-<pid>/lsp.sock` without plugin warnings; stale
 runtime directories are removed at the next start.
-Pending by hand: double-click open, highlighting and "New SQL file…" in the real
-window; `:checkhealth vim.lsp` / `:checkhealth neodb` with your own config
-(incl. another SQL language server); macOS.
+Done (by hand, Linux, real window with the user's own Neovim config): double-click
+open, tree highlighting following the active buffer, "New SQL file…", connection in
+the editor header, `:checkhealth`. macOS is covered by CI (build + tests) only.
 
 - Create a SQL file from a tree node → file appears in that connection's `sql/`
   directory, opens in Neovim, `:checkhealth vim.lsp` shows our server attached.

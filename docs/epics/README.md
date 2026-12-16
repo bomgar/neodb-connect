@@ -17,7 +17,7 @@ Status values: `planned` · `refining` · `in progress` · `validating` · `done
 | 06 | [Schema-aware SQL intelligence](06-sql-intelligence.md) | 03, 02 | done |
 | 07 | [Theming](07-theming.md) | 01 | done (revisit) |
 | 08 | [Result grid power features](08-result-grid.md) | 04 | done |
-| 09 | [Packaging & distribution](09-packaging.md) | 01–04 | planned |
+| 09 | [Packaging & distribution](09-packaging.md) | 01–04 | in progress |
 | 10 | [Result toolbar, export & copy formats](10-result-toolbar-export.md) | 04 | planned |
 | 11 | [Default schema](11-default-schema.md) | 02, 05, 06 | planned |
 | 12 | [Query history](12-query-history.md) | 04 | planned |

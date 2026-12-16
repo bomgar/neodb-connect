@@ -1,23 +1,70 @@
 # Epic 09 — Packaging & distribution
 
-**Status:** planned
+**Status:** in progress
 
 ## Goal
 Installable builds for macOS and Linux.
 
 ## Scope
 In:
-- macOS app bundle / dmg (signing & notarization decision)
-- Linux packages (AppImage and/or deb/rpm/AUR)
-- Declare Neovim as a dependency in packages (where the format allows) and document it
-- Release automation, versioning, update strategy
+- **Versioning:** semantic versioning, one version for the workspace (Cargo),
+  frontend (`package.json`) and app bundle; a `just` recipe bumps it, CI checks
+  they agree and that a release tag matches
+- **Release automation (GitHub Actions):** pushing a tag `vX.Y.Z` builds the
+  packages and publishes a GitHub Release with them and their checksums
+- **Linux:** `.deb` (built on an older Ubuntu for wide glibc compatibility) and an
+  **AUR** package `neodb-connect-bin` (built from the release `.deb`)
+- **macOS:** no Apple developer account, so no notarization. The `.app` is
+  ad-hoc signed (required to run on Apple Silicon) as a universal binary
+  (Apple Silicon + Intel), installed through a **Homebrew cask** in a tap; the
+  cask removes the quarantine flag so Gatekeeper does not block the unsigned app
+- **Updates** through the package manager / brew (no in-app updater)
+- Neovim: a dependency where the format allows it with the right version (AUR,
+  brew); the `.deb` only recommends it, since Debian/Ubuntu ship versions older
+  than 0.13. The app already explains a missing or too old Neovim. README covers
+  installation
+
+Out:
+- Signing/notarization with an Apple developer account (none available)
+- In-app updater
+- Other formats (AppImage, rpm, Flatpak) → backlog
+
+## Slices
+1. **Versioning** — single version, `just version X.Y.Z`, consistency check in CI.
+2. **Bundles** — deb settings, macOS universal + ad-hoc signing; local build
+   recipes.
+3. **Release workflow** — tag → build (Linux deb, macOS universal) → GitHub Release
+   with checksums.
+4. **Homebrew cask & AUR package** — templates in the repo, publish jobs in the
+   release workflow (run only when their secrets exist).
+5. **Docs** — install instructions, how to release.
+
+## Progress
+- [ ] Slice 1 — Versioning
+- [ ] Slice 2 — Bundles
+- [ ] Slice 3 — Release workflow
+- [ ] Slice 4 — Homebrew cask & AUR package
+- [ ] Slice 5 — Docs
 
 ## Validation
 - A clean machine with Neovim installed can install and run the app and connect to a
   database; without Neovim, the app explains what is missing.
+- Linux: `apt install ./neodb-connect_X.Y.Z_amd64.deb` and `yay -S
+  neodb-connect-bin` work; updates come with the package manager.
+- macOS (tested by a colleague): `brew install --cask bomgar/tap/neodb-connect`
+  installs a starting app on Apple Silicon and Intel.
 
-## Open questions
-- Apple developer account for signing?
+## Needs from the user
+- A tap repository `bomgar/homebrew-tap` and a token (`HOMEBREW_TAP_TOKEN`
+  secret) allowed to push to it.
+- An AUR account with the package `neodb-connect-bin` and its SSH key as the
+  `AUR_SSH_PRIVATE_KEY` secret.
+- The go-ahead for the first release tag (publishing is outward-facing).
 
 ## Decisions
 - Neovim is required from the system, not bundled.
+- **No Apple developer account** (user): ad-hoc signed, not notarized; brew cask
+  instead of a dmg download (user's choice); tested on macOS by a colleague.
+- **Linux: deb and AUR** (user's choice).
+- **GitHub Actions, semantic versioning** (user's choice).
+- **Updates via package manager / brew** (user's choice).

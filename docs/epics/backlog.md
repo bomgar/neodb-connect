@@ -3,7 +3,10 @@
 Unordered ideas, to be promoted into epics when relevant.
 
 - Additional databases: MySQL/MariaDB, MSSQL, Oracle, DuckDB, ClickHouse
-- SSH tunnels, advanced SSL options, cloud auth (IAM tokens)
+- SSH tunnels, advanced SSL options (`verify-full`, client certs), cloud auth (IAM tokens)
+- Browse other databases of a PostgreSQL server from one connection
+- Rename a connection (directory) from the UI
+- Connection tree as a Neovim picker
 - Transaction management UI (auto-commit toggle, commit/rollback, pending indicator)
 - Inline data editing in the result grid with generated DML preview
 - Externalized Neovim UI: native popupmenu, cmdline, messages

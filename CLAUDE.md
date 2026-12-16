@@ -77,8 +77,7 @@ under version control:
 - A SQL file's connection is determined by where it lives: `<connection>/sql/`.
 - Passwords and other secrets are never written to TOML (OS keychain or env var
   references).
-- Exact names (`connections/`, `connection.toml`, `sql/`) and the TOML schema are
-  settled in Epic 02.
+- Connection TOML schema: see `docs/epics/02-connections-tree.md` (Decisions).
 
 ## Repository layout
 

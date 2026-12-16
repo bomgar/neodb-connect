@@ -10,7 +10,7 @@ Status values: `planned` · `refining` · `in progress` · `validating` · `done
 |---|---|---|---|
 | 00 | [Project foundation & app shell](00-foundation.md) | – | done |
 | 01 | [Embedded Neovim editor](01-embedded-neovim.md) | 00 | done |
-| 02 | [Connections & database tree](02-connections-tree.md) | 00 | planned |
+| 02 | [Connections & database tree](02-connections-tree.md) | 00 | in progress |
 | 03 | [Language server foundation](03-lsp-foundation.md) | 01, 02 | planned |
 | 04 | [Query execution & result tables](04-execution-results.md) | 03 | planned |
 | 05 | [Diagnostics](05-diagnostics.md) | 04 | planned |

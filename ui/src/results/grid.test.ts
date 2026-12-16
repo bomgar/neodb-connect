@@ -40,6 +40,7 @@ describe("grid helpers", () => {
     expect(widths[2]).toBe(360);
     expect(columnWidths([{ ...TEXT_COLUMN, name: "c" }], [[null]])[0]).toBe(48);
     expect(rowNumberWidth(0)).toBe(rowNumberWidth(9));
+    expect(rowNumberWidth(200_000)).toBe(6 * 9 + 24);
     expect(rowNumberWidth(1000)).toBeGreaterThan(rowNumberWidth(9));
   });
 

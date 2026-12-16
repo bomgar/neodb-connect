@@ -26,6 +26,9 @@ export type ResultGridProps = {
   onOpen?: (index: number) => void;
 };
 
+/** Key of the row-number column in the resized widths. */
+const NUMBER_COLUMN = -1;
+
 /** Height used before the container has been measured (and in jsdom). */
 const FALLBACK_HEIGHT = 400;
 
@@ -50,7 +53,8 @@ export function ResultGrid({
   const [resized, setResized] = useState<Record<number, number>>({});
   const fitted = useMemo(() => columnWidths(columns, rows), [columns, rows]);
   const widths = fitted.map((w, i) => resized[i] ?? w);
-  const numberWidth = rowNumberWidth(rows.length);
+  // The row-number column grows with the row count unless the user resized it.
+  const numberWidth = resized[NUMBER_COLUMN] ?? rowNumberWidth(rows.length);
   const totalWidth = numberWidth + widths.reduce((a, b) => a + b, 0);
   const template = `${numberWidth}px ${widths.map((w) => `${w}px`).join(" ")}`;
 
@@ -124,7 +128,7 @@ export function ResultGrid({
     e.stopPropagation();
     const handle = e.currentTarget;
     const startX = e.clientX;
-    const startWidth = widths[index] ?? 0;
+    const startWidth = index === NUMBER_COLUMN ? numberWidth : (widths[index] ?? 0);
     handle.setPointerCapture?.(e.pointerId);
     const move = (event: PointerEvent) => {
       setResized((r) => ({ ...r, [index]: resizedWidth(startWidth, event.clientX - startX) }));
@@ -158,7 +162,15 @@ export function ResultGrid({
       <table className="grid-table" aria-rowcount={rows.length + 1} style={{ width: totalWidth }}>
         <thead className="grid-header">
           <tr className="grid-row" style={{ gridTemplateColumns: template }}>
-            <th scope="col" className="grid-number" aria-label="Row number" />
+            <th scope="col" className="grid-number" aria-label="Row number">
+              <span
+                className="grid-resize"
+                aria-hidden="true"
+                data-testid="resize-number"
+                onPointerDown={(e) => startResize(NUMBER_COLUMN, e)}
+                onDoubleClick={() => fitColumn(NUMBER_COLUMN)}
+              />
+            </th>
             {columns.map((column, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: column names may repeat.
               <th key={i} scope="col" title={column.dataType || undefined}>

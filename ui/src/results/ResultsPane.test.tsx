@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
 import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
 import { ResultsPane } from "./ResultsPane";
@@ -311,5 +311,43 @@ describe("ResultsPane", () => {
     fireEvent.keyDown(grid, { key: "ArrowDown" });
     fireEvent.keyDown(grid, { key: "Enter" });
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("offers a prominent cancel button with the elapsed time while running", async () => {
+    const { fake } = await setup();
+    vi.useFakeTimers();
+    try {
+      fake.push(startRun(["select pg_sleep(60)"]), {
+        type: "statementStarted",
+        runId: 1,
+        index: 0,
+      });
+      expect(screen.getByText("Running… 0 ms")).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(screen.getByText("Running… 3.00 s")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel query" }));
+      expect(fake.cancels).toEqual(["pg"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resizes the row-number column", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n, name from t"]), rows(0, [["1", "Ada"]]));
+    const numberWidth = () =>
+      (
+        screen.getByRole("table").querySelector("thead tr") as HTMLElement
+      ).style.gridTemplateColumns.split(" ")[0];
+    const before = numberWidth();
+    const grip = screen.getByTestId("resize-number");
+    fireEvent.pointerDown(grip, { clientX: 10, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 40, pointerId: 1 });
+    fireEvent.pointerUp(grip, { clientX: 40, pointerId: 1 });
+    expect(numberWidth()).toBe(`${Number.parseInt(before ?? "0", 10) + 30}px`);
+    fireEvent.doubleClick(grip);
+    expect(numberWidth()).toBe(before);
   });
 });

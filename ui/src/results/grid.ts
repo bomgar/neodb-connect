@@ -44,9 +44,10 @@ export function columnWidths(columns: ResultColumn[], rows: Cell[][]): number[] 
   });
 }
 
-/** Width of the row-number column for `total` rows. */
+/** Width of the row-number column for `total` rows (generous: digits in the UI
+ * font can be wider than in the grid's monospace font). */
 export function rowNumberWidth(total: number): number {
-  return Math.round(String(Math.max(1, total)).length * CHAR_WIDTH + PADDING);
+  return Math.round(Math.max(3, String(Math.max(1, total)).length) * 9 + 24);
 }
 
 /** A cell's text in the grid: one line (line breaks shown as ↵). */

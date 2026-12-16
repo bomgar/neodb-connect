@@ -1,7 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ActiveBuffer } from "../backend";
 import { Pane } from "../layout/Pane";
-import { bufferKey, type RunState, type StatementState, summarize, tabLabel } from "./model";
+import {
+  bufferKey,
+  formatDuration,
+  type RunState,
+  type StatementState,
+  summarize,
+  tabLabel,
+} from "./model";
 import { ResultGrid } from "./ResultGrid";
 import { RowDetail } from "./RowDetail";
 import type { QueryResults } from "./useQueryResults";
@@ -11,6 +18,28 @@ export type ResultsPaneProps = {
   /** The buffer shown in Neovim; the panel shows its results. */
   active: ActiveBuffer;
 };
+
+/** A running statement: elapsed time and a prominent way to stop it. */
+function RunningView({ run, results }: { run: RunState; results: QueryResults }) {
+  const [started] = useState(() => Date.now());
+  const [now, setNow] = useState(started);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="result-running">
+      <span>Running… {formatDuration(now - started)}</span>
+      <button
+        type="button"
+        className="result-cancel"
+        onClick={() => results.cancel(run.connectionId)}
+      >
+        Cancel query
+      </button>
+    </div>
+  );
+}
 
 /** A result set: the grid, a selected row and its detail view. */
 function RowsView({
@@ -75,8 +104,9 @@ function StatementView({
 }) {
   switch (statement.status) {
     case "pending":
-    case "running":
       return <p className="placeholder">{summarize(statement)}</p>;
+    case "running":
+      return <RunningView key={`${run.runId}-${index}`} run={run} results={results} />;
     case "cancelled":
       return <p className="placeholder">Cancelled</p>;
     case "error":

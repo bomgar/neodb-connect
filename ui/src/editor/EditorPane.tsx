@@ -1,13 +1,21 @@
 import { useState } from "react";
-import { type EditorStatus, restartEditor } from "../backend";
+import { type ActiveBuffer, type EditorStatus, restartEditor } from "../backend";
 import { describeError } from "../errorForwarding";
 import { Pane } from "../layout/Pane";
 import { type EditorBackend, EditorCanvas } from "./EditorCanvas";
 
-function readyDetail(status: Extract<EditorStatus, { state: "ready" }>): string {
+function readyDetail(
+  status: Extract<EditorStatus, { state: "ready" }>,
+  active: ActiveBuffer | undefined,
+): string {
   const flag =
     status.neodbFlag === null ? "g:neodb unknown" : `g:neodb = ${String(status.neodbFlag)}`;
-  return `Neovim ${status.version} · ${status.nvimPath} · ${flag}`;
+  const neovim = `Neovim ${status.version} · ${status.nvimPath} · ${flag}`;
+  if (!active?.path) {
+    return neovim;
+  }
+  const connection = active.connectionId ? `connection: ${active.connectionId}` : "no connection";
+  return `${connection} · ${neovim}`;
 }
 
 /** Shows why Neovim is not running, with a button to start it again. */
@@ -48,15 +56,21 @@ function Stopped({
 /** The editor pane: the Neovim grid once running, otherwise its status. */
 export function EditorPane({
   status,
+  active,
   backend,
   onRestart = restartEditor,
 }: {
   status: EditorStatus;
+  /** The buffer shown in Neovim, to display its connection. */
+  active?: ActiveBuffer;
   backend?: EditorBackend;
   onRestart?: () => Promise<void>;
 }) {
   return (
-    <Pane title="Editor" detail={status.state === "ready" ? readyDetail(status) : undefined}>
+    <Pane
+      title="Editor"
+      detail={status.state === "ready" ? readyDetail(status, active) : undefined}
+    >
       {status.state === "starting" && <p className="placeholder">Starting Neovim…</p>}
       {status.state === "failed" && (
         <Stopped

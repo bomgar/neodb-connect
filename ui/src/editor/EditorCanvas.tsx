@@ -18,6 +18,7 @@ import {
   sendEditorMouse,
 } from "../backend";
 import { describeError } from "../errorForwarding";
+import { FOCUS_EDITOR_EVENT } from "./focus";
 import { DEFAULT_FONT, fontSpecFrom } from "./font";
 import { GridBuffer } from "./gridBuffer";
 import { escapeText, toNvimKey } from "./keys";
@@ -174,10 +175,13 @@ export function EditorCanvas({
       .catch(report("cannot detect icon fonts"));
     const observer = new ResizeObserver(requestResize);
     observer.observe(container);
-    inputRef.current?.focus();
+    const focus = () => inputRef.current?.focus();
+    window.addEventListener(FOCUS_EDITOR_EVENT, focus);
+    focus();
     return () => {
       active = false;
       observer.disconnect();
+      window.removeEventListener(FOCUS_EDITOR_EVENT, focus);
     };
   }, [backend, onError]);
 

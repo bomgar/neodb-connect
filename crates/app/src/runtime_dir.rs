@@ -10,6 +10,29 @@ pub struct RuntimeDir {
     dir: PathBuf,
 }
 
+const PREFIX: &str = "neodb-connect-";
+
+/// Removes runtime directories of instances that are gone (crashed, killed, or
+/// exited without cleanup): nothing accepts connections on their socket anymore.
+fn remove_stale(base: &Path) {
+    let own = format!("{PREFIX}{}", std::process::id());
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(PREFIX) || name == own || !entry.path().is_dir() {
+            continue;
+        }
+        let alive = std::os::unix::net::UnixStream::connect(entry.path().join("lsp.sock")).is_ok();
+        if !alive {
+            tracing::debug!(dir = %entry.path().display(), "removing stale runtime directory");
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 impl RuntimeDir {
     /// Creates the directory (replacing a stale one with the same name) and
     /// writes the Neovim runtime files into it.
@@ -31,7 +54,8 @@ impl RuntimeDir {
     ///
     /// The directory or the files cannot be created.
     pub fn create_in(base: &Path) -> std::io::Result<Self> {
-        let dir = base.join(format!("neodb-connect-{}", std::process::id()));
+        remove_stale(base);
+        let dir = base.join(format!("{PREFIX}{}", std::process::id()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir)?;
         }
@@ -49,6 +73,11 @@ impl RuntimeDir {
         &self.dir
     }
 
+    /// Removes the directory now (e.g. on app exit, where destructors may not run).
+    pub fn remove(&self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+
     /// The language server socket path.
     #[must_use]
     pub fn socket(&self) -> PathBuf {
@@ -64,7 +93,7 @@ impl RuntimeDir {
 
 impl Drop for RuntimeDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        self.remove();
     }
 }
 
@@ -103,5 +132,24 @@ mod tests {
 
         let fallback = RuntimeDir::create(|_| None).unwrap();
         assert!(fallback.path().starts_with(std::env::temp_dir()));
+    }
+
+    #[tokio::test]
+    async fn removes_stale_dirs_but_keeps_live_ones() {
+        let base = tempfile::tempdir().unwrap();
+        let stale = base.path().join("neodb-connect-999999");
+        std::fs::create_dir_all(&stale).unwrap();
+        let live = base.path().join("neodb-connect-999998");
+        std::fs::create_dir_all(&live).unwrap();
+        let _listener = tokio::net::UnixListener::bind(live.join("lsp.sock")).unwrap();
+        let unrelated = base.path().join("something-else");
+        std::fs::create_dir_all(&unrelated).unwrap();
+
+        let runtime = RuntimeDir::create_in(base.path()).unwrap();
+        assert!(!stale.exists());
+        assert!(live.exists());
+        assert!(unrelated.exists());
+        runtime.remove();
+        assert!(!runtime.path().exists());
     }
 }

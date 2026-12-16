@@ -295,3 +295,28 @@ export function testConnection(
 export function onConnectionsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen<null>(CONNECTIONS_CHANGED_EVENT, () => handler());
 }
+
+// ---- Files & active buffer ------------------------------------------------------
+
+/** Mirrors `editor::ActiveBuffer`. */
+export type ActiveBuffer = { path: string | null; connectionId: string | null };
+
+export const ACTIVE_BUFFER_EVENT = "editor-active-buffer";
+
+export function getActiveBuffer(): Promise<ActiveBuffer> {
+  return invoke<ActiveBuffer>("editor_active_buffer");
+}
+
+export function onActiveBuffer(handler: (buffer: ActiveBuffer) => void): Promise<UnlistenFn> {
+  return listen<ActiveBuffer>(ACTIVE_BUFFER_EVENT, (event) => handler(event.payload));
+}
+
+/** Opens a file of the working directory in Neovim. */
+export function openFile(path: string): Promise<void> {
+  return invoke<void>("editor_open_file", { path });
+}
+
+/** Creates an empty SQL file for a connection; resolves to its path. */
+export function newSqlFile(id: string, name: string): Promise<string> {
+  return invoke<string>("connection_new_sql_file", { id, name });
+}

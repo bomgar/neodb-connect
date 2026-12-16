@@ -4,6 +4,7 @@ import type { GridFrame, MouseInput } from "../backend";
 import { fakeContext, texts } from "../test/fakeCanvas";
 import { textFrame } from "../test/frames";
 import { type EditorBackend, EditorCanvas } from "./EditorCanvas";
+import { focusEditor } from "./focus";
 
 let ctx: ReturnType<typeof fakeContext>;
 let paneSize = { width: 0, height: 0 };
@@ -83,6 +84,15 @@ describe("EditorCanvas", () => {
     );
     expect(screen.getByTestId("editor-container").style.background).toBe("rgb(16, 32, 48)");
     await waitFor(() => expect(screen.getByLabelText("Editor input")).toHaveFocus());
+  });
+
+  it("takes focus when asked", () => {
+    const fake = fakeBackend();
+    render(<EditorCanvas backend={fake.backend} />);
+    const input = screen.getByLabelText("Editor input");
+    input.blur();
+    act(() => focusEditor());
+    expect(input).toHaveFocus();
   });
 
   it("moves the hidden input to the cursor for IME placement", () => {

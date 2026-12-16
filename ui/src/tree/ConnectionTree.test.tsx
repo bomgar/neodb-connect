@@ -8,17 +8,32 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { ActiveBuffer } from "../backend";
 import { fakeTreeBackend, summary } from "../test/treeBackend";
 import { type ConnectionActions, ConnectionTree } from "./ConnectionTree";
 import { type TreeBackend, useConnectionTree } from "./useConnectionTree";
 
-function Harness({ backend, actions }: { backend: TreeBackend; actions: ConnectionActions }) {
+function Harness({
+  backend,
+  actions,
+  active,
+}: {
+  backend: TreeBackend;
+  actions: ConnectionActions;
+  active?: ActiveBuffer;
+}) {
   const tree = useConnectionTree(backend);
-  return <ConnectionTree tree={tree} actions={actions} />;
+  return <ConnectionTree tree={tree} actions={actions} active={active} />;
 }
 
 function actions(): ConnectionActions {
-  return { onNew: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() };
+  return {
+    onNew: vi.fn(),
+    onEdit: vi.fn(),
+    onDelete: vi.fn(),
+    onOpenFile: vi.fn(),
+    onNewFile: vi.fn(),
+  };
 }
 
 function text(el: Element | undefined): string {
@@ -140,7 +155,7 @@ describe("ConnectionTree", () => {
         .map((m) => m.textContent);
 
     open();
-    expect(menuItems()).toEqual(["Disconnect", "Refresh", "Edit…", "Delete…"]);
+    expect(menuItems()).toEqual(["Disconnect", "Refresh", "New SQL file…", "Edit…", "Delete…"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit…" }));
     expect(acts.onEdit).toHaveBeenCalledWith("a");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -222,5 +237,75 @@ describe("ConnectionTree", () => {
     await waitFor(() => expect(result.current.loaded).toBe(true));
     act(() => result.current.select("c:local"));
     expect(result.current.selected).toBe("c:local");
+  });
+
+  it("opens SQL files by double-click, Enter and context menu", async () => {
+    const acts = actions();
+    const fake = fakeTreeBackend([summary("local")]);
+    render(<Harness backend={fake.backend} actions={acts} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /local/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /SQL files/ }));
+    const file = await screen.findByRole("treeitem", { name: /report\.sql/ });
+    fireEvent.doubleClick(file);
+    expect(acts.onOpenFile).toHaveBeenLastCalledWith("/w/report.sql");
+
+    fireEvent.click(file);
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Enter" });
+    expect(acts.onOpenFile).toHaveBeenCalledTimes(2);
+
+    fireEvent.contextMenu(file);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
+    expect(acts.onOpenFile).toHaveBeenCalledTimes(3);
+
+    // Enter on a leaf that is not a file does nothing.
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: /main/ }));
+    const group = await screen.findByRole("treeitem", { name: /Tables/ });
+    fireEvent.doubleClick(group);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /users/ }));
+    const column = await screen.findByRole("treeitem", { name: /^id/ });
+    fireEvent.click(column);
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Enter" });
+    fireEvent.doubleClick(column);
+    expect(acts.onOpenFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("offers new SQL files on connections and SQL folders", async () => {
+    const acts = actions();
+    const fake = fakeTreeBackend([summary("local")]);
+    render(<Harness backend={fake.backend} actions={acts} />);
+    const connection = await screen.findByRole("treeitem", { name: /local/ });
+    fireEvent.contextMenu(connection);
+    fireEvent.click(screen.getByRole("menuitem", { name: "New SQL file…" }));
+    expect(acts.onNewFile).toHaveBeenCalledWith("local");
+    fireEvent.doubleClick(connection);
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /SQL files/ }));
+    expect(
+      within(screen.getByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["New SQL file…", "Refresh connection"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "New SQL file…" }));
+    expect(acts.onNewFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("highlights the active file and its connection", async () => {
+    const fake = fakeTreeBackend([summary("local"), summary("other")]);
+    render(
+      <Harness
+        backend={fake.backend}
+        actions={actions()}
+        active={{ path: "/w/report.sql", connectionId: "local" }}
+      />,
+    );
+    const connection = await screen.findByRole("treeitem", { name: /local/ });
+    expect(connection).toHaveClass("tree-row--active-connection");
+    expect(screen.getByRole("treeitem", { name: /other/ })).not.toHaveClass(
+      "tree-row--active-connection",
+    );
+    fireEvent.doubleClick(connection);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /SQL files/ }));
+    expect(await screen.findByRole("treeitem", { name: /report\.sql/ })).toHaveClass(
+      "tree-row--active",
+    );
   });
 });

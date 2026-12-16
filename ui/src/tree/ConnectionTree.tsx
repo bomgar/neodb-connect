@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type MouseEvent, useState } from "react";
+import type { ActiveBuffer } from "../backend";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { RowIcon } from "./icons";
 import type { Row } from "./model";
@@ -8,7 +9,14 @@ export type ConnectionActions = {
   onNew: () => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  onOpenFile: (path: string) => void;
+  onNewFile: (connectionId: string) => void;
 };
+
+/** The SQL file path of a row, if it is a SQL file. */
+function sqlFileOf(row: Row): string | null {
+  return row.item.type === "node" && row.item.node.kind === "sqlFile" ? row.item.node.path : null;
+}
 
 function connectionIdOf(row: Row): string | null {
   if (row.item.type === "connection") {
@@ -53,9 +61,12 @@ function StatusMark({ row }: { row: Row }) {
 export function ConnectionTree({
   tree,
   actions,
+  active,
 }: {
   tree: ConnectionTreeState;
   actions: ConnectionActions;
+  /** The buffer shown in Neovim: its file and connection are highlighted. */
+  active?: ActiveBuffer;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; row: Row } | null>(null);
   const { rows } = tree;
@@ -90,7 +101,15 @@ export function ConnectionTree({
       return [];
     }
     if (row.item.type !== "connection") {
-      return [{ label: "Refresh connection", onSelect: () => tree.refreshConnection(id) }];
+      const refresh = { label: "Refresh connection", onSelect: () => tree.refreshConnection(id) };
+      const file = sqlFileOf(row);
+      if (file) {
+        return [{ label: "Open", onSelect: () => actions.onOpenFile(file) }, refresh];
+      }
+      if (row.item.node.kind === "sqlFolder") {
+        return [{ label: "New SQL file…", onSelect: () => actions.onNewFile(id) }, refresh];
+      }
+      return [refresh];
     }
     const { status, configError } = row.item.connection;
     const items: MenuItem[] = [];
@@ -100,6 +119,7 @@ export function ConnectionTree({
           ? { label: "Disconnect", onSelect: () => tree.disconnect(id) }
           : { label: "Connect", onSelect: () => tree.expand(row) },
         { label: "Refresh", onSelect: () => tree.refreshConnection(id) },
+        { label: "New SQL file…", onSelect: () => actions.onNewFile(id) },
       );
     }
     items.push(
@@ -159,6 +179,11 @@ export function ConnectionTree({
       case "Enter":
         if (current?.ref) {
           tree.toggle(current);
+        } else if (current) {
+          const file = sqlFileOf(current);
+          if (file) {
+            actions.onOpenFile(file);
+          }
         }
         break;
       case "ContextMenu":
@@ -219,6 +244,10 @@ export function ConnectionTree({
             row.item.type === "node" &&
             row.item.node.kind === "message" &&
             row.item.node.error;
+          const file = sqlFileOf(row);
+          const isActiveFile = file !== null && file === active?.path;
+          const isActiveConnection =
+            row.item.type === "connection" && row.item.connection.id === active?.connectionId;
           return (
             <div key={row.key} role="none">
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard navigation is handled by the tree (aria-activedescendant) */}
@@ -234,10 +263,18 @@ export function ConnectionTree({
                   row.key === tree.selected ? "tree-row--selected" : "",
                   isMessage ? "tree-row--message" : "",
                   isError ? "tree-error" : "",
+                  isActiveFile ? "tree-row--active" : "",
+                  isActiveConnection ? "tree-row--active-connection" : "",
                 ].join(" ")}
                 style={{ paddingLeft: indent(row.level) }}
                 onClick={() => tree.select(row.key)}
-                onDoubleClick={() => row.ref && tree.toggle(row)}
+                onDoubleClick={() => {
+                  if (row.ref) {
+                    tree.toggle(row);
+                  } else if (file) {
+                    actions.onOpenFile(file);
+                  }
+                }}
                 onContextMenu={(event) => onContextMenu(event, row)}
               >
                 <span

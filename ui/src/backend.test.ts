@@ -10,13 +10,17 @@ import {
   disconnectConnection,
   type EditorStatus,
   type GridFrame,
+  getActiveBuffer,
   getEditorStatus,
   getFontFallbacks,
   getWorkspaceInfo,
   listConnections,
   logToBackend,
+  newSqlFile,
+  onActiveBuffer,
   onConnectionsChanged,
   onEditorStatus,
+  openFile,
   resizeEditor,
   restartEditor,
   saveConnection,
@@ -159,5 +163,33 @@ describe("backend", () => {
     unlisten();
     await emit("connections-changed", null);
     expect(changes).toBe(1);
+  });
+
+  it("calls the file and active buffer commands", async () => {
+    const calls: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      if (cmd === "editor_active_buffer") {
+        return { path: null, connectionId: null };
+      }
+      return cmd === "connection_new_sql_file" ? "/w/x.sql" : undefined;
+    });
+    await expect(getActiveBuffer()).resolves.toEqual({ path: null, connectionId: null });
+    await openFile("/w/x.sql");
+    await expect(newSqlFile("a", "x")).resolves.toBe("/w/x.sql");
+    expect(calls).toEqual([
+      { cmd: "editor_active_buffer", payload: {} },
+      { cmd: "editor_open_file", payload: { path: "/w/x.sql" } },
+      { cmd: "connection_new_sql_file", payload: { id: "a", name: "x" } },
+    ]);
+  });
+
+  it("delivers active buffer events", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const seen: unknown[] = [];
+    const unlisten = await onActiveBuffer((b) => seen.push(b));
+    await emit("editor-active-buffer", { path: "/w/a.sql", connectionId: "a" });
+    unlisten();
+    expect(seen).toEqual([{ path: "/w/a.sql", connectionId: "a" }]);
   });
 });

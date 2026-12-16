@@ -93,4 +93,41 @@ describe("EditorPane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRestart).toHaveBeenCalled();
   });
+
+  it("shows the active buffer's connection in the header", () => {
+    const backend = {
+      attach: () => new Promise<void>(() => {}),
+      input: () => Promise.resolve(),
+      resize: () => Promise.resolve(),
+      mouse: () => Promise.resolve(),
+      fontFallbacks: () => Promise.resolve([]),
+    };
+    const status = {
+      state: "ready",
+      version: "0.13.0",
+      nvimPath: "n",
+      cwd: "c",
+      neodbFlag: true,
+    } as const;
+    const { rerender } = render(
+      <EditorPane
+        backend={backend}
+        status={status}
+        active={{ path: "/w/a.sql", connectionId: "local" }}
+      />,
+    );
+    expect(screen.getByText(/^connection: local · Neovim 0.13.0/)).toBeInTheDocument();
+    rerender(
+      <EditorPane
+        backend={backend}
+        status={status}
+        active={{ path: "/tmp/x.sql", connectionId: null }}
+      />,
+    );
+    expect(screen.getByText(/^no connection · Neovim/)).toBeInTheDocument();
+    rerender(
+      <EditorPane backend={backend} status={status} active={{ path: null, connectionId: null }} />,
+    );
+    expect(screen.getByText(/^Neovim 0.13.0/)).toBeInTheDocument();
+  });
 });

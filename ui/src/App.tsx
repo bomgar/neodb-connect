@@ -1,7 +1,8 @@
 import { getWorkspaceInfo, type WorkspaceInfo } from "./backend";
 import type { ConnectionBackend } from "./connections/ConnectionDialog";
-import { ConnectionsPane } from "./connections/ConnectionsPane";
+import { ConnectionsPane, type FileBackend } from "./connections/ConnectionsPane";
 import { EditorPane } from "./editor/EditorPane";
+import { type ActiveBufferSource, useActiveBuffer } from "./editor/useActiveBuffer";
 import { type EditorStatusSource, useEditorStatus } from "./editor/useEditorStatus";
 import { AppLayout } from "./layout/AppLayout";
 import { Pane } from "./layout/Pane";
@@ -15,6 +16,8 @@ export type AppProps = {
   editorStatus?: EditorStatusSource;
   treeBackend?: TreeBackend;
   connectionBackend?: ConnectionBackend;
+  fileBackend?: FileBackend;
+  activeBuffer?: ActiveBufferSource;
 };
 
 function problemsOf(workspace: WorkspaceState): string[] {
@@ -33,16 +36,26 @@ export function App({
   editorStatus,
   treeBackend,
   connectionBackend,
+  fileBackend,
+  activeBuffer,
 }: AppProps) {
   const workspace = useWorkspace(loadWorkspace);
   const editor = useEditorStatus(editorStatus);
+  const active = useActiveBuffer(activeBuffer);
   return (
     <div className="app">
       <ProblemsBanner problems={problemsOf(workspace)} />
       <div className="app-main">
         <AppLayout
-          tree={<ConnectionsPane treeBackend={treeBackend} connectionBackend={connectionBackend} />}
-          editor={<EditorPane status={editor} />}
+          tree={
+            <ConnectionsPane
+              treeBackend={treeBackend}
+              connectionBackend={connectionBackend}
+              fileBackend={fileBackend}
+              active={active}
+            />
+          }
+          editor={<EditorPane status={editor} active={active} />}
           results={
             <Pane title="Results">
               <p className="placeholder">Run a query to see results</p>

@@ -56,7 +56,7 @@ Out:
 - [x] Slice 1 — Language server
 - [x] Slice 2 — Neovim plugin & runtime
 - [x] Slice 3 — Editor ↔ app
-- [ ] Slice 4 — Tree UI
+- [x] Slice 4 — Tree UI
 - [ ] Slice 5 — CI & docs
 
 ## Validation

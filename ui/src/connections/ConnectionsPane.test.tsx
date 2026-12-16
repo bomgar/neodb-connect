@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { FOCUS_EDITOR_EVENT } from "../editor/focus";
 import { fakeConnectionBackend, pgDetails } from "../test/connectionBackend";
 import { fakeTreeBackend, summary } from "../test/treeBackend";
 import { ConnectionsPane } from "./ConnectionsPane";
@@ -53,5 +54,49 @@ describe("ConnectionsPane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("local"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("opens files, focuses the editor and shows open errors", async () => {
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce("outside the working directory");
+    const focused = vi.fn();
+    window.addEventListener(FOCUS_EDITOR_EVENT, focused);
+    render(
+      <ConnectionsPane
+        treeBackend={fakeTreeBackend([summary("local")]).backend}
+        connectionBackend={fakeConnectionBackend().backend}
+        fileBackend={{ open, create: vi.fn() }}
+      />,
+    );
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /local/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /SQL files/ }));
+    const file = await screen.findByRole("treeitem", { name: /report\.sql/ });
+    fireEvent.doubleClick(file);
+    await waitFor(() => expect(focused).toHaveBeenCalled());
+    fireEvent.doubleClick(file);
+    expect(await screen.findByRole("alert")).toHaveTextContent("outside the working directory");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    window.removeEventListener(FOCUS_EDITOR_EVENT, focused);
+  });
+
+  it("creates a new SQL file and opens it", async () => {
+    const open = vi.fn().mockResolvedValue(undefined);
+    const create = vi.fn().mockResolvedValue("/w/connections/local/sql/new.sql");
+    render(
+      <ConnectionsPane
+        treeBackend={fakeTreeBackend([summary("local")]).backend}
+        connectionBackend={fakeConnectionBackend().backend}
+        fileBackend={{ open, create }}
+      />,
+    );
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /local/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "New SQL file…" }));
+    fireEvent.change(screen.getByLabelText(/File name/), { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("/w/connections/local/sql/new.sql"));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

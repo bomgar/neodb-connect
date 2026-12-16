@@ -1,0 +1,60 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { NewSqlFileDialog } from "./NewSqlFileDialog";
+
+describe("NewSqlFileDialog", () => {
+  it("creates the file and reports its path", async () => {
+    const create = vi.fn().mockResolvedValue("/w/connections/local/sql/report.sql");
+    const onCreated = vi.fn();
+    render(
+      <NewSqlFileDialog
+        connectionId="local"
+        create={create}
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+    expect(screen.getByRole("dialog", { name: "New SQL file in local" })).toBeInTheDocument();
+    const input = screen.getByLabelText(/File name/);
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: "report" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith("/w/connections/local/sql/report.sql"),
+    );
+    expect(create).toHaveBeenCalledWith("local", "report");
+  });
+
+  it("requires a name and shows backend errors", async () => {
+    const create = vi.fn().mockRejectedValue("report.sql already exists");
+    render(
+      <NewSqlFileDialog
+        connectionId="local"
+        create={create}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("enter a file name");
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/File name/), { target: { value: "report" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+  });
+
+  it("closes on cancel", () => {
+    const onClose = vi.fn();
+    render(
+      <NewSqlFileDialog
+        connectionId="local"
+        create={vi.fn()}
+        onClose={onClose}
+        onCreated={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalled();
+  });
+});

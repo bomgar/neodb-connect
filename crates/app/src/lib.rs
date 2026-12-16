@@ -16,7 +16,7 @@ pub mod workspace;
 
 use neodb_db::secrets::{KeyringSecrets, MemorySecrets, SecretStore};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
 /// Starts the Tauri application. Blocks until the app exits.
 ///
@@ -58,6 +58,7 @@ pub fn run() {
             None
         }
     };
+    let runtime_path = runtime.as_ref().map(|dir| dir.path().to_path_buf());
     let documents = neodb_lsp::Documents::new(&workspace.working_dir_path);
     let launch_input = editor::LaunchInput {
         configured_nvim: loaded.config.nvim.clone(),
@@ -113,8 +114,16 @@ pub fn run() {
             start_editor(&handle, editor, launch_input);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running neodb-connect");
+        .build(tauri::generate_context!())
+        .expect("error while building neodb-connect")
+        .run(move |_, event| {
+            if let RunEvent::Exit = event
+                && let Some(path) = &runtime_path
+            {
+                // The process exits without dropping managed state.
+                let _ = std::fs::remove_dir_all(path);
+            }
+        });
 }
 
 /// The platform keychain, or in-memory secrets (with a visible problem) if it is

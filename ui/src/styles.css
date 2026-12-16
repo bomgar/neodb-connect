@@ -473,3 +473,25 @@ button.danger {
 .form-test {
   margin: 0;
 }
+
+.tree-row--active .tree-label {
+  font-weight: 600;
+  color: var(--color-accent);
+}
+
+.tree-row--active-connection .tree-label {
+  font-weight: 600;
+}
+
+.pane-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  color: var(--color-error);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.pane-error span {
+  flex: 1;
+}

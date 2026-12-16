@@ -1,6 +1,6 @@
 # Epic 01 — Embedded Neovim editor
 
-**Status:** validating
+**Status:** done
 
 ## Goal
 The center pane is a fully usable Neovim: the app spawns `nvim --embed`, attaches as
@@ -59,13 +59,13 @@ Out:
 - [x] Slice 2 — Text on screen
 - [x] Slice 3 — Highlights, cursor, modes (no cursor blinking yet)
 - [x] Slice 4 — Mouse, resize, fonts
-- [x] Slice 5 — Exit & polish (manual checks below pending)
+- [x] Slice 5 — Exit & polish
 
 ## Validation
 Done (automated, real Neovim): typing, resize, mouse, `:qa` → clean exit → restart,
 `kill -9` → crash report, flag seen by user config. Done (by hand, Linux): typing,
-icons, colors, font. Pending by hand: restart UI after `:qa` / crash, mouse and
-dead keys, responsiveness — and all of it on macOS (only CI runs there so far).
+icons, colors, font, restart after `:qa` / crash, mouse, dead keys, responsiveness
+(validated 2026-12-16). macOS so far only via CI.
 
 - Open the app, edit a file with the user's normal config, plugins and keymaps work.
 - `:echo g:neodb` shows the flag; a config snippet `if vim.g.neodb then ... end` works.

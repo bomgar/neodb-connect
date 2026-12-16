@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod connections;
 pub mod editor;
+pub mod execution;
 pub mod files;
 pub mod fonts;
 pub mod logging;
@@ -51,34 +52,31 @@ pub fn run() {
         tracing::warn!("{problem}");
     }
     let title = workspace.window_title();
-    let runtime = match runtime_dir::RuntimeDir::create(var) {
-        Ok(dir) => Some(dir),
-        Err(err) => {
-            tracing::warn!("no runtime directory, SQL language features are off: {err}");
-            None
-        }
-    };
+    let runtime = create_runtime_dir(var);
     let runtime_path = runtime.as_ref().map(|dir| dir.path().to_path_buf());
     let documents = neodb_lsp::Documents::new(&workspace.working_dir_path);
-    let launch_input = editor::LaunchInput {
-        configured_nvim: loaded.config.nvim.clone(),
-        path_var: var("PATH"),
-        home: loaded.dirs.home.clone(),
-        working_dir: workspace.working_dir_path.clone(),
-        env: Vec::new(),
-        plugin: runtime.as_ref().map(|dir| editor::PluginSetup {
-            runtime: dir.runtime(),
-            socket: dir.socket(),
-        }),
-    };
+    let launch_input = launch_input(
+        &loaded.config,
+        &loaded.dirs.home,
+        &workspace,
+        runtime.as_ref(),
+    );
     let editor = Arc::new(editor::Editor::default());
+    let events: Arc<Mutex<Option<AppHandle>>> = Arc::default();
+    let (execution, language) = language_context(
+        &connections,
+        &documents,
+        loaded.config.results.page_size,
+        Arc::clone(&events),
+    );
 
     tauri::Builder::default()
         .manage(workspace)
         .manage(Arc::clone(&editor))
         .manage(fonts::IconFonts::default())
         .manage(Arc::clone(&connections))
-        .manage(documents.clone())
+        .manage(documents)
+        .manage(execution)
         .invoke_handler(tauri::generate_handler![
             commands::workspace_info,
             commands::editor_status,
@@ -99,6 +97,8 @@ pub fn run() {
             commands::connection_save,
             commands::connection_delete,
             commands::connection_test,
+            commands::result_fetch,
+            commands::query_cancel,
             commands::log_frontend
         ])
         .setup(move |app| {
@@ -106,8 +106,11 @@ pub fn run() {
                 window.set_title(&title)?;
             }
             let handle = app.handle().clone();
+            *events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle.clone());
             if let Some(dir) = runtime {
-                serve_language_server(&handle, dir, documents);
+                serve_language_server(&handle, dir, language);
             }
             watch_connections(&handle, &connections);
             warm_icon_fonts(&handle);
@@ -124,6 +127,41 @@ pub fn run() {
                 let _ = std::fs::remove_dir_all(path);
             }
         });
+}
+
+/// The private runtime directory (language server socket, Lua runtime); without
+/// one the editor still works, but without SQL features.
+fn create_runtime_dir(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<runtime_dir::RuntimeDir> {
+    match runtime_dir::RuntimeDir::create(var) {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            tracing::warn!("no runtime directory, SQL language features are off: {err}");
+            None
+        }
+    }
+}
+
+/// How to start Neovim, with the neodb plugin if there is a runtime directory.
+fn launch_input(
+    config: &config::AppConfig,
+    home: &std::path::Path,
+    workspace: &workspace::WorkspaceInfo,
+    runtime: Option<&runtime_dir::RuntimeDir>,
+) -> editor::LaunchInput {
+    editor::LaunchInput {
+        configured_nvim: config.nvim.clone(),
+        path_var: std::env::var_os("PATH"),
+        home: home.to_path_buf(),
+        working_dir: workspace.working_dir_path.clone(),
+        env: Vec::new(),
+        plugin: runtime.map(|dir| editor::PluginSetup {
+            runtime: dir.runtime(),
+            socket: dir.socket(),
+            keymaps: config.keymaps.enabled(),
+        }),
+    }
 }
 
 /// The platform keychain, or in-memory secrets (with a visible problem) if it is
@@ -163,6 +201,40 @@ fn watch_connections(handle: &AppHandle, connections: &Arc<connections::Connecti
     }
 }
 
+/// The executor for SQL runs, and the language server's context using it.
+fn language_context(
+    connections: &Arc<connections::Connections>,
+    documents: &neodb_lsp::Documents,
+    page_size: usize,
+    events: Arc<Mutex<Option<AppHandle>>>,
+) -> (Arc<execution::Execution>, neodb_lsp::Context) {
+    let execution = Arc::new(execution::Execution::new(
+        Arc::clone(connections) as Arc<dyn execution::Sessions>,
+        query_event_sink(events),
+        page_size,
+    ));
+    let context = neodb_lsp::Context {
+        documents: documents.clone(),
+        executor: Arc::clone(&execution) as Arc<dyn neodb_lsp::execute::Executor>,
+    };
+    (execution, context)
+}
+
+/// Forwards query events to the webview once the app handle exists.
+fn query_event_sink(handle: Arc<Mutex<Option<AppHandle>>>) -> execution::EventSink {
+    Arc::new(move |event| {
+        let handle = handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(handle) = handle
+            && let Err(err) = handle.emit(execution::QUERY_EVENT, event)
+        {
+            tracing::error!("cannot publish a query event: {err}");
+        }
+    })
+}
+
 /// Detects icon fonts in the background so they are ready when the editor asks.
 fn warm_icon_fonts(handle: &AppHandle) {
     let handle = handle.clone();
@@ -179,11 +251,11 @@ fn warm_icon_fonts(handle: &AppHandle) {
 fn serve_language_server(
     handle: &AppHandle,
     dir: runtime_dir::RuntimeDir,
-    documents: neodb_lsp::Documents,
+    context: neodb_lsp::Context,
 ) {
     let socket = dir.socket();
     match tauri::async_runtime::block_on(async {
-        neodb_lsp::socket::LspSocket::bind(&socket, documents)
+        neodb_lsp::socket::LspSocket::bind(&socket, context)
     }) {
         Ok(listener) => {
             tracing::info!(socket = %socket.display(), "language server listening");

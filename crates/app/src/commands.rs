@@ -5,9 +5,11 @@ use crate::connections::{
     ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordChange, TreeNode,
 };
 use crate::editor::{ActiveBuffer, Editor, EditorStatus, MouseInput};
+use crate::execution::Execution;
 use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
-use neodb_db::config::ConnectionConfig;
+use neodb_db::config::{ConnectionConfig, ConnectionId};
+use neodb_db::driver::Page;
 use neodb_nvim::grid::Frame;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -350,4 +352,34 @@ mod tests {
         assert_eq!(level, FrontendLogLevel::Warn);
         assert!(serde_json::from_str::<FrontendLogLevel>("\"fatal\"").is_err());
     }
+}
+
+/// Fetches the next page of an open result.
+///
+/// # Errors
+///
+/// Invalid id, the result is closed, or reading failed.
+#[tauri::command]
+pub async fn result_fetch(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+    result_id: u64,
+) -> Result<Page, String> {
+    let id = ConnectionId::new(&connection_id)?;
+    execution.fetch(&id, result_id).await
+}
+
+/// Cancels the query running on a connection (no-op if none runs).
+///
+/// # Errors
+///
+/// Invalid id.
+#[tauri::command]
+pub async fn query_cancel(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+) -> Result<(), String> {
+    let id = ConnectionId::new(&connection_id)?;
+    execution.cancel_connection(&id).await;
+    Ok(())
 }

@@ -1,8 +1,12 @@
 //! Drives the language server through the LSP wire protocol, like Neovim does.
 
-use neodb_lsp::Documents;
+use neodb_db::config::ConnectionId;
+use neodb_db::split::Dialect;
+use neodb_lsp::execute::{BoxFuture, Executor, ProgressSink, RunOutcome, RunRequest};
+use neodb_lsp::{Context, Documents};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -10,6 +14,8 @@ struct Client<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: i64,
+    /// Notifications that arrived while waiting for a response.
+    skipped: std::collections::VecDeque<Value>,
 }
 
 impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
@@ -18,6 +24,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            skipped: std::collections::VecDeque::new(),
         }
     }
 
@@ -53,12 +60,42 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
             .await;
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(5), self.read())
-                .await
-                .expect("response in time");
-            if message["id"] == id {
+            let message = self.next().await;
+            if message.get("method").is_none() && message["id"] == id {
                 assert!(message.get("error").is_none(), "{message}");
                 return message["result"].clone();
+            }
+            if message.get("id").is_none() {
+                self.skipped.push_back(message);
+            }
+        }
+    }
+
+    /// The next message from the server; requests from the server (e.g. creating
+    /// progress) are answered with `null` and returned too.
+    async fn next(&mut self) -> Value {
+        let message = tokio::time::timeout(Duration::from_secs(5), self.read())
+            .await
+            .expect("message in time");
+        if message.get("method").is_some() && message.get("id").is_some() {
+            let id = message["id"].clone();
+            self.send(json!({"jsonrpc": "2.0", "id": id, "result": null}))
+                .await;
+        }
+        message
+    }
+
+    /// Waits for the next server message with `method`, skipping others.
+    async fn expect(&mut self, method: &str) -> Value {
+        if let Some(i) = self.skipped.iter().position(|m| m["method"] == method)
+            && let Some(message) = self.skipped.remove(i)
+        {
+            return message["params"].clone();
+        }
+        loop {
+            let message = self.next().await;
+            if message["method"] == method {
+                return message["params"].clone();
             }
         }
     }
@@ -69,8 +106,15 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
     }
 
     async fn initialize(&mut self) -> Value {
+        self.initialize_with(json!({})).await
+    }
+
+    async fn initialize_with(&mut self, capabilities: Value) -> Value {
         let result = self
-            .request("initialize", json!({"processId": null, "capabilities": {}}))
+            .request(
+                "initialize",
+                json!({"processId": null, "capabilities": capabilities}),
+            )
             .await;
         self.notify("initialized", json!({})).await;
         result
@@ -81,11 +125,72 @@ fn uri(path: &Path) -> String {
     format!("file://{}", path.display())
 }
 
+/// Records runs; finishes them with `outcome`, or waits for a cancel when `block`.
+#[derive(Default)]
+struct FakeExecutor {
+    runs: Mutex<Vec<RunRequest>>,
+    outcome: Mutex<Option<RunOutcome>>,
+    block: std::sync::atomic::AtomicBool,
+    cancelled: Mutex<Vec<String>>,
+    cancel: tokio::sync::Notify,
+}
+
+impl Executor for FakeExecutor {
+    fn dialect(&self, connection: &ConnectionId) -> Result<Dialect, String> {
+        if connection.as_str() == "broken" {
+            Err("connection broken has an invalid config".into())
+        } else {
+            Ok(Dialect::Postgres)
+        }
+    }
+
+    fn run(&self, request: RunRequest, progress: ProgressSink) -> BoxFuture<'_, RunOutcome> {
+        Box::pin(async move {
+            for index in 0..request.statements.len() {
+                let _ = progress.send(index);
+            }
+            self.runs.lock().unwrap().push(request);
+            if self.block.load(std::sync::atomic::Ordering::SeqCst) {
+                self.cancel.notified().await;
+                return RunOutcome::Cancelled;
+            }
+            self.outcome
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(RunOutcome::Completed)
+        })
+    }
+
+    fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()> {
+        self.cancelled
+            .lock()
+            .unwrap()
+            .push(connection.as_str().to_owned());
+        self.cancel.notify_one();
+        Box::pin(async {})
+    }
+}
+
+fn context(documents: &Documents) -> Context {
+    context_with(documents, Arc::new(FakeExecutor::default()))
+}
+
+fn context_with(documents: &Documents, executor: Arc<FakeExecutor>) -> Context {
+    Context {
+        documents: documents.clone(),
+        executor,
+    }
+}
+
 fn in_memory(documents: &Documents) -> Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin> {
+    connect(context(documents))
+}
+
+fn connect(context: Context) -> Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin> {
     let (client_end, server_end) = tokio::io::duplex(64 * 1024);
     let (server_read, server_write) = tokio::io::split(server_end);
-    let docs = documents.clone();
-    tokio::spawn(async move { neodb_lsp::server::serve(server_read, server_write, docs).await });
+    tokio::spawn(async move { neodb_lsp::server::serve(server_read, server_write, context).await });
     let (read, write) = tokio::io::split(client_end);
     Client::new(read, write)
 }
@@ -108,6 +213,12 @@ async fn initialize_reports_capabilities() {
     let result = client.initialize().await;
     assert_eq!(result["serverInfo"]["name"], "neodb");
     assert_eq!(result["capabilities"]["textDocumentSync"], 1);
+    assert_eq!(result["capabilities"]["positionEncoding"], "utf-16");
+    assert_eq!(result["capabilities"]["codeActionProvider"], true);
+    assert_eq!(
+        result["capabilities"]["executeCommandProvider"]["commands"],
+        json!(["neodb.run", "neodb.cancel"])
+    );
     assert_eq!(client.request("shutdown", Value::Null).await, Value::Null);
 }
 
@@ -176,7 +287,7 @@ async fn serves_clients_on_a_unix_socket() {
     let path = dir.path().join("lsp.sock");
     std::fs::write(&path, "stale").unwrap();
     let docs = Documents::new(dir.path());
-    let socket = neodb_lsp::socket::LspSocket::bind(&path, docs).unwrap();
+    let socket = neodb_lsp::socket::LspSocket::bind(&path, context(&docs)).unwrap();
     assert_eq!(socket.path(), path);
 
     for _ in 0..2 {
@@ -187,4 +298,359 @@ async fn serves_clients_on_a_unix_socket() {
     }
     drop(socket);
     assert!(!path.exists());
+}
+
+const CAPABILITIES: &str = r#"{"general": {"positionEncodings": ["utf-8", "utf-16"]}, "window": {"workDoneProgress": true}}"#;
+
+/// A working directory with one SQL file bound to `connection`, opened in a client.
+struct Fixture<C> {
+    _dir: tempfile::TempDir,
+    uri: String,
+    executor: Arc<FakeExecutor>,
+    client: C,
+}
+
+async fn fixture(
+    connection: &str,
+    text: &str,
+) -> Fixture<Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin>> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir
+        .path()
+        .join(format!("connections/{connection}/sql/q.sql"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let docs = Documents::new(dir.path());
+    let executor = Arc::new(FakeExecutor::default());
+    let mut client = connect(context_with(&docs, Arc::clone(&executor)));
+    let result = client
+        .initialize_with(serde_json::from_str(CAPABILITIES).unwrap())
+        .await;
+    assert_eq!(result["capabilities"]["positionEncoding"], "utf-8");
+    let uri = uri(&file);
+    client
+        .notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": text}}),
+        )
+        .await;
+    eventually(|| docs.get(&uri).is_some()).await;
+    Fixture {
+        _dir: dir,
+        uri,
+        executor,
+        client,
+    }
+}
+
+fn run_args(uri: &str, mode: &str, extra: Value) -> Value {
+    let mut args = json!({"uri": uri, "mode": mode});
+    if let (Some(args), Value::Object(extra)) = (args.as_object_mut(), extra) {
+        args.extend(extra);
+    }
+    json!({"command": "neodb.run", "arguments": [args]})
+}
+
+const SQL: &str = "select 'ä';\nselect * frm t;\n";
+
+#[tokio::test]
+async fn runs_the_statement_at_the_cursor_with_progress() {
+    let mut f = fixture("pg", SQL).await;
+    let result = f
+        .client
+        .request(
+            "workspace/executeCommand",
+            run_args(
+                &f.uri,
+                "statement",
+                json!({"position": {"line": 0, "character": 3}}),
+            ),
+        )
+        .await;
+    assert_eq!(result, Value::Null);
+    // Earlier diagnostics are cleared when a run starts.
+    let cleared = f.client.expect("textDocument/publishDiagnostics").await;
+    assert_eq!(cleared["diagnostics"], json!([]));
+    let begin = f.client.expect("$/progress").await;
+    assert_eq!(begin["value"]["kind"], "begin");
+    assert_eq!(begin["value"]["title"], "Running SQL");
+    loop {
+        let progress = f.client.expect("$/progress").await;
+        if progress["value"]["kind"] == "end" {
+            assert_eq!(progress["value"]["message"], "done");
+            break;
+        }
+    }
+    let runs = f.executor.runs.lock().unwrap().clone();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].statements, ["select 'ä'"]);
+    assert_eq!(runs[0].connection.as_str(), "pg");
+    assert!(
+        runs[0]
+            .path
+            .as_ref()
+            .unwrap()
+            .ends_with("connections/pg/sql/q.sql")
+    );
+    assert_eq!(runs[0].uri, f.uri);
+}
+
+#[tokio::test]
+async fn failures_become_diagnostics() {
+    let mut f = fixture("pg", SQL).await;
+    *f.executor.outcome.lock().unwrap() = Some(RunOutcome::Failed {
+        index: 1,
+        message: "syntax error at or near \"frm\"".into(),
+        position: Some(9),
+    });
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(&f.uri, "buffer", json!({})),
+        )
+        .await;
+    assert_eq!(
+        f.client.expect("textDocument/publishDiagnostics").await["diagnostics"],
+        json!([])
+    );
+    let published = f.client.expect("textDocument/publishDiagnostics").await;
+    assert_eq!(published["uri"], f.uri);
+    assert_eq!(published["version"], 1);
+    let diagnostic = &published["diagnostics"][0];
+    assert_eq!(
+        diagnostic["range"],
+        json!({"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 12}})
+    );
+    assert_eq!(diagnostic["severity"], 1);
+    assert_eq!(diagnostic["source"], "neodb");
+    assert_eq!(diagnostic["message"], "syntax error at or near \"frm\"");
+    assert_eq!(
+        f.executor.runs.lock().unwrap()[0].statements,
+        ["select 'ä'", "select * frm t"]
+    );
+}
+
+#[tokio::test]
+async fn runs_a_selection_in_utf8_positions() {
+    let mut f = fixture("pg", SQL).await;
+    // Line 1 from "select" to the end, in UTF-8 bytes.
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(
+                &f.uri,
+                "selection",
+                json!({"range": {"start": {"line": 1, "character": 0}, "end": {"line": 2, "character": 0}}}),
+            ),
+        )
+        .await;
+    f.client.expect("textDocument/publishDiagnostics").await;
+    // The run starts once the client answered the progress request.
+    f.client.expect("$/progress").await;
+    eventually(|| !f.executor.runs.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        f.executor.runs.lock().unwrap()[0].statements,
+        ["select * frm t"]
+    );
+}
+
+#[tokio::test]
+async fn explains_why_nothing_runs() {
+    // No statement at the cursor.
+    let mut f = fixture("pg", SQL).await;
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(
+                &f.uri,
+                "statement",
+                json!({"position": {"line": 2, "character": 0}}),
+            ),
+        )
+        .await;
+    let message = f.client.expect("window/showMessage").await;
+    assert_eq!(message["type"], 2);
+    assert_eq!(message["message"], "No SQL statement at the cursor");
+
+    // Rejected by the executor.
+    *f.executor.outcome.lock().unwrap() =
+        Some(RunOutcome::Rejected("a query is already running".into()));
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(&f.uri, "buffer", json!({})),
+        )
+        .await;
+    let message = f.client.expect("window/showMessage").await;
+    assert_eq!(message["type"], 1);
+    assert_eq!(message["message"], "a query is already running");
+
+    // Unknown document.
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args("file:///nowhere.sql", "buffer", json!({})),
+        )
+        .await;
+    let message = f.client.expect("window/showMessage").await;
+    assert_eq!(message["message"], "The document is not open");
+
+    // Invalid connection config.
+    let mut broken = fixture("broken", SQL).await;
+    broken
+        .client
+        .request(
+            "workspace/executeCommand",
+            run_args(&broken.uri, "buffer", json!({})),
+        )
+        .await;
+    let message = broken.client.expect("window/showMessage").await;
+    assert!(
+        message["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid config"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn unbound_files_cannot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("loose.sql");
+    let docs = Documents::new(dir.path());
+    let mut client = in_memory(&docs);
+    client.initialize().await;
+    let uri = uri(&file);
+    client
+        .notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": "select 1"}}),
+        )
+        .await;
+    eventually(|| docs.get(&uri).is_some()).await;
+    client
+        .request(
+            "workspace/executeCommand",
+            run_args(&uri, "buffer", json!({})),
+        )
+        .await;
+    let message = client.expect("window/showMessage").await;
+    assert!(
+        message["message"]
+            .as_str()
+            .unwrap()
+            .contains("belongs to no connection"),
+        "{message}"
+    );
+    // No code actions either.
+    let actions = client
+        .request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}}),
+        )
+        .await;
+    assert_eq!(actions, Value::Null);
+    client
+        .request(
+            "workspace/executeCommand",
+            json!({"command": "neodb.cancel", "arguments": [{"uri": uri}]}),
+        )
+        .await;
+    let message = client.expect("window/showMessage").await;
+    assert!(
+        message["message"]
+            .as_str()
+            .unwrap()
+            .contains("belongs to no connection")
+    );
+}
+
+#[tokio::test]
+async fn cancels_a_running_query() {
+    let mut f = fixture("pg", SQL).await;
+    f.executor
+        .block
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(&f.uri, "buffer", json!({})),
+        )
+        .await;
+    f.client.expect("$/progress").await;
+    eventually(|| !f.executor.runs.lock().unwrap().is_empty()).await;
+    f.client
+        .request(
+            "workspace/executeCommand",
+            json!({"command": "neodb.cancel", "arguments": [{"uri": f.uri}]}),
+        )
+        .await;
+    assert_eq!(*f.executor.cancelled.lock().unwrap(), ["pg"]);
+    loop {
+        let progress = f.client.expect("$/progress").await;
+        if progress["value"]["kind"] == "end" {
+            assert_eq!(progress["value"]["message"], "cancelled");
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn offers_run_code_actions() {
+    let mut f = fixture("pg", SQL).await;
+    let at_cursor = f
+        .client
+        .request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": f.uri}, "range": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 2}}, "context": {"diagnostics": []}}),
+        )
+        .await;
+    let titles: Vec<&str> = at_cursor
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Run statement", "Run file"]);
+    let command = &at_cursor[0]["command"];
+    assert_eq!(command["command"], "neodb.run");
+    assert_eq!(
+        command["arguments"][0],
+        json!({"uri": f.uri, "mode": "statement", "position": {"line": 0, "character": 2}})
+    );
+    let selected = f
+        .client
+        .request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": f.uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 4}}, "context": {"diagnostics": []}}),
+        )
+        .await;
+    assert_eq!(selected[0]["title"], "Run selection");
+    assert_eq!(selected[0]["command"]["arguments"][0]["mode"], "selection");
+    assert_eq!(
+        selected[1]["command"]["arguments"][0],
+        json!({"uri": f.uri, "mode": "buffer"})
+    );
+}
+
+#[tokio::test]
+async fn rejects_unknown_commands_and_bad_arguments() {
+    let mut f = fixture("pg", SQL).await;
+    for params in [
+        json!({"command": "neodb.nope", "arguments": []}),
+        json!({"command": "neodb.run", "arguments": []}),
+        json!({"command": "neodb.run", "arguments": [{"mode": "buffer"}]}),
+    ] {
+        let id = 900;
+        f.client
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": "workspace/executeCommand", "params": params}))
+            .await;
+        loop {
+            let message = f.client.next().await;
+            if message["id"] == id && message.get("method").is_none() {
+                assert_eq!(message["error"]["code"], -32602, "{message}");
+                break;
+            }
+        }
+    }
 }

@@ -1,0 +1,706 @@
+//! Running SQL for the language server: executes statements on the connection's
+//! session, keeps track of what runs where (one run per connection), and reports
+//! everything to the result panel as [`QueryEvent`]s.
+
+use crate::connections::Connections;
+use neodb_db::config::{ConnectionId, Engine};
+use neodb_db::driver::{ExecError, Outcome, Page, Session};
+use neodb_db::split::Dialect;
+use neodb_lsp::execute::{BoxFuture, Executor, ProgressSink, RunOutcome, RunRequest};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+/// How a run ended, for the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunStatus {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// What happened to one statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "type"
+)]
+pub enum StatementResult {
+    /// It ran. `result_id` is set when more rows can be fetched.
+    Ok {
+        outcome: Outcome,
+        result_id: Option<u64>,
+    },
+    Error {
+        message: String,
+    },
+    Cancelled,
+}
+
+/// Events for the result panel. Results belong to the buffer (`path`) they were
+/// run from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "type"
+)]
+pub enum QueryEvent {
+    RunStarted {
+        run_id: u64,
+        path: Option<PathBuf>,
+        connection_id: String,
+        statements: Vec<String>,
+    },
+    StatementStarted {
+        run_id: u64,
+        index: usize,
+    },
+    StatementFinished {
+        run_id: u64,
+        index: usize,
+        elapsed_ms: u64,
+        result: StatementResult,
+    },
+    RunFinished {
+        run_id: u64,
+        status: RunStatus,
+    },
+    /// A run that could not start (busy, connect failed, ...).
+    RunRejected {
+        path: Option<PathBuf>,
+        connection_id: String,
+        message: String,
+    },
+}
+
+/// Tauri event carrying [`QueryEvent`]s.
+pub const QUERY_EVENT: &str = "query-event";
+
+/// Receives the events (the Tauri glue forwards them to the webview).
+pub type EventSink = Arc<dyn Fn(QueryEvent) + Send + Sync>;
+
+/// Where a session comes from (the connection manager; a fake in tests).
+pub trait Sessions: Send + Sync + 'static {
+    fn session<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Arc<Session>, String>>;
+    /// # Errors
+    ///
+    /// The connection does not exist or its config is invalid.
+    fn dialect(&self, id: &ConnectionId) -> Result<Dialect, String>;
+}
+
+impl Sessions for Connections {
+    fn session<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Arc<Session>, String>> {
+        Box::pin(Connections::session(self, id.as_str()))
+    }
+
+    fn dialect(&self, id: &ConnectionId) -> Result<Dialect, String> {
+        let config = self
+            .store()
+            .load(id)
+            .map_err(|e| format!("connection {id}: {e}"))?;
+        Ok(match config.engine {
+            Engine::Postgres(_) => Dialect::Postgres,
+            Engine::Sqlite(_) => Dialect::Sqlite,
+        })
+    }
+}
+
+struct Running {
+    cancelled: Arc<AtomicBool>,
+    canceller: neodb_db::driver::Canceller,
+}
+
+/// Runs SQL; implements the language server's [`Executor`].
+pub struct Execution {
+    sessions: Arc<dyn Sessions>,
+    events: EventSink,
+    page_size: usize,
+    next_id: AtomicU64,
+    running: Mutex<HashMap<ConnectionId, Running>>,
+    /// The result of each connection that can still fetch rows.
+    open_results: Mutex<HashMap<ConnectionId, u64>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+impl Execution {
+    #[must_use]
+    pub fn new(sessions: Arc<dyn Sessions>, events: EventSink, page_size: usize) -> Self {
+        Self {
+            sessions,
+            events,
+            page_size,
+            next_id: AtomicU64::new(1),
+            running: Mutex::default(),
+            open_results: Mutex::default(),
+        }
+    }
+
+    fn id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn emit(&self, event: QueryEvent) {
+        (self.events)(event);
+    }
+
+    /// Fetches the next page of a result.
+    ///
+    /// # Errors
+    ///
+    /// The result is no longer open (read to the end, or another statement ran on
+    /// the connection), or reading failed.
+    pub async fn fetch(&self, connection: &ConnectionId, result_id: u64) -> Result<Page, String> {
+        let closed =
+            || "this result is closed; run the statement again to see more rows".to_owned();
+        if lock(&self.open_results).get(connection) != Some(&result_id) {
+            return Err(closed());
+        }
+        if lock(&self.running).contains_key(connection) {
+            return Err("a query is running on this connection; try again when it is done".into());
+        }
+        let session = self.sessions.session(connection).await?;
+        let page = session.fetch(self.page_size).await.map_err(|e| e.0);
+        let mut open = lock(&self.open_results);
+        if !page.as_ref().is_ok_and(|p| p.more) && open.get(connection) == Some(&result_id) {
+            open.remove(connection);
+        }
+        page
+    }
+
+    /// Cancels the run on a connection; also closes its open result.
+    pub async fn cancel_connection(&self, connection: &ConnectionId) {
+        let canceller = lock(&self.running).get(connection).map(|r| {
+            r.cancelled.store(true, Ordering::SeqCst);
+            r.canceller.clone()
+        });
+        if let Some(canceller) = canceller {
+            canceller.cancel().await;
+        }
+    }
+
+    async fn run_statements(
+        &self,
+        request: &RunRequest,
+        session: &Session,
+        run_id: u64,
+        cancelled: &AtomicBool,
+        progress: &ProgressSink,
+    ) -> RunOutcome {
+        for (index, sql) in request.statements.iter().enumerate() {
+            if cancelled.load(Ordering::SeqCst) {
+                return RunOutcome::Cancelled;
+            }
+            let _ = progress.send(index);
+            self.emit(QueryEvent::StatementStarted { run_id, index });
+            lock(&self.open_results).remove(&request.connection);
+            let started = Instant::now();
+            let result = session.execute(sql, self.page_size).await;
+            let elapsed_ms = millis(started);
+            match result {
+                Ok(outcome) => {
+                    let more = matches!(&outcome, Outcome::Rows { page, .. } if page.more);
+                    let result_id = more.then(|| {
+                        let id = self.id();
+                        lock(&self.open_results).insert(request.connection.clone(), id);
+                        id
+                    });
+                    self.emit(QueryEvent::StatementFinished {
+                        run_id,
+                        index,
+                        elapsed_ms,
+                        result: StatementResult::Ok { outcome, result_id },
+                    });
+                }
+                Err(ExecError { message, position }) => {
+                    if cancelled.load(Ordering::SeqCst) {
+                        self.emit(QueryEvent::StatementFinished {
+                            run_id,
+                            index,
+                            elapsed_ms,
+                            result: StatementResult::Cancelled,
+                        });
+                        return RunOutcome::Cancelled;
+                    }
+                    self.emit(QueryEvent::StatementFinished {
+                        run_id,
+                        index,
+                        elapsed_ms,
+                        result: StatementResult::Error {
+                            message: message.clone(),
+                        },
+                    });
+                    return RunOutcome::Failed {
+                        index,
+                        message,
+                        position,
+                    };
+                }
+            }
+        }
+        RunOutcome::Completed
+    }
+
+    async fn run_request(&self, request: RunRequest, progress: ProgressSink) -> RunOutcome {
+        let connection_id = request.connection.to_string();
+        let reject = |message: String| {
+            self.emit(QueryEvent::RunRejected {
+                path: request.path.clone(),
+                connection_id: connection_id.clone(),
+                message: message.clone(),
+            });
+            RunOutcome::Rejected(message)
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        {
+            let running = lock(&self.running);
+            if running.contains_key(&request.connection) {
+                drop(running);
+                return reject(format!(
+                    "A query is already running on {connection_id}; cancel it first"
+                ));
+            }
+        }
+        let session = match self.sessions.session(&request.connection).await {
+            Ok(session) => session,
+            Err(err) => return reject(format!("Cannot connect to {connection_id}: {err}")),
+        };
+        {
+            let mut running = lock(&self.running);
+            if running.contains_key(&request.connection) {
+                drop(running);
+                return reject(format!(
+                    "A query is already running on {connection_id}; cancel it first"
+                ));
+            }
+            running.insert(
+                request.connection.clone(),
+                Running {
+                    cancelled: Arc::clone(&cancelled),
+                    canceller: session.canceller(),
+                },
+            );
+        }
+        let run_id = self.id();
+        self.emit(QueryEvent::RunStarted {
+            run_id,
+            path: request.path.clone(),
+            connection_id,
+            statements: request.statements.clone(),
+        });
+        let outcome = self
+            .run_statements(&request, &session, run_id, &cancelled, &progress)
+            .await;
+        lock(&self.running).remove(&request.connection);
+        let status = match outcome {
+            RunOutcome::Completed => RunStatus::Completed,
+            RunOutcome::Cancelled => RunStatus::Cancelled,
+            RunOutcome::Failed { .. } | RunOutcome::Rejected(_) => RunStatus::Failed,
+        };
+        self.emit(QueryEvent::RunFinished { run_id, status });
+        outcome
+    }
+}
+
+impl Executor for Execution {
+    fn dialect(&self, connection: &ConnectionId) -> Result<Dialect, String> {
+        self.sessions.dialect(connection)
+    }
+
+    fn run(&self, request: RunRequest, progress: ProgressSink) -> BoxFuture<'_, RunOutcome> {
+        Box::pin(self.run_request(request, progress))
+    }
+
+    fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()> {
+        let connection = connection.clone();
+        Box::pin(async move { self.cancel_connection(&connection).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neodb_db::driver::ConnectTarget;
+    use std::time::Duration;
+
+    /// SQLite sessions for any connection id; ids starting with `down` fail.
+    struct SqliteSessions {
+        path: PathBuf,
+        session: tokio::sync::OnceCell<Arc<Session>>,
+    }
+
+    impl Sessions for SqliteSessions {
+        fn session<'a>(
+            &'a self,
+            id: &'a ConnectionId,
+        ) -> BoxFuture<'a, Result<Arc<Session>, String>> {
+            Box::pin(async move {
+                if id.as_str().starts_with("down") {
+                    return Err("connection refused".into());
+                }
+                self.session
+                    .get_or_try_init(|| async {
+                        Session::connect(&ConnectTarget::Sqlite {
+                            path: self.path.clone(),
+                        })
+                        .await
+                        .map(Arc::new)
+                        .map_err(|e| e.0)
+                    })
+                    .await
+                    .cloned()
+            })
+        }
+
+        fn dialect(&self, _: &ConnectionId) -> Result<Dialect, String> {
+            Ok(Dialect::Sqlite)
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        execution: Arc<Execution>,
+        events: Arc<Mutex<Vec<QueryEvent>>>,
+    }
+
+    fn fixture(page_size: usize) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "create table n (v integer);
+                 with recursive s(v) as (select 1 union all select v + 1 from s where v < 25)
+                 insert into n select v from s;",
+            )
+            .unwrap();
+        let events: Arc<Mutex<Vec<QueryEvent>>> = Arc::default();
+        let record = Arc::clone(&events);
+        let execution = Arc::new(Execution::new(
+            Arc::new(SqliteSessions {
+                path,
+                session: tokio::sync::OnceCell::new(),
+            }),
+            Arc::new(move |e| record.lock().unwrap().push(e)),
+            page_size,
+        ));
+        Fixture {
+            _dir: dir,
+            execution,
+            events,
+        }
+    }
+
+    fn id(s: &str) -> ConnectionId {
+        ConnectionId::new(s).unwrap()
+    }
+
+    fn request(connection: &str, statements: &[&str]) -> RunRequest {
+        RunRequest {
+            uri: "file:///w/q.sql".into(),
+            path: Some("/w/q.sql".into()),
+            connection: id(connection),
+            statements: statements.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn sink() -> (ProgressSink, tokio::sync::mpsc::UnboundedReceiver<usize>) {
+        tokio::sync::mpsc::unbounded_channel()
+    }
+
+    #[tokio::test]
+    async fn runs_statements_and_reports_events() {
+        let f = fixture(10);
+        let (progress, mut started) = sink();
+        let outcome = f
+            .execution
+            .run(
+                request(
+                    "db",
+                    &["select count(*) from n", "delete from n where v > 20"],
+                ),
+                progress,
+            )
+            .await;
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(started.recv().await, Some(0));
+        assert_eq!(started.recv().await, Some(1));
+        let events = f.events.lock().unwrap().clone();
+        assert_eq!(events.len(), 6, "{events:#?}");
+        let QueryEvent::RunStarted {
+            run_id,
+            path,
+            connection_id,
+            statements,
+        } = &events[0]
+        else {
+            panic!("{:?}", events[0]);
+        };
+        assert_eq!(path.as_deref(), Some(std::path::Path::new("/w/q.sql")));
+        assert_eq!(connection_id, "db");
+        assert_eq!(statements.len(), 2);
+        assert_eq!(
+            events[1],
+            QueryEvent::StatementStarted {
+                run_id: *run_id,
+                index: 0
+            }
+        );
+        let QueryEvent::StatementFinished { result, .. } = &events[2] else {
+            panic!("{:?}", events[2]);
+        };
+        let StatementResult::Ok { outcome, result_id } = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(*result_id, None, "everything fit in one page");
+        let Outcome::Rows { page, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(page.rows, [[Some("25".to_owned())]]);
+        let QueryEvent::StatementFinished { result, .. } = &events[4] else {
+            panic!("{:?}", events[4]);
+        };
+        assert_eq!(
+            *result,
+            StatementResult::Ok {
+                outcome: Outcome::Done {
+                    command: "DELETE".into(),
+                    rows_affected: Some(5)
+                },
+                result_id: None
+            }
+        );
+        assert_eq!(
+            events[5],
+            QueryEvent::RunFinished {
+                run_id: *run_id,
+                status: RunStatus::Completed
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_at_the_first_failure() {
+        let f = fixture(10);
+        let (progress, _) = sink();
+        let outcome = f
+            .execution
+            .run(
+                request("db", &["select 1", "select * frm n", "select 3"]),
+                progress,
+            )
+            .await;
+        let RunOutcome::Failed {
+            index,
+            message,
+            position,
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(index, 1);
+        assert!(message.contains("syntax error"), "{message}");
+        assert_eq!(position, Some(9));
+        let events = f.events.lock().unwrap().clone();
+        assert!(matches!(
+            events.last(),
+            Some(QueryEvent::RunFinished {
+                status: RunStatus::Failed,
+                ..
+            })
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, QueryEvent::StatementStarted { index: 2, .. })),
+            "the third statement did not run"
+        );
+    }
+
+    #[tokio::test]
+    async fn pages_through_open_results() {
+        let f = fixture(10);
+        let (progress, _) = sink();
+        f.execution
+            .run(request("db", &["select v from n order by v"]), progress)
+            .await;
+        let result_id = f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                QueryEvent::StatementFinished {
+                    result: StatementResult::Ok { result_id, .. },
+                    ..
+                } => *result_id,
+                _ => None,
+            })
+            .expect("an open result");
+        let db = id("db");
+        assert!(f.execution.fetch(&db, result_id + 100).await.is_err());
+        let second = f.execution.fetch(&db, result_id).await.unwrap();
+        assert_eq!(second.rows[0], [Some("11".to_owned())]);
+        assert!(second.more);
+        let third = f.execution.fetch(&db, result_id).await.unwrap();
+        assert_eq!(third.rows.len(), 5);
+        assert!(!third.more);
+        let err = f.execution.fetch(&db, result_id).await.unwrap_err();
+        assert!(err.contains("closed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_new_run_closes_the_open_result() {
+        let f = fixture(10);
+        let (progress, _) = sink();
+        f.execution
+            .run(request("db", &["select v from n"]), progress.clone())
+            .await;
+        f.execution
+            .run(request("db", &["select 1"]), progress)
+            .await;
+        let first_result = f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                QueryEvent::StatementFinished {
+                    result: StatementResult::Ok { result_id, .. },
+                    ..
+                } => *result_id,
+                _ => None,
+            })
+            .unwrap();
+        assert!(f.execution.fetch(&id("db"), first_result).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_runs_that_cannot_start() {
+        let f = fixture(10);
+        let (progress, _) = sink();
+        let outcome = f
+            .execution
+            .run(request("down", &["select 1"]), progress)
+            .await;
+        let RunOutcome::Rejected(message) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(message.contains("connection refused"), "{message}");
+        assert!(matches!(
+            f.events.lock().unwrap().as_slice(),
+            [QueryEvent::RunRejected { connection_id, .. }] if connection_id == "down"
+        ));
+        assert_eq!(f.execution.dialect(&id("x")), Ok(Dialect::Sqlite));
+    }
+
+    #[tokio::test]
+    async fn cancels_and_rejects_parallel_runs() {
+        let f = fixture(10);
+        let endless = "with recursive s(v) as (select 1 union all select v + 1 from s) \
+                       select count(*) from s";
+        let running = {
+            let execution = Arc::clone(&f.execution);
+            tokio::spawn(async move {
+                let (progress, _) = sink();
+                execution
+                    .run(request("db", &[endless, "select 2"]), progress)
+                    .await
+            })
+        };
+        // Wait until it runs.
+        for _ in 0..200 {
+            if f.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, QueryEvent::StatementStarted { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (progress, _) = sink();
+        let busy = f
+            .execution
+            .run(request("db", &["select 1"]), progress)
+            .await;
+        assert!(
+            matches!(&busy, RunOutcome::Rejected(m) if m.contains("already running")),
+            "{busy:?}"
+        );
+        let err = f.execution.fetch(&id("db"), 1).await.unwrap_err();
+        assert!(err.contains("closed") || err.contains("running"), "{err}");
+        f.execution.cancel(&id("db")).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        let events = f.events.lock().unwrap().clone();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            QueryEvent::StatementFinished {
+                result: StatementResult::Cancelled,
+                ..
+            }
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(QueryEvent::RunFinished {
+                status: RunStatus::Cancelled,
+                ..
+            })
+        ));
+        // Cancelling when nothing runs is harmless, and the connection works again.
+        f.execution.cancel(&id("db")).await;
+        let (progress, _) = sink();
+        assert_eq!(
+            f.execution
+                .run(request("db", &["select 1"]), progress)
+                .await,
+            RunOutcome::Completed
+        );
+    }
+
+    #[test]
+    fn events_serialize_for_the_frontend() {
+        let event = QueryEvent::StatementFinished {
+            run_id: 1,
+            index: 0,
+            elapsed_ms: 5,
+            result: StatementResult::Ok {
+                outcome: Outcome::Done {
+                    command: "INSERT".into(),
+                    rows_affected: Some(1),
+                },
+                result_id: Some(7),
+            },
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "statementFinished");
+        assert_eq!(json["elapsedMs"], 5);
+        assert_eq!(json["result"]["type"], "ok");
+        assert_eq!(json["result"]["resultId"], 7);
+        assert_eq!(json["result"]["outcome"]["type"], "done");
+        let rejected = serde_json::to_value(QueryEvent::RunRejected {
+            path: None,
+            connection_id: "c".into(),
+            message: "m".into(),
+        })
+        .unwrap();
+        assert_eq!(rejected["connectionId"], "c");
+    }
+}

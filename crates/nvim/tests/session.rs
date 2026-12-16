@@ -223,7 +223,7 @@ async fn plugin_reports_buffers_and_opens_files() {
     let mut session = Session::start(&opts, handler).await.unwrap();
     session.info().await.unwrap();
     session
-        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap();
     wait_for_event(&events, |e| {
@@ -259,7 +259,7 @@ async fn user_config_can_customize_opening() {
     let mut session = Session::start(&opts, handler).await.unwrap();
     session.info().await.unwrap();
     session
-        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap();
     session
@@ -284,7 +284,7 @@ async fn attach_survives_a_runtimepath_reset() {
     let mut session = Session::start(&opts, handler).await.unwrap();
     session.info().await.unwrap();
     session
-        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap();
     wait_for_event(&events, |e| matches!(e, PluginEvent::BufEnter { .. })).await;
@@ -299,7 +299,7 @@ async fn health_check_reports_attach_state() {
     let mut session = Session::start(&opts, handler).await.unwrap();
     session.info().await.unwrap();
     session
-        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap();
     session.nvim.command("checkhealth neodb").await.unwrap();
@@ -335,7 +335,7 @@ async fn attach_without_runtime_fails_clearly() {
     let mut session = Session::start(&opts, IgnoreNotifications).await.unwrap();
     session.info().await.unwrap();
     let err = session
-        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd)
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap_err();
     assert!(err.contains("neodb plugin"), "{err}");

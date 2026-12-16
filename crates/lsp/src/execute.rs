@@ -1,0 +1,342 @@
+//! Running SQL from a document: what to run (the plan), the interface to the app
+//! that executes it, and turning failures into diagnostics.
+
+use crate::position::{Encoding, offset_of, position_of};
+use neodb_db::config::ConnectionId;
+use neodb_db::split::{Dialect, split, statement_at};
+use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use tower_lsp_server::ls_types::{Diagnostic, DiagnosticSeverity, Position, Range};
+
+/// Command that runs SQL; arguments: one [`RunArgs`].
+pub const RUN_COMMAND: &str = "neodb.run";
+/// Command that cancels the running SQL of a document; arguments: one [`CancelArgs`].
+pub const CANCEL_COMMAND: &str = "neodb.cancel";
+
+/// What to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunMode {
+    /// The statement at `position`.
+    Statement,
+    /// The statements in `range`.
+    Selection,
+    /// The whole document.
+    Buffer,
+}
+
+/// Arguments of [`RUN_COMMAND`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunArgs {
+    pub uri: String,
+    pub mode: RunMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range>,
+}
+
+/// Arguments of [`CANCEL_COMMAND`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelArgs {
+    pub uri: String,
+}
+
+/// One statement to run, located in the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedStatement {
+    pub sql: String,
+    /// Byte offset of the statement in the document.
+    pub start: usize,
+}
+
+/// Why nothing can be run.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlanError {
+    #[error("No SQL statement at the cursor")]
+    NoStatementAtCursor,
+    #[error("The selection contains no SQL statement")]
+    EmptySelection,
+    #[error("The file contains no SQL statement")]
+    EmptyBuffer,
+    #[error("{0} needs a {1}")]
+    MissingArgument(&'static str, &'static str),
+}
+
+/// Works out the statements to run.
+///
+/// # Errors
+///
+/// There is nothing to run, or the mode's position/range is missing.
+pub fn plan(
+    text: &str,
+    dialect: Dialect,
+    args: &RunArgs,
+    encoding: Encoding,
+) -> Result<Vec<PlannedStatement>, PlanError> {
+    let located = |base: usize, source: &str, statements: Vec<neodb_db::split::Statement>| {
+        statements
+            .into_iter()
+            .map(|s| PlannedStatement {
+                sql: s.text(source).to_owned(),
+                start: base + s.range.start,
+            })
+            .collect::<Vec<_>>()
+    };
+    match args.mode {
+        RunMode::Statement => {
+            let position = args.position.ok_or(PlanError::MissingArgument(
+                "running a statement",
+                "position",
+            ))?;
+            let offset = offset_of(text, position, encoding);
+            let statements = split(text, dialect);
+            let index =
+                statement_at(text, &statements, offset).ok_or(PlanError::NoStatementAtCursor)?;
+            Ok(located(0, text, vec![statements[index].clone()]))
+        }
+        RunMode::Selection => {
+            let range = args
+                .range
+                .ok_or(PlanError::MissingArgument("running a selection", "range"))?;
+            let start = offset_of(text, range.start, encoding);
+            let end = offset_of(text, range.end, encoding).max(start);
+            let selected = &text[start..end];
+            let planned = located(start, selected, split(selected, dialect));
+            if planned.is_empty() {
+                Err(PlanError::EmptySelection)
+            } else {
+                Ok(planned)
+            }
+        }
+        RunMode::Buffer => {
+            let planned = located(0, text, split(text, dialect));
+            if planned.is_empty() {
+                Err(PlanError::EmptyBuffer)
+            } else {
+                Ok(planned)
+            }
+        }
+    }
+}
+
+/// A boxed future, for the object-safe [`Executor`] trait.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A run handed to the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRequest {
+    pub uri: String,
+    pub path: Option<PathBuf>,
+    pub connection: ConnectionId,
+    pub statements: Vec<String>,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// Every statement ran.
+    Completed,
+    /// Statement `index` failed; later statements did not run. `position` is a
+    /// byte offset into that statement.
+    Failed {
+        index: usize,
+        message: String,
+        position: Option<usize>,
+    },
+    /// The run was cancelled.
+    Cancelled,
+    /// The run did not start (e.g. the connection is busy or unreachable).
+    Rejected(String),
+}
+
+/// Reports which statement (by index) is starting.
+pub type ProgressSink = tokio::sync::mpsc::UnboundedSender<usize>;
+
+/// Executes runs; implemented by the app, which owns the connections and shows
+/// the results.
+pub trait Executor: Send + Sync + 'static {
+    /// The dialect of a connection (from its config; does not connect).
+    ///
+    /// # Errors
+    ///
+    /// The connection does not exist or its config is invalid.
+    fn dialect(&self, connection: &ConnectionId) -> Result<Dialect, String>;
+
+    /// Runs the statements in order, stopping at the first failure.
+    fn run(&self, request: RunRequest, progress: ProgressSink) -> BoxFuture<'_, RunOutcome>;
+
+    /// Cancels the run on a connection, if one is running.
+    fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()>;
+}
+
+/// Name of the diagnostics' source.
+pub const DIAGNOSTIC_SOURCE: &str = "neodb";
+
+/// The diagnostic for a failed statement: at the token the database points at,
+/// or over the whole statement.
+#[must_use]
+pub fn failure_diagnostic(
+    text: &str,
+    statement: &PlannedStatement,
+    message: &str,
+    position: Option<usize>,
+    encoding: Encoding,
+) -> Diagnostic {
+    let statement_end = statement.start + statement.sql.len();
+    let (from, to) = match position.filter(|&p| p < statement.sql.len()) {
+        Some(p) => {
+            let from = statement.start + p;
+            let token = text[from..statement_end]
+                .char_indices()
+                .find(|&(i, c)| i > 0 && !(c.is_alphanumeric() || c == '_'))
+                .map_or(statement_end, |(i, _)| from + i);
+            (from, token)
+        }
+        None => (statement.start, statement_end),
+    };
+    Diagnostic {
+        range: Range::new(
+            position_of(text, from, encoding),
+            position_of(text, to, encoding),
+        ),
+        severity: Some(DiagnosticSeverity::ERROR),
+        source: Some(DIAGNOSTIC_SOURCE.to_owned()),
+        message: message.to_owned(),
+        ..Diagnostic::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "select 1;\nselect * frm t;\n\nselect 3";
+
+    fn args(mode: RunMode) -> RunArgs {
+        RunArgs {
+            uri: "file:///q.sql".into(),
+            mode,
+            position: None,
+            range: None,
+        }
+    }
+
+    fn sqls(planned: &[PlannedStatement]) -> Vec<&str> {
+        planned.iter().map(|p| p.sql.as_str()).collect()
+    }
+
+    #[test]
+    fn plans_the_statement_at_the_cursor() {
+        let mut a = args(RunMode::Statement);
+        a.position = Some(Position::new(1, 3));
+        let planned = plan(TEXT, Dialect::Postgres, &a, Encoding::Utf16).unwrap();
+        assert_eq!(sqls(&planned), ["select * frm t"]);
+        assert_eq!(planned[0].start, 10);
+        a.position = Some(Position::new(2, 0));
+        assert_eq!(
+            plan(TEXT, Dialect::Postgres, &a, Encoding::Utf16),
+            Err(PlanError::NoStatementAtCursor)
+        );
+        a.position = None;
+        assert!(matches!(
+            plan(TEXT, Dialect::Postgres, &a, Encoding::Utf16),
+            Err(PlanError::MissingArgument(..))
+        ));
+    }
+
+    #[test]
+    fn plans_selections() {
+        let mut a = args(RunMode::Selection);
+        a.range = Some(Range::new(Position::new(0, 7), Position::new(3, 0)));
+        let planned = plan(TEXT, Dialect::Postgres, &a, Encoding::Utf8).unwrap();
+        // A partial selection runs exactly what is selected.
+        assert_eq!(sqls(&planned), ["1", "select * frm t"]);
+        assert_eq!(planned[1].start, 10);
+        a.range = Some(Range::new(Position::new(2, 0), Position::new(2, 0)));
+        assert_eq!(
+            plan(TEXT, Dialect::Postgres, &a, Encoding::Utf8),
+            Err(PlanError::EmptySelection)
+        );
+        // An inverted range is empty, not a panic.
+        a.range = Some(Range::new(Position::new(1, 5), Position::new(0, 0)));
+        assert_eq!(
+            plan(TEXT, Dialect::Postgres, &a, Encoding::Utf8),
+            Err(PlanError::EmptySelection)
+        );
+        a.range = None;
+        assert!(plan(TEXT, Dialect::Postgres, &a, Encoding::Utf8).is_err());
+    }
+
+    #[test]
+    fn plans_the_whole_buffer() {
+        let planned = plan(
+            TEXT,
+            Dialect::Sqlite,
+            &args(RunMode::Buffer),
+            Encoding::Utf8,
+        )
+        .unwrap();
+        assert_eq!(sqls(&planned), ["select 1", "select * frm t", "select 3"]);
+        assert_eq!(
+            plan(
+                " -- nothing\n",
+                Dialect::Sqlite,
+                &args(RunMode::Buffer),
+                Encoding::Utf8
+            ),
+            Err(PlanError::EmptyBuffer)
+        );
+        assert_eq!(
+            PlanError::EmptyBuffer.to_string(),
+            "The file contains no SQL statement"
+        );
+    }
+
+    #[test]
+    fn diagnostics_cover_the_token_or_the_statement() {
+        let statement = PlannedStatement {
+            sql: "select * frm t".into(),
+            start: 10,
+        };
+        let at = failure_diagnostic(TEXT, &statement, "syntax error", Some(9), Encoding::Utf16);
+        assert_eq!(
+            at.range,
+            Range::new(Position::new(1, 9), Position::new(1, 12))
+        );
+        assert_eq!(at.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(at.source.as_deref(), Some("neodb"));
+        assert_eq!(at.message, "syntax error");
+        let whole = failure_diagnostic(TEXT, &statement, "boom", None, Encoding::Utf16);
+        assert_eq!(
+            whole.range,
+            Range::new(Position::new(1, 0), Position::new(1, 14))
+        );
+        // A token at the statement's end runs to the end.
+        let last = failure_diagnostic(TEXT, &statement, "x", Some(13), Encoding::Utf16);
+        assert_eq!(last.range.end, Position::new(1, 14));
+        // A position outside the statement falls back to the statement.
+        let outside = failure_diagnostic(TEXT, &statement, "x", Some(99), Encoding::Utf16);
+        assert_eq!(outside.range, whole.range);
+    }
+
+    #[test]
+    fn run_args_use_camel_case() {
+        let parsed: RunArgs = serde_json::from_value(serde_json::json!({
+            "uri": "file:///a.sql", "mode": "selection",
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 0}}
+        }))
+        .unwrap();
+        assert_eq!(parsed.mode, RunMode::Selection);
+        assert!(parsed.position.is_none());
+        let json = serde_json::to_value(args(RunMode::Buffer)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"uri": "file:///q.sql", "mode": "buffer"})
+        );
+    }
+}

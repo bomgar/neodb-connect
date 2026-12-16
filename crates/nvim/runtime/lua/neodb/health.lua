@@ -28,6 +28,17 @@ function M.check()
     vim.health.info("no language server client yet (it starts with the first SQL buffer)")
   end
 
+  local keymaps = {}
+  for action, keys in pairs(state.keymaps or {}) do
+    table.insert(keymaps, action .. " = " .. keys)
+  end
+  table.sort(keymaps)
+  if #keymaps > 0 then
+    vim.health.info("keymaps in SQL buffers (config.toml [keymaps]): " .. table.concat(keymaps, ", "))
+  else
+    vim.health.info("no keymaps in SQL buffers; use :NeodbRun, :NeodbRunFile, :NeodbCancel")
+  end
+
   local connection = vim.b.neodb_connection
   if connection then
     vim.health.info("current buffer belongs to connection " .. connection)

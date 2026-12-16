@@ -71,7 +71,11 @@ pub struct Page {
 
 /// What executing one statement produced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "type"
+)]
 pub enum Outcome {
     /// A result set: its columns and the first page.
     Rows {

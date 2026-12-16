@@ -78,6 +78,8 @@ pub struct LaunchInput {
 pub struct PluginSetup {
     pub runtime: PathBuf,
     pub socket: PathBuf,
+    /// Buffer-local mappings in SQL buffers: (plugin action, keys).
+    pub keymaps: Vec<(String, String)>,
 }
 
 /// The buffer currently shown in Neovim, as far as the app cares.
@@ -166,7 +168,7 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
     };
     if let Some(plugin) = &input.plugin
         && let Err(err) = session
-            .attach_plugin(&plugin.socket, &input.working_dir)
+            .attach_plugin(&plugin.socket, &input.working_dir, &plugin.keymaps)
             .await
     {
         // The editor still works; only SQL language features are missing.
@@ -1040,6 +1042,220 @@ mod tests {
         );
     }
 
+    /// Polls `check` until it returns `Some`, failing after 10 seconds.
+    async fn wait_for<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(value) = check().await {
+                return value;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The whole chain with real processes: keys typed in Neovim run SQL through
+    /// the plugin, the language server and the executor on a real SQLite database;
+    /// results arrive as events, failures as diagnostics in Neovim.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One scenario; splitting it restarts Neovim per step.
+    async fn keymaps_and_commands_run_sql_end_to_end() {
+        use crate::execution::{Execution, QueryEvent, StatementResult};
+        use neodb_db::driver::Outcome;
+
+        let home = tempfile::tempdir().unwrap();
+        let wd = home.path().join("work");
+        let conn_dir = wd.join("connections/local");
+        std::fs::create_dir_all(conn_dir.join("sql")).unwrap();
+        std::fs::write(
+            conn_dir.join("connection.toml"),
+            "engine = \"sqlite\"\npath = \"local.db\"\n",
+        )
+        .unwrap();
+        rusqlite::Connection::open(conn_dir.join("local.db"))
+            .unwrap()
+            .execute_batch("create table t (x int); insert into t values (1), (2);")
+            .unwrap();
+        let file = conn_dir.join("sql/run.sql");
+        std::fs::write(&file, "select 1 as a;\nselect count(*) as n from t;\n").unwrap();
+
+        let connections = Arc::new(crate::connections::Connections::new(
+            neodb_db::store::Store::new(&wd),
+            home.path().to_path_buf(),
+            Arc::new(neodb_db::secrets::MemorySecrets::default()),
+            Arc::new(|_| None),
+        ));
+        let events: Arc<Mutex<Vec<QueryEvent>>> = Arc::default();
+        let record = Arc::clone(&events);
+        let execution = Arc::new(Execution::new(
+            connections,
+            Arc::new(move |e| record.lock().unwrap().push(e)),
+            100,
+        ));
+        let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
+        let documents = neodb_lsp::Documents::new(&wd);
+        let _socket = neodb_lsp::socket::LspSocket::bind(
+            &runtime.socket(),
+            neodb_lsp::Context {
+                documents: documents.clone(),
+                executor: execution,
+            },
+        )
+        .unwrap();
+
+        let editor = Arc::new(Editor::default());
+        let mut launch_input = input(&wd, home.path());
+        launch_input.plugin = Some(PluginSetup {
+            runtime: runtime.runtime(),
+            socket: runtime.socket(),
+            keymaps: crate::config::Keymaps::default().enabled(),
+        });
+        editor.configure(launch_input, Arc::new(|_| {}));
+        editor.start().await.unwrap();
+        editor.open_file(&file).await.unwrap();
+        let lua = async |code: &str| {
+            let session = editor.session.lock().await;
+            session
+                .as_ref()
+                .unwrap()
+                .nvim
+                .exec_lua(code, vec![])
+                .await
+                .unwrap()
+        };
+        wait_for("the client to attach", async || {
+            (lua("return vim.b.neodb_connection").await.as_str() == Some("local")).then_some(())
+        })
+        .await;
+
+        // Rows of the last finished statement, as text.
+        let last_rows = |events: &[QueryEvent]| {
+            events.iter().rev().find_map(|e| match e {
+                QueryEvent::StatementFinished {
+                    result:
+                        StatementResult::Ok {
+                            outcome: Outcome::Rows { page, .. },
+                            ..
+                        },
+                    ..
+                } => Some(page.rows.clone()),
+                _ => None,
+            })
+        };
+        let finished_runs = |events: &[QueryEvent]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, QueryEvent::RunFinished { .. }))
+                .count()
+        };
+
+        // Normal-mode keymap: the statement under the cursor (line 1).
+        editor.input("<C-CR>").await.unwrap();
+        wait_for("the first run", async || {
+            (finished_runs(&events.lock().unwrap()) == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            last_rows(&events.lock().unwrap()),
+            Some(vec![vec![Some("1".to_owned())]])
+        );
+
+        // Second line.
+        editor.input("j<C-CR>").await.unwrap();
+        wait_for("the second run", async || {
+            (finished_runs(&events.lock().unwrap()) == 2).then_some(())
+        })
+        .await;
+        assert_eq!(
+            last_rows(&events.lock().unwrap()),
+            Some(vec![vec![Some("2".to_owned())]])
+        );
+
+        // Visual-mode keymap over both lines, then the file command: two statements each.
+        editor.input("ggVj<C-CR>").await.unwrap();
+        wait_for("the selection run", async || {
+            (finished_runs(&events.lock().unwrap()) == 3).then_some(())
+        })
+        .await;
+        editor.input(":NeodbRunFile<CR>").await.unwrap();
+        wait_for("the file run", async || {
+            (finished_runs(&events.lock().unwrap()) == 4).then_some(())
+        })
+        .await;
+        let statements: Vec<usize> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                QueryEvent::RunStarted {
+                    statements,
+                    path,
+                    connection_id,
+                    ..
+                } => {
+                    assert_eq!(connection_id, "local");
+                    assert!(path.as_ref().unwrap().ends_with("run.sql"));
+                    Some(statements.len())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statements, [1, 1, 2, 2]);
+
+        // A failing statement becomes a diagnostic at the offending token.
+        lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'select * frm t;' })").await;
+        editor.input("gg<C-CR>").await.unwrap();
+        let diagnostic = wait_for("the diagnostic", async || {
+            let found = lua(
+                "local d = vim.diagnostic.get(0)[1]; \
+                 return d and (d.source .. ':' .. d.lnum .. ':' .. d.col .. ':' .. d.message) or nil",
+            )
+            .await;
+            found.as_str().map(str::to_owned)
+        })
+        .await;
+        assert!(diagnostic.starts_with("neodb:0:9:"), "{diagnostic}");
+        assert!(diagnostic.contains("syntax error"), "{diagnostic}");
+        editor.set_session(None).await;
+    }
+
+    /// An executor that runs nothing (these tests only need the language server).
+    struct NoExecutor;
+
+    impl neodb_lsp::execute::Executor for NoExecutor {
+        fn dialect(
+            &self,
+            _: &neodb_db::config::ConnectionId,
+        ) -> Result<neodb_db::split::Dialect, String> {
+            Err("no execution in this test".into())
+        }
+
+        fn run(
+            &self,
+            _: neodb_lsp::execute::RunRequest,
+            _: neodb_lsp::execute::ProgressSink,
+        ) -> neodb_lsp::execute::BoxFuture<'_, neodb_lsp::execute::RunOutcome> {
+            Box::pin(async { neodb_lsp::execute::RunOutcome::Rejected("no".into()) })
+        }
+
+        fn cancel(
+            &self,
+            _: &neodb_db::config::ConnectionId,
+        ) -> neodb_lsp::execute::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn test_context(documents: &neodb_lsp::Documents) -> neodb_lsp::Context {
+        neodb_lsp::Context {
+            documents: documents.clone(),
+            executor: Arc::new(NoExecutor),
+        }
+    }
+
     #[tokio::test]
     async fn sql_files_attach_the_language_server_and_report_their_connection() {
         let home = tempfile::tempdir().unwrap();
@@ -1052,13 +1268,15 @@ mod tests {
         let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
         let documents = neodb_lsp::Documents::new(&wd);
         let _socket =
-            neodb_lsp::socket::LspSocket::bind(&runtime.socket(), documents.clone()).unwrap();
+            neodb_lsp::socket::LspSocket::bind(&runtime.socket(), test_context(&documents))
+                .unwrap();
 
         let editor = Arc::new(Editor::default());
         let mut launch_input = input(&wd, home.path());
         launch_input.plugin = Some(PluginSetup {
             runtime: runtime.runtime(),
             socket: runtime.socket(),
+            keymaps: Vec::new(),
         });
         editor.configure(launch_input, Arc::new(|_| {}));
         let buffers: Arc<Mutex<Vec<ActiveBuffer>>> = Arc::default();

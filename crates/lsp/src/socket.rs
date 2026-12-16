@@ -1,12 +1,12 @@
 //! Serving the language server on a Unix socket in a private directory.
 
-use crate::documents::Documents;
+use crate::server::Context;
 use std::path::{Path, PathBuf};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
 /// Listens for LSP clients; every connection gets its own server session over the
-/// shared [`Documents`]. The socket file is removed when this is dropped.
+/// shared [`Context`]. The socket file is removed when this is dropped.
 pub struct LspSocket {
     path: PathBuf,
     accept: JoinHandle<()>,
@@ -18,7 +18,7 @@ impl LspSocket {
     /// # Errors
     ///
     /// The socket cannot be bound.
-    pub fn bind(path: &Path, documents: Documents) -> std::io::Result<Self> {
+    pub fn bind(path: &Path, context: Context) -> std::io::Result<Self> {
         if path.exists() {
             std::fs::remove_file(path)?;
         }
@@ -27,10 +27,10 @@ impl LspSocket {
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
-                        let documents = documents.clone();
+                        let context = context.clone();
                         tokio::spawn(async move {
                             let (read, write) = tokio::io::split(stream);
-                            crate::server::serve(read, write, documents).await;
+                            crate::server::serve(read, write, context).await;
                             tracing::debug!("language server client disconnected");
                         });
                     }

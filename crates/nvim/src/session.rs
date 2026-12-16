@@ -30,12 +30,17 @@ pub const RUNTIME_PATH_CMD: &str =
 pub const RUNTIME_ENV: &str = "NEODB_RUNTIME";
 
 const ATTACH_LUA: &str = r#"
-local socket, working_dir, channel = ...
+local socket, working_dir, channel, keymaps = ...
 local rt = vim.env.NEODB_RUNTIME
 if rt and not vim.tbl_contains(vim.opt.rtp:get(), rt) then
   vim.opt.rtp:prepend(rt) -- a plugin manager may have reset runtimepath
 end
-require("neodb")._attach({ socket = socket, working_dir = working_dir, channel = channel })
+require("neodb")._attach({
+  socket = socket,
+  working_dir = working_dir,
+  channel = channel,
+  keymaps = keymaps,
+})
 "#;
 
 /// How to launch Neovim.
@@ -257,8 +262,9 @@ impl Session {
         parse_info(&value)
     }
 
-    /// Activates the `neodb` plugin: language server socket, working directory and
-    /// the channel to report events on. Requires the runtime directory in
+    /// Activates the `neodb` plugin: language server socket, working directory,
+    /// the channel to report events on, and the buffer-local mappings for SQL
+    /// buffers as (action, keys) pairs. Requires the runtime directory in
     /// `NEODB_RUNTIME`.
     ///
     /// # Errors
@@ -268,6 +274,7 @@ impl Session {
         &self,
         socket: &std::path::Path,
         working_dir: &std::path::Path,
+        keymaps: &[(String, String)],
     ) -> Result<(), String> {
         let info = self.nvim.get_api_info().await.map_err(|e| e.to_string())?;
         let channel = info
@@ -281,6 +288,14 @@ impl Session {
                     Value::from(socket.display().to_string()),
                     Value::from(working_dir.display().to_string()),
                     Value::from(channel),
+                    Value::Map(
+                        keymaps
+                            .iter()
+                            .map(|(action, keys)| {
+                                (Value::from(action.as_str()), Value::from(keys.as_str()))
+                            })
+                            .collect(),
+                    ),
                 ],
             )
             .await

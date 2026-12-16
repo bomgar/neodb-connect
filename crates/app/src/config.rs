@@ -13,6 +13,74 @@ pub struct AppConfig {
     pub working_dir: Option<String>,
     /// Path to the `nvim` executable. Absolute or `~/...`; searched when unset.
     pub nvim: Option<String>,
+    /// Keys for running SQL in SQL buffers (buffer-local, Neovim key notation).
+    #[serde(default)]
+    pub keymaps: Keymaps,
+    /// How results are fetched.
+    #[serde(default)]
+    pub results: ResultsConfig,
+}
+
+/// Keys of the neodb plugin's mappings in SQL buffers. An empty string disables
+/// a mapping.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keymaps {
+    /// Normal mode: run the statement under the cursor.
+    pub run_statement: String,
+    /// Visual mode: run the selection.
+    pub run_selection: String,
+    /// Normal mode: run the whole file.
+    pub run_file: String,
+    /// Normal mode: cancel the running query.
+    pub cancel: String,
+}
+
+impl Default for Keymaps {
+    fn default() -> Self {
+        Self {
+            run_statement: "<C-CR>".into(),
+            run_selection: "<C-CR>".into(),
+            run_file: "<C-S-CR>".into(),
+            cancel: "<C-F2>".into(),
+        }
+    }
+}
+
+impl Keymaps {
+    /// The mappings as (plugin action, keys) pairs, disabled ones left out.
+    #[must_use]
+    pub fn enabled(&self) -> Vec<(String, String)> {
+        [
+            ("statement", &self.run_statement),
+            ("selection", &self.run_selection),
+            ("file", &self.run_file),
+            ("cancel", &self.cancel),
+        ]
+        .into_iter()
+        .filter(|(_, keys)| !keys.trim().is_empty())
+        .map(|(action, keys)| (action.to_owned(), keys.trim().to_owned()))
+        .collect()
+    }
+}
+
+/// Default number of rows per page.
+pub const DEFAULT_PAGE_SIZE: usize = 500;
+
+/// `[results]` settings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResultsConfig {
+    /// Rows fetched at once (first page and every further page), at most 10 000.
+    pub page_size: usize,
+}
+
+impl Default for ResultsConfig {
+    fn default() -> Self {
+        Self {
+            page_size: DEFAULT_PAGE_SIZE,
+        }
+    }
 }
 
 /// Outcome of loading the config: the config to use, and a problem to report if the
@@ -78,6 +146,43 @@ mod tests {
     fn parses_nvim_path() {
         let config = parse("nvim = \"/opt/nvim/bin/nvim\"").unwrap();
         assert_eq!(config.nvim.as_deref(), Some("/opt/nvim/bin/nvim"));
+    }
+
+    #[test]
+    fn keymaps_and_results_have_defaults() {
+        let config = parse("").unwrap();
+        assert_eq!(config.keymaps, Keymaps::default());
+        assert_eq!(config.results.page_size, DEFAULT_PAGE_SIZE);
+        assert_eq!(
+            config.keymaps.enabled(),
+            [
+                ("statement".to_owned(), "<C-CR>".to_owned()),
+                ("selection".to_owned(), "<C-CR>".to_owned()),
+                ("file".to_owned(), "<C-S-CR>".to_owned()),
+                ("cancel".to_owned(), "<C-F2>".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn keymaps_can_be_changed_and_disabled() {
+        let config = parse(
+            "[keymaps]\nrun_statement = \"<leader>e\"\nrun_file = \"\"\n[results]\npage_size = 100\n",
+        )
+        .unwrap();
+        assert_eq!(config.keymaps.run_statement, "<leader>e");
+        assert_eq!(
+            config.keymaps.cancel, "<C-F2>",
+            "unset keys keep their default"
+        );
+        let enabled = config.keymaps.enabled();
+        assert!(
+            enabled.iter().all(|(action, _)| action != "file"),
+            "{enabled:?}"
+        );
+        assert_eq!(config.results.page_size, 100);
+        assert!(parse("[keymaps]\nrun = \"x\"").unwrap_err().contains("run"));
+        assert!(parse("[results]\npagesize = 1").is_err());
     }
 
     #[test]

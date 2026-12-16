@@ -17,6 +17,17 @@ local state = {
   socket = nil,
   working_dir = nil,
   channel = nil,
+  -- Buffer-local mappings in SQL buffers, from the app's config.toml:
+  -- action ("statement", "selection", "file", "cancel") -> keys.
+  keymaps = {},
+}
+
+-- What each mapping action does: mode and <Plug> mapping.
+local actions = {
+  statement = { mode = "n", plug = "<Plug>(neodb-run-statement)", desc = "Run SQL statement" },
+  selection = { mode = "x", plug = "<Plug>(neodb-run-selection)", desc = "Run selected SQL" },
+  file = { mode = "n", plug = "<Plug>(neodb-run-file)", desc = "Run SQL file" },
+  cancel = { mode = "n", plug = "<Plug>(neodb-cancel)", desc = "Cancel running SQL" },
 }
 
 --- User configuration; may be called before or after the app attaches.
@@ -59,6 +70,124 @@ local function request_buffer_info(client, buf)
   end, buf)
 end
 
+--- The neodb client attached to a buffer, or nil (with a message).
+local function client_for(buf)
+  local client = vim.lsp.get_clients({ bufnr = buf, name = "neodb" })[1]
+  if not client then
+    vim.notify("neodb: this buffer is not attached to the neodb language server", vim.log.levels.WARN)
+  end
+  return client
+end
+
+--- An LSP position for a 0-based row and byte column in the client's encoding.
+local function lsp_position(buf, row, col, client)
+  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+  col = math.min(col, #line)
+  return { line = row, character = vim.str_utfindex(line, client.offset_encoding, col, false) }
+end
+
+--- The last visual selection as an LSP range (end exclusive).
+local function selection_range(buf, client)
+  local mode = vim.fn.visualmode()
+  local s = vim.api.nvim_buf_get_mark(buf, "<")
+  local e = vim.api.nvim_buf_get_mark(buf, ">")
+  if s[1] > e[1] or (s[1] == e[1] and s[2] > e[2]) then
+    s, e = e, s
+  end
+  if mode == "v" then
+    local line = vim.api.nvim_buf_get_lines(buf, e[1] - 1, e[1], false)[1] or ""
+    -- The end mark is on the last selected character; include all of its bytes.
+    local last = e[2] + 1
+    if last <= #line then
+      last = e[2] + #vim.fn.strcharpart(line:sub(e[2] + 1), 0, 1)
+    end
+    return {
+      start = lsp_position(buf, s[1] - 1, s[2], client),
+      ["end"] = lsp_position(buf, e[1] - 1, last, client),
+    }
+  end
+  -- Linewise (and blockwise, treated as linewise): whole lines.
+  return {
+    start = { line = s[1] - 1, character = 0 },
+    ["end"] = { line = e[1], character = 0 },
+  }
+end
+
+--- Runs SQL in the current buffer: mode is "statement" (under the cursor),
+--- "selection" (the last visual selection) or "file".
+function M.run(mode)
+  local buf = vim.api.nvim_get_current_buf()
+  local client = client_for(buf)
+  if not client then
+    return
+  end
+  local args = { uri = vim.uri_from_bufnr(buf) }
+  if mode == "statement" then
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    args.mode = "statement"
+    args.position = lsp_position(buf, cursor[1] - 1, cursor[2], client)
+  elseif mode == "selection" then
+    args.mode = "selection"
+    args.range = selection_range(buf, client)
+  elseif mode == "file" then
+    args.mode = "buffer"
+  else
+    error("neodb.run: unknown mode " .. tostring(mode))
+  end
+  client:request("workspace/executeCommand", { command = "neodb.run", arguments = { args } }, nil, buf)
+end
+
+--- Cancels the SQL running for the current buffer's connection.
+function M.cancel()
+  local buf = vim.api.nvim_get_current_buf()
+  local client = client_for(buf)
+  if client then
+    client:request(
+      "workspace/executeCommand",
+      { command = "neodb.cancel", arguments = { { uri = vim.uri_from_bufnr(buf) } } },
+      nil,
+      buf
+    )
+  end
+end
+
+--- Defines the <Plug> mappings and user commands (global, idempotent).
+local function define_commands()
+  vim.keymap.set("n", actions.statement.plug, function()
+    M.run("statement")
+  end, { desc = actions.statement.desc })
+  vim.keymap.set("x", actions.selection.plug, ":<C-u>lua require('neodb').run('selection')<CR>", {
+    silent = true,
+    desc = actions.selection.desc,
+  })
+  vim.keymap.set("n", actions.file.plug, function()
+    M.run("file")
+  end, { desc = actions.file.desc })
+  vim.keymap.set("n", actions.cancel.plug, M.cancel, { desc = actions.cancel.desc })
+
+  vim.api.nvim_create_user_command("NeodbRun", function(cmd)
+    if cmd.range > 0 then
+      M.run("selection")
+    else
+      M.run("statement")
+    end
+  end, { range = true, desc = "Run the SQL statement under the cursor, or the selection" })
+  vim.api.nvim_create_user_command("NeodbRunFile", function()
+    M.run("file")
+  end, { desc = "Run the whole SQL file" })
+  vim.api.nvim_create_user_command("NeodbCancel", M.cancel, { desc = "Cancel the running SQL" })
+end
+
+--- Sets the configured buffer-local mappings in a SQL buffer.
+local function map_keys(buf)
+  for action, keys in pairs(state.keymaps or {}) do
+    local spec = actions[action]
+    if spec and type(keys) == "string" and keys ~= "" then
+      vim.keymap.set(spec.mode, keys, spec.plug, { buffer = buf, remap = true, desc = spec.desc })
+    end
+  end
+end
+
 --- Starts (or reuses) the neodb language server client for a buffer.
 local function start_client(buf)
   if not state.socket or not vim.api.nvim_buf_is_valid(buf) then
@@ -70,6 +199,7 @@ local function start_client(buf)
     root_dir = state.working_dir,
     on_attach = function(client, bufnr)
       request_buffer_info(client, bufnr)
+      map_keys(bufnr)
     end,
   }, { bufnr = buf })
 end
@@ -79,6 +209,8 @@ function M._attach(opts)
   state.socket = opts.socket
   state.working_dir = opts.working_dir
   state.channel = opts.channel
+  state.keymaps = opts.keymaps or {}
+  define_commands()
 
   local group = vim.api.nvim_create_augroup("neodb", { clear = true })
   vim.api.nvim_create_autocmd("FileType", {

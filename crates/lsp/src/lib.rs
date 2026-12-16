@@ -2,7 +2,10 @@
 
 pub mod binding;
 pub mod documents;
+pub mod execute;
+pub mod position;
 pub mod server;
 pub mod socket;
 
 pub use documents::Documents;
+pub use server::Context;

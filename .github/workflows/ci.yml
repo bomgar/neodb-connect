@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      # rust-toolchain.toml selects the toolchain and components.
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-llvm-cov
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: just install
+
+      # Linux runs the full gate (what `just check` runs) and reports coverage.
+      - name: Check (format, lint, tests, coverage gate)
+        if: runner.os == 'Linux'
+        run: just check
+
+      - name: Coverage summary
+        if: runner.os == 'Linux' && !cancelled() && hashFiles('coverage/ui/coverage-summary.json') != ''
+        run: |
+          echo "## Coverage" >> "$GITHUB_STEP_SUMMARY"
+          just coverage-summary >> "$GITHUB_STEP_SUMMARY"
+
+      # macOS: lint and tests without coverage (the gate is platform-independent).
+      - name: Lint and test
+        if: runner.os == 'macOS'
+        run: just lint test
+
+      - name: Build
+        run: |
+          pnpm build
+          cargo build --workspace --locked

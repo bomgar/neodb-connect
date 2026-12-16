@@ -64,6 +64,17 @@ coverage-rust:
 coverage-ui:
     pnpm coverage --coverage.thresholds.lines={{coverage_min}}
 
+# Print line coverage of both parts as a markdown table (run after `just coverage`)
+coverage-summary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rust=$(cargo llvm-cov report --ignore-filename-regex '{{rust_cov_ignore}}' --json --summary-only | jq '.data[0].totals.lines.percent')
+    ui=$(jq '.total.lines.pct' coverage/ui/coverage-summary.json)
+    echo "| Part | Line coverage | Minimum |"
+    echo "|---|---:|---:|"
+    printf '| Rust | %.1f%% | %s%% |\n' "$rust" "{{coverage_min}}"
+    printf '| Frontend | %.1f%% | %s%% |\n' "$ui" "{{coverage_min}}"
+
 # Open the Rust coverage report as HTML
 coverage-html:
     cargo llvm-cov --workspace --ignore-filename-regex '{{rust_cov_ignore}}' --open

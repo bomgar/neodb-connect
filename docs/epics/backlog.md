@@ -1,0 +1,15 @@
+# Backlog / later
+
+Unordered ideas, to be promoted into epics when relevant.
+
+- Additional databases: MySQL/MariaDB, MSSQL, Oracle, DuckDB, ClickHouse
+- SSH tunnels, advanced SSL options, cloud auth (IAM tokens)
+- Transaction management UI (auto-commit toggle, commit/rollback, pending indicator)
+- Inline data editing in the result grid with generated DML preview
+- Externalized Neovim UI: native popupmenu, cmdline, messages, multigrid
+- Table/DDL viewers, ER diagrams
+- Explain plan visualization
+- Query history & saved snippets browser
+- Schema diff / migrations helpers
+- AI-assisted SQL
+- Windows support

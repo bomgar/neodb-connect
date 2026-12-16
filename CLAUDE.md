@@ -24,7 +24,7 @@ language server**. Runs on macOS and Linux.
 |---|---|
 | Shell / UI | Tauri (Rust backend + React frontend in system webview) |
 | Core language | Rust |
-| Editor | System-installed `nvim --embed` (not bundled), msgpack-RPC UI protocol (`ext_linegrid`), grid drawn by our frontend |
+| Editor | System-installed `nvim --embed` (not bundled, minimum 0.13), msgpack-RPC UI protocol (`ext_linegrid`), grid drawn by our frontend |
 | Neovim config | User's normal config; app sets `vim.g.neodb = true` (analogous to `vim.g.vscode`) before user config runs, and injects a small app-side Lua plugin that attaches the LSP |
 | Project data | Connections as TOML in the working directory, one subdirectory per connection, each with a `sql/` folder of SQL files bound to it |
 | Testing | Measured coverage, **≥ 70%** for Rust and frontend, enforced in CI |

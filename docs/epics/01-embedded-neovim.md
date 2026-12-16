@@ -14,7 +14,7 @@ speed and input fidelity in a webview).
 ## Scope
 In:
 - Spawn/supervise the Neovim process; locate the system `nvim` binary, check minimum
-  version, clear error if missing/too old
+  version (**0.13**), clear error if missing/too old
 - Attach as a UI using the linegrid protocol; render text, highlights, cursor, modes
 - Keyboard input incl. modifiers, IME basics, mouse (click, scroll, select)
 - Resize handling, font selection and size

@@ -156,6 +156,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::copy_text,
         commands::result_export,
         commands::export_cancel,
+        commands::connection_set_default_schema,
         commands::log_frontend
     ]
 }

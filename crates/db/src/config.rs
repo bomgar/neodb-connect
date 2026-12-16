@@ -112,6 +112,10 @@ pub struct PostgresConfig {
     pub user: String,
     pub ssl_mode: SslMode,
     pub password: PasswordSource,
+    /// Schema searched first for unqualified names (`search_path`), set from the
+    /// tree. Not managed by the connection dialog: saving the dialog keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_schema: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +173,7 @@ struct RawPostgres {
     user: Option<String>,
     ssl_mode: Option<SslMode>,
     password: Option<RawPassword>,
+    default_schema: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -242,6 +247,7 @@ pub fn parse(text: &str) -> Result<ConnectionConfig, String> {
                     user,
                     ssl_mode: raw.ssl_mode.unwrap_or_default(),
                     password: password(raw.password)?,
+                    default_schema: non_empty(raw.default_schema),
                 }),
             })
         }
@@ -305,6 +311,22 @@ pub fn update_document(doc: &mut DocumentMut, config: &ConnectionConfig) {
     }
 }
 
+/// Sets or removes `default_schema` in existing file contents, keeping comments.
+///
+/// # Errors
+///
+/// `existing` is not valid TOML.
+pub fn set_default_schema(existing: &str, schema: Option<&str>) -> Result<String, String> {
+    let mut doc = existing.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    match schema {
+        Some(schema) => doc["default_schema"] = value(schema),
+        None => {
+            doc.remove("default_schema");
+        }
+    }
+    Ok(doc.to_string())
+}
+
 /// Serializes `config` into a new `connection.toml`.
 #[must_use]
 pub fn to_toml(config: &ConnectionConfig) -> String {
@@ -327,6 +349,40 @@ pub fn update_toml(existing: &str, config: &ConnectionConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_schema_is_read_set_and_kept_by_dialog_saves() {
+        let text = "# my db\nengine = \"postgres\"\nuser = \"me\"\ndefault_schema = \" shop \"\n";
+        let Engine::Postgres(pg) = parse(text).unwrap().engine else {
+            panic!("postgres expected");
+        };
+        assert_eq!(pg.default_schema.as_deref(), Some("shop"));
+        // Saving from the dialog (which does not know the key) keeps it.
+        let mut from_dialog = parse(text).unwrap();
+        if let Engine::Postgres(pg) = &mut from_dialog.engine {
+            pg.default_schema = None;
+            pg.host = "db".into();
+        }
+        let saved = update_toml(text, &from_dialog);
+        assert!(saved.contains("default_schema = \" shop \""), "{saved}");
+        assert!(saved.contains("host = \"db\""), "{saved}");
+        // Setting and clearing it keeps comments.
+        let set = set_default_schema(text, Some("sales")).unwrap();
+        assert!(set.starts_with("# my db\n"), "{set}");
+        assert!(set.contains("default_schema = \"sales\""), "{set}");
+        let cleared = set_default_schema(&set, None).unwrap();
+        assert!(!cleared.contains("default_schema"), "{cleared}");
+        assert!(set_default_schema("engine = [", Some("x")).is_err());
+        // Empty means unset.
+        let Engine::Postgres(pg) =
+            parse("engine = \"postgres\"\nuser = \"me\"\ndefault_schema = \"\"")
+                .unwrap()
+                .engine
+        else {
+            panic!()
+        };
+        assert_eq!(pg.default_schema, None);
+    }
 
     fn pg(text: &str) -> PostgresConfig {
         match parse(text).unwrap().engine {
@@ -383,6 +439,7 @@ mod tests {
                 user: "me".into(),
                 ssl_mode: SslMode::Require,
                 password: PasswordSource::Env("PGPASS".into()),
+                default_schema: None,
             })
         );
     }
@@ -479,6 +536,7 @@ mod tests {
                 user: "u".into(),
                 ssl_mode: SslMode::Disable,
                 password: PasswordSource::Keyring,
+                default_schema: None,
             }),
         };
         let updated = update_toml(existing, &config);

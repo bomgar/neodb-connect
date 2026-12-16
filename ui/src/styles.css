@@ -490,6 +490,10 @@ button.danger {
   color: var(--color-accent);
 }
 
+.tree-row--default-schema .tree-label {
+  font-weight: 600;
+}
+
 .tree-row--active-connection .tree-label {
   font-weight: 600;
 }

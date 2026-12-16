@@ -32,6 +32,7 @@ function actions(): ConnectionActions {
     onEdit: vi.fn(),
     onDelete: vi.fn(),
     onOpenFile: vi.fn(),
+    onSetDefaultSchema: vi.fn(),
     onNewFile: vi.fn(),
   };
 }
@@ -310,5 +311,38 @@ describe("ConnectionTree", () => {
     expect(await screen.findByRole("treeitem", { name: /report\.sql/ })).toHaveClass(
       "tree-row--active",
     );
+  });
+
+  it("offers the default schema on PostgreSQL schemas and shows it bold", async () => {
+    const a = actions();
+    const fake = fakeTreeBackend([summary("pg", { engine: "postgres" })], (ref) =>
+      Promise.resolve(
+        ref.kind === "connection"
+          ? [
+              { kind: "schema", connectionId: "pg", name: "public", isDefault: false },
+              { kind: "schema", connectionId: "pg", name: "shop", isDefault: true },
+            ]
+          : [],
+      ),
+    );
+    render(<Harness backend={fake.backend} actions={a} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /pg/ }));
+    const shop = await screen.findByRole("treeitem", { name: /shop/ });
+    expect(shop).toHaveClass("tree-row--default-schema");
+    expect(shop).toHaveTextContent("default");
+    fireEvent.contextMenu(shop);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Clear default schema" }));
+    expect(a.onSetDefaultSchema).toHaveBeenCalledWith("pg", null);
+    fireEvent.contextMenu(screen.getByRole("treeitem", { name: /public/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use as default schema" }));
+    expect(a.onSetDefaultSchema).toHaveBeenCalledWith("pg", "public");
+  });
+
+  it("offers no default schema on SQLite", async () => {
+    const fake = fakeTreeBackend();
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /local/ }));
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /main/ }));
+    expect(screen.queryByRole("menuitem", { name: /default schema/ })).not.toBeInTheDocument();
   });
 });

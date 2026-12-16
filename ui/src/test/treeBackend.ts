@@ -19,7 +19,7 @@ export function defaultChildren(ref: NodeRef): TreeNode[] {
     case "connection":
       return [
         { kind: "sqlFolder", connectionId, count: 1 },
-        { kind: "schema", connectionId, name: "main" },
+        { kind: "schema", connectionId, name: "main", isDefault: false },
       ];
     case "sqlFolder":
       return [{ kind: "sqlFile", connectionId, name: "report.sql", path: "/w/report.sql" }];

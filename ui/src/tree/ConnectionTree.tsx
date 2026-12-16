@@ -11,7 +11,14 @@ export type ConnectionActions = {
   onDelete: (id: string) => void;
   onOpenFile: (path: string) => void;
   onNewFile: (connectionId: string) => void;
+  /** Makes a schema the connection's default (`null` clears it). */
+  onSetDefaultSchema: (connectionId: string, schema: string | null) => void;
 };
+
+/** The schema node of a row, if it is one. */
+function schemaOf(row: Row): { name: string; isDefault: boolean } | null {
+  return row.item.type === "node" && row.item.node.kind === "schema" ? row.item.node : null;
+}
 
 /** The SQL file path of a row, if it is a SQL file. */
 function sqlFileOf(row: Row): string | null {
@@ -117,6 +124,24 @@ export function ConnectionTree({
       }
       if (row.item.node.kind === "sqlFolder") {
         return [{ label: "New SQL file…", onSelect: () => actions.onNewFile(id) }, refresh];
+      }
+      const schema = schemaOf(row);
+      const engine = rows.find((r) => r.item.type === "connection" && r.item.connection.id === id);
+      const postgres =
+        engine?.item.type === "connection" && engine.item.connection.engine === "postgres";
+      if (schema && postgres) {
+        return [
+          schema.isDefault
+            ? {
+                label: "Clear default schema",
+                onSelect: () => actions.onSetDefaultSchema(id, null),
+              }
+            : {
+                label: "Use as default schema",
+                onSelect: () => actions.onSetDefaultSchema(id, schema.name),
+              },
+          refresh,
+        ];
       }
       return [refresh];
     }
@@ -274,6 +299,7 @@ export function ConnectionTree({
                   isError ? "tree-error" : "",
                   isActiveFile ? "tree-row--active" : "",
                   isActiveConnection ? "tree-row--active-connection" : "",
+                  schemaOf(row)?.isDefault ? "tree-row--default-schema" : "",
                 ].join(" ")}
                 style={{ paddingLeft: indent(row.level) }}
                 onClick={() => tree.select(row.key)}

@@ -21,6 +21,24 @@ pub struct PgSession {
     /// used for metadata, so browsing works while a result is open or a query runs.
     exec: tokio::sync::Mutex<Option<PgExec>>,
     cancel: Arc<Mutex<Option<CancelToken>>>,
+    /// The connection's default schema (first in `search_path`).
+    default_schema: Mutex<Option<String>>,
+    /// The default changed: set it on the execution connection before it runs
+    /// the next statement (until then a `SET search_path` of the user's stays).
+    exec_path_stale: std::sync::atomic::AtomicBool,
+}
+
+/// The statement that makes `schema` the default (`None`: the server default).
+#[must_use]
+pub fn search_path_sql(schema: Option<&str>) -> String {
+    match schema {
+        Some("public") => "set search_path to public".to_owned(),
+        Some(schema) => format!(
+            "set search_path to \"{}\", public",
+            schema.replace('"', "\"\"")
+        ),
+        None => "set search_path to default".to_owned(),
+    }
 }
 
 /// Phrases a `tokio-postgres` error for users: the server's message when there
@@ -119,6 +137,12 @@ impl PgSession {
 
     pub async fn connect(config: &PostgresConfig, password: Option<&str>) -> Result<Self, DbError> {
         let (client, connection) = Self::open(config, password).await?;
+        if let Some(schema) = &config.default_schema {
+            client
+                .batch_execute(&search_path_sql(Some(schema)))
+                .await
+                .map_err(|e| describe(&e))?;
+        }
         Ok(Self {
             client,
             connection,
@@ -126,7 +150,32 @@ impl PgSession {
             password: password.map(str::to_owned),
             exec: tokio::sync::Mutex::new(None),
             cancel: Arc::new(Mutex::new(None)),
+            default_schema: Mutex::new(config.default_schema.clone()),
+            exec_path_stale: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    fn schema(&self) -> Option<String> {
+        self.default_schema
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Changes the default schema: at once on the metadata connection, on the
+    /// execution connection before its next statement.
+    pub async fn set_default_schema(&self, schema: Option<String>) -> Result<(), DbError> {
+        self.client
+            .batch_execute(&search_path_sql(schema.as_deref()))
+            .await
+            .map_err(|e| describe(&e))?;
+        *self
+            .default_schema
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = schema;
+        self.exec_path_stale
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// Handle that cancels the query running on the execution connection.
@@ -141,6 +190,15 @@ impl PgSession {
                 old.close();
             }
             let (client, connection) = Self::open(&self.config, self.password.as_deref()).await?;
+            if let Some(schema) = self.schema() {
+                client
+                    .batch_execute(&search_path_sql(Some(&schema)))
+                    .await
+                    .map_err(|e| describe(&e))?;
+            }
+            // A fresh connection has the current default already.
+            self.exec_path_stale
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             let fresh = PgExec::new(client, connection);
             *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(fresh.cancel_token());
@@ -156,6 +214,15 @@ impl PgSession {
     pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
         let mut exec = self.exec.lock().await;
         self.ensure_exec(&mut exec).await?;
+        if self
+            .exec_path_stale
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && let Some(exec) = exec.as_mut()
+        {
+            exec.batch(&search_path_sql(self.schema().as_deref()))
+                .await
+                .map_err(ExecError::from)?;
+        }
         match exec.as_mut() {
             Some(exec) => exec.execute(sql, page_size).await,
             None => Err(ExecError::new("no execution connection")),
@@ -400,6 +467,7 @@ mod tests {
             user: "me".into(),
             ssl_mode: SslMode::Require,
             password: PasswordSource::Keyring,
+            default_schema: None,
         };
         let pg = pg_config(&config, Some("pw"));
         assert_eq!(pg.get_ports(), [6543]);
@@ -430,6 +498,7 @@ mod tests {
             user: "u".into(),
             ssl_mode: SslMode::Disable,
             password: PasswordSource::None,
+            default_schema: None,
         };
         let Err(err) = PgSession::connect(&config, None).await else {
             panic!("connecting to port 1 should fail");

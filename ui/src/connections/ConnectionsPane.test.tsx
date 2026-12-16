@@ -99,4 +99,22 @@ describe("ConnectionsPane", () => {
     await waitFor(() => expect(open).toHaveBeenCalledWith("/w/connections/local/sql/new.sql"));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("sets the default schema, refreshes the tree and shows failures", async () => {
+    const fake = fakeTreeBackend([summary("pg", { engine: "postgres" })]);
+    const change = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce("the server refused");
+    render(<ConnectionsPane treeBackend={fake.backend} changeDefaultSchema={change} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /pg/ }));
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /main/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use as default schema" }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith("pg", "main"));
+    // The tree reloads (refresh asks the backend to drop cached metadata).
+    await waitFor(() => expect(fake.refreshed).toEqual(["pg"]));
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /main/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use as default schema" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the server refused");
+  });
 });

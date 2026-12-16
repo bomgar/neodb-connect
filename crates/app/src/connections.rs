@@ -76,7 +76,12 @@ pub enum TreeNode {
         path: PathBuf,
     },
     #[serde(rename_all = "camelCase")]
-    Schema { connection_id: String, name: String },
+    Schema {
+        connection_id: String,
+        name: String,
+        /// The connection's default schema (searched first for unqualified names).
+        is_default: bool,
+    },
     #[serde(rename_all = "camelCase")]
     Group {
         connection_id: String,
@@ -314,6 +319,51 @@ impl Connections {
         Ok(Arc::clone(&entry.session))
     }
 
+    /// The configured default schema of a connection (PostgreSQL only).
+    fn default_schema(&self, id: &ConnectionId) -> Option<String> {
+        match self.store.load(id).ok()?.engine {
+            Engine::Postgres(pg) => pg.default_schema,
+            Engine::Sqlite(_) => None,
+        }
+    }
+
+    /// Sets (or clears) a connection's default schema: saved in its
+    /// `connection.toml` and applied to an open session at once.
+    ///
+    /// # Errors
+    ///
+    /// Invalid id, a SQLite connection, an unreadable/unwritable file, or the
+    /// server refused the setting.
+    pub async fn set_default_schema(
+        &self,
+        raw_id: &str,
+        schema: Option<String>,
+    ) -> Result<(), String> {
+        let id = parse_id(raw_id)?;
+        let config = self.store.load(&id).map_err(store_err)?;
+        if !matches!(config.engine, Engine::Postgres(_)) {
+            return Err("only PostgreSQL connections have a default schema".into());
+        }
+        self.store
+            .set_default_schema(&id, schema.as_deref())
+            .map_err(store_err)?;
+        let session = {
+            let mut open = self.open.lock().await;
+            open.get_mut(&id).map(|entry| {
+                // Keep the cached config in step, so the file watcher does not
+                // see a change and drop the session.
+                if let Engine::Postgres(pg) = &mut entry.config.engine {
+                    pg.default_schema.clone_from(&schema);
+                }
+                Arc::clone(&entry.session)
+            })
+        };
+        if let Some(session) = session {
+            session.set_default_schema(schema).await.map_err(|e| e.0)?;
+        }
+        Ok(())
+    }
+
     /// Closes a connection's session (no-op if not open) and clears its error.
     ///
     /// # Errors
@@ -353,8 +403,10 @@ impl Connections {
                 match self.session(connection_id).await {
                     Ok(session) => {
                         let schemas = session.schemas().await.map_err(|e| e.0)?;
+                        let default = self.default_schema(&id);
                         nodes.extend(schemas.into_iter().map(|name| TreeNode::Schema {
                             connection_id: connection_id.clone(),
+                            is_default: default.as_deref() == Some(name.as_str()),
                             name,
                         }));
                     }
@@ -622,6 +674,7 @@ mod tests {
                 user: "u".into(),
                 ssl_mode: SslMode::Disable,
                 password,
+                default_schema: None,
             }),
         }
     }
@@ -649,6 +702,41 @@ mod tests {
         NodeRef::Connection {
             connection_id: id.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn default_schema_is_only_for_postgres_and_saved() {
+        let f = fixture();
+        add_sqlite(&f, "local");
+        let err = f
+            .connections
+            .set_default_schema("local", Some("main".into()))
+            .await
+            .unwrap_err();
+        assert!(err.contains("only PostgreSQL"), "{err}");
+        // A PostgreSQL connection (not reachable): the setting is still saved.
+        let id = ConnectionId::new("pg").unwrap();
+        f.connections
+            .store()
+            .create(&id, &postgres(PasswordSource::None))
+            .unwrap();
+        f.connections
+            .set_default_schema("pg", Some("shop".into()))
+            .await
+            .unwrap();
+        let Engine::Postgres(pg) = f.connections.store().load(&id).unwrap().engine else {
+            panic!()
+        };
+        assert_eq!(pg.default_schema.as_deref(), Some("shop"));
+        assert_eq!(f.connections.default_schema(&id).as_deref(), Some("shop"));
+        f.connections.set_default_schema("pg", None).await.unwrap();
+        assert_eq!(f.connections.default_schema(&id), None);
+        assert!(
+            f.connections
+                .set_default_schema("missing", None)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -708,7 +796,8 @@ mod tests {
                 },
                 TreeNode::Schema {
                     connection_id: "local".into(),
-                    name: "main".into()
+                    name: "main".into(),
+                    is_default: false,
                 },
             ]
         );

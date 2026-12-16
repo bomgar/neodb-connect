@@ -549,3 +549,21 @@ pub async fn export_cancel(
     exports.cancel(export_id).await;
     Ok(())
 }
+
+/// Sets (or clears, with `schema: None`) a connection's default schema; completion
+/// and hover pick it up too.
+///
+/// # Errors
+///
+/// Invalid id, a SQLite connection, file or server errors.
+#[tauri::command]
+pub async fn connection_set_default_schema(
+    connections: tauri::State<'_, Arc<Connections>>,
+    execution: tauri::State<'_, Arc<Execution>>,
+    id: String,
+    schema: Option<String>,
+) -> Result<(), String> {
+    connections.set_default_schema(&id, schema).await?;
+    execution.refresh_catalog(&ConnectionId::new(&id)?);
+    Ok(())
+}

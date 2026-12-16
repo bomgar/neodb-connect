@@ -98,6 +98,8 @@ export function detailOf(node: TreeNode): string | null {
       return String(node.count);
     case "column":
       return `${node.dataType}${node.nullable ? "" : " not null"}`;
+    case "schema":
+      return node.isDefault ? "default" : null;
     default:
       return null;
   }

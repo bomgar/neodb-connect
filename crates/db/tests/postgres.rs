@@ -29,6 +29,7 @@ fn target() -> Option<(PostgresConfig, Option<String>)> {
         user: pg.get_user().unwrap_or("postgres").to_owned(),
         ssl_mode: SslMode::Prefer,
         password: PasswordSource::Keyring,
+        default_schema: None,
     };
     Some((config, password))
 }
@@ -486,4 +487,75 @@ async fn wrapped_statements_sort_with_ctes_and_values() {
         let (_, page) = rows(session.execute(&sql, 10).await.unwrap());
         assert_eq!(cells(&page.rows[0]), [Some(first)], "{inner}");
     }
+}
+
+#[tokio::test]
+async fn default_schema_applies_to_running_checking_and_the_catalog() {
+    let (mut config, password) = require_postgres!();
+    let schema = format!("neodb_ds_{}", std::process::id());
+    let setup = Session::connect(&ConnectTarget::Postgres {
+        config: config.clone(),
+        password: password.clone(),
+    })
+    .await
+    .unwrap();
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.only_here (x int)"),
+    ] {
+        setup.execute(&sql, 1).await.unwrap();
+    }
+    config.default_schema = Some(schema.clone());
+    let session = Session::connect(&ConnectTarget::Postgres { config, password })
+        .await
+        .unwrap();
+    assert!(session.execute("select x from only_here", 1).await.is_ok());
+    assert_eq!(
+        session.check("select x from only_here").await.unwrap(),
+        None
+    );
+    let catalog = session.catalog().await.unwrap();
+    assert_eq!(catalog.search_path.first(), Some(&schema));
+    // The user's own SET wins on the execution connection...
+    session
+        .execute("set search_path to public", 1)
+        .await
+        .unwrap();
+    assert!(session.execute("select x from only_here", 1).await.is_err());
+    // ...until the default is set again (or the connection is reopened).
+    session
+        .set_default_schema(Some(schema.clone()))
+        .await
+        .unwrap();
+    assert!(session.execute("select x from only_here", 1).await.is_ok());
+    // Clearing it goes back to the server default.
+    session.set_default_schema(None).await.unwrap();
+    assert!(session.execute("select x from only_here", 1).await.is_err());
+    assert!(
+        session
+            .check("select x from only_here")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    setup
+        .execute(&format!("drop schema {schema} cascade"), 1)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn search_path_statements_quote_the_schema() {
+    use neodb_db::driver::search_path_sql;
+    assert_eq!(
+        search_path_sql(Some("shop")),
+        "set search_path to \"shop\", public"
+    );
+    assert_eq!(
+        search_path_sql(Some("we\"ird")),
+        "set search_path to \"we\"\"ird\", public"
+    );
+    assert_eq!(search_path_sql(Some("public")), "set search_path to public");
+    assert_eq!(search_path_sql(None), "set search_path to default");
 }

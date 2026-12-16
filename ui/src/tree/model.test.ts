@@ -15,7 +15,7 @@ import {
 const nodes: TreeNode[] = [
   { kind: "sqlFolder", connectionId: "a", count: 2 },
   { kind: "sqlFile", connectionId: "a", name: "q.sql", path: "/q.sql" },
-  { kind: "schema", connectionId: "a", name: "public" },
+  { kind: "schema", connectionId: "a", name: "public", isDefault: false },
   { kind: "group", connectionId: "a", schema: "public", relationKind: "view", count: 3 },
   { kind: "relation", connectionId: "a", schema: "public", name: "users", relationKind: "table" },
   { kind: "column", name: "id", dataType: "int", nullable: false, primaryKey: true },

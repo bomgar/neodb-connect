@@ -5,6 +5,7 @@
 pub mod catalog;
 mod pg_exec;
 mod postgres;
+pub use postgres::search_path_sql;
 mod result;
 mod sqlite;
 mod sqlite_exec;
@@ -217,6 +218,19 @@ impl Session {
         }
     }
 
+    /// Changes the default schema of an open session (PostgreSQL `search_path`;
+    /// SQLite has no schemas in that sense, so nothing happens there).
+    ///
+    /// # Errors
+    ///
+    /// Setting it on the server failed.
+    pub async fn set_default_schema(&self, schema: Option<String>) -> Result<(), DbError> {
+        match self {
+            Self::Postgres(s) => s.set_default_schema(schema).await,
+            Self::Sqlite(_) => Ok(()),
+        }
+    }
+
     /// Opens the execution connection now (it opens on first use otherwise), so a
     /// [`Canceller`] taken afterwards can reach every statement.
     ///
@@ -312,6 +326,7 @@ mod tests {
                 user: "u".into(),
                 ssl_mode: SslMode::Disable,
                 password: PasswordSource::Keyring,
+                default_schema: None,
             },
             password: Some("s3cret".into()),
         };

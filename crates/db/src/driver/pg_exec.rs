@@ -233,6 +233,15 @@ impl PgExec {
         Ok(page)
     }
 
+    /// Runs a statement without a result (e.g. `SET`), closing the open result.
+    pub async fn batch(&mut self, sql: &str) -> Result<(), DbError> {
+        self.close_open().await;
+        self.client
+            .batch_execute(sql)
+            .await
+            .map_err(|e| describe(&e))
+    }
+
     /// Closes the open result, if any.
     pub async fn close_result(&mut self) {
         self.close_open().await;

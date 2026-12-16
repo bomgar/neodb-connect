@@ -165,6 +165,34 @@ impl Store {
         std::fs::write(&path, config::update_toml(&existing, config)).map_err(|e| io(&path, &e))
     }
 
+    /// Sets or removes a connection's `default_schema`, keeping the rest of the file.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`], [`StoreError::Io`], or [`StoreError::Invalid`] if
+    /// the file is not valid TOML.
+    pub fn set_default_schema(
+        &self,
+        id: &ConnectionId,
+        schema: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let path = self.config_path(id);
+        let existing = std::fs::read_to_string(&path).map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                StoreError::NotFound(id.clone())
+            } else {
+                io(&path, &err)
+            }
+        })?;
+        let updated = config::set_default_schema(&existing, schema).map_err(|message| {
+            StoreError::Invalid {
+                path: path.clone(),
+                message,
+            }
+        })?;
+        std::fs::write(&path, updated).map_err(|e| io(&path, &e))
+    }
+
     /// Deletes a connection's config. SQL files are kept; empty directories are
     /// removed.
     ///

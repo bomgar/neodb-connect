@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { type ActiveBuffer, deleteConnection, newSqlFile, openFile } from "../backend";
+import {
+  type ActiveBuffer,
+  deleteConnection,
+  newSqlFile,
+  openFile,
+  setDefaultSchema,
+} from "../backend";
 import { focusEditor } from "../editor/focus";
 import { describeError } from "../errorForwarding";
 import { Pane } from "../layout/Pane";
@@ -33,12 +39,14 @@ export function ConnectionsPane({
   connectionBackend = defaultConnectionBackend,
   fileBackend = defaultFileBackend,
   remove = deleteConnection,
+  changeDefaultSchema = setDefaultSchema,
   active,
 }: {
   treeBackend?: TreeBackend;
   connectionBackend?: ConnectionBackend;
   fileBackend?: FileBackend;
   remove?: (id: string) => Promise<void>;
+  changeDefaultSchema?: (id: string, schema: string | null) => Promise<void>;
   active?: ActiveBuffer;
 }) {
   const tree = useConnectionTree(treeBackend);
@@ -90,6 +98,13 @@ export function ConnectionsPane({
           onDelete: (id) => setDialog({ kind: "delete", id }),
           onOpenFile: open,
           onNewFile: (id) => setDialog({ kind: "newFile", id }),
+          onSetDefaultSchema: (id, schema) => {
+            setError(null);
+            changeDefaultSchema(id, schema).then(
+              () => tree.refreshConnection(id),
+              (err: unknown) => setError(describeError(err)),
+            );
+          },
         }}
       />
       {dialog?.kind === "create" && (

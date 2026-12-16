@@ -198,6 +198,14 @@ The schema is loaded once per connection and reloaded after statements that chan
 it (`CREATE`, `ALTER`, `DROP`, …). For changes made elsewhere, use **Refresh** in
 the connection's context menu.
 
+### Default schema (PostgreSQL)
+
+Right-click a schema in the tree and choose **Use as default schema**: unqualified
+names (`select * from orders`) then resolve there when running, checking and
+completing. The default schema is shown bold; it is saved as `default_schema` in the
+connection's `connection.toml`. A `SET search_path` in your own SQL takes over until
+the connection is reopened.
+
 ### Running SQL
 
 In a SQL file that belongs to a connection:

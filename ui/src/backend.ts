@@ -198,7 +198,7 @@ export type NodeRef =
 export type TreeNode =
   | { kind: "sqlFolder"; connectionId: string; count: number }
   | { kind: "sqlFile"; connectionId: string; name: string; path: string }
-  | { kind: "schema"; connectionId: string; name: string }
+  | { kind: "schema"; connectionId: string; name: string; isDefault: boolean }
   | {
       kind: "group";
       connectionId: string;
@@ -495,4 +495,9 @@ export function getTheme(): Promise<Theme> {
 
 export function onTheme(handler: (theme: Theme) => void): Promise<UnlistenFn> {
   return listen<Theme>(THEME_EVENT, (event) => handler(event.payload));
+}
+
+/** Sets (or clears, with `null`) a PostgreSQL connection's default schema. */
+export function setDefaultSchema(id: string, schema: string | null): Promise<void> {
+  return invoke<void>("connection_set_default_schema", { id, schema });
 }

@@ -48,7 +48,7 @@ Out:
 6. **CI & docs** — PostgreSQL service in CI, README, validation notes.
 
 ## Progress
-- [ ] Slice 1 — Connection files
+- [x] Slice 1 — Connection files
 - [ ] Slice 2 — Drivers & metadata
 - [ ] Slice 3 — Backend wiring
 - [ ] Slice 4 — Tree UI

@@ -1,0 +1,28 @@
+[package]
+name = "neodb-db"
+description = "Connections, secrets and database drivers for neodb-connect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keyring-core = "1.1.0"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.2.3"
+toml_edit = "0.25.21"
+tracing = "0.1.45"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tempfile = "3.27.0"

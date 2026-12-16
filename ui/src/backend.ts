@@ -61,6 +61,44 @@ export type GridRun = {
 /** Full content of one row. Mirrors `grid::RowUpdate`. */
 export type GridRow = { row: number; runs: GridRun[] };
 
+/** An RGB color as 0xRRGGBB. */
+export type Rgb = number;
+
+/** Mirrors `style::DefaultColors`. */
+export type DefaultColors = {
+  foreground: Rgb | null;
+  background: Rgb | null;
+  special: Rgb | null;
+};
+
+export type Underline = "line" | "curl" | "double" | "dotted" | "dashed";
+
+/** Mirrors `style::HlAttrs` (absent fields are unset / false). */
+export type HlAttrs = {
+  foreground?: Rgb;
+  background?: Rgb;
+  special?: Rgb;
+  reverse?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  strikethrough?: boolean;
+  underline?: Underline;
+};
+
+export type CursorShape = "block" | "horizontal" | "vertical";
+
+/** Mirrors `grid::Cursor`. */
+export type GridCursor = {
+  row: number;
+  col: number;
+  shape: CursorShape;
+  /** Size of horizontal/vertical cursors in percent of the cell. */
+  cellPercentage: number;
+  /** Highlight id for the cursor; 0 inverts the cell. */
+  attrId: number;
+  visible: boolean;
+};
+
 /** One update of the editor grid. Mirrors `grid::Frame`. */
 export type GridFrame = {
   width: number;
@@ -68,7 +106,11 @@ export type GridFrame = {
   /** Resized or snapshot: rows not included are blank. */
   reset: boolean;
   rows: GridRow[];
-  cursor: { row: number; col: number };
+  cursor: GridCursor;
+  /** Present when the default colors changed. */
+  defaultColors: DefaultColors | null;
+  /** Added or changed highlight definitions. */
+  highlights: { id: number; attrs: HlAttrs }[];
 };
 
 /** Attaches the grid renderer: receives a snapshot first, then every frame. */

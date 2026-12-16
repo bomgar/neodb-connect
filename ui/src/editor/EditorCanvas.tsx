@@ -4,13 +4,14 @@ import { describeError } from "../errorForwarding";
 import { GridBuffer } from "./gridBuffer";
 import { toNvimKey } from "./keys";
 import {
+  backgroundColor,
   type CellMetrics,
-  type Colors,
   DEFAULT_FONT,
   type DrawContext,
   gridPixelSize,
   measureCell,
   render,
+  type ThemeColors,
 } from "./renderer";
 
 export type EditorBackend = {
@@ -20,13 +21,12 @@ export type EditorBackend = {
 
 const defaultBackend: EditorBackend = { attach: attachEditor, input: sendEditorInput };
 
-function themeColors(element: Element): Colors {
+function themeColors(element: Element): ThemeColors {
   const style = getComputedStyle(element);
   const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
   return {
     foreground: read("--color-fg", "#e7e5e4"),
     background: read("--color-surface", "#1e2128"),
-    cursor: read("--color-accent", "#6ebe8c"),
   };
 }
 
@@ -43,6 +43,7 @@ export function EditorCanvas({
   backend?: EditorBackend;
   onError?: (message: string) => void;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -71,6 +72,10 @@ export function EditorCanvas({
           canvas.style.height = `${size.height}px`;
         }
         render(ctx, buffer, damage, metrics, colors, ratio);
+        if (damage.all && containerRef.current) {
+          // Fill the area around the grid with Neovim's background.
+          containerRef.current.style.background = backgroundColor(buffer, colors);
+        }
       })
       .catch((err: unknown) => onError(`cannot attach editor: ${describeError(err)}`));
     inputRef.current?.focus();
@@ -104,7 +109,12 @@ export function EditorCanvas({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: clicks only move focus to the input
     // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard input goes to the textarea
-    <div className="editor-canvas" onClick={() => inputRef.current?.focus()}>
+    <div
+      ref={containerRef}
+      className="editor-canvas"
+      data-testid="editor-container"
+      onClick={() => inputRef.current?.focus()}
+    >
       <canvas ref={canvasRef} data-testid="editor-canvas" />
       <textarea
         ref={inputRef}

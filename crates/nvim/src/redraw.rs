@@ -4,6 +4,7 @@
 //! every `args` entry is one invocation of the event. Events we do not handle yet
 //! are reported as [`RedrawEvent::Unknown`] so callers can ignore them.
 
+use crate::style::{DefaultColors, HlAttrs, ModeInfo};
 use nvim_rs::Value;
 
 /// One cell run of a `grid_line` event: text repeated `repeat` times, with an
@@ -45,6 +46,21 @@ pub enum RedrawEvent {
         row: u64,
         col: u64,
     },
+    DefaultColorsSet(DefaultColors),
+    HlAttrDefine {
+        id: u64,
+        attrs: HlAttrs,
+    },
+    ModeInfoSet {
+        cursor_style_enabled: bool,
+        modes: Vec<ModeInfo>,
+    },
+    ModeChange {
+        mode: String,
+        mode_idx: u64,
+    },
+    BusyStart,
+    BusyStop,
     Flush,
     /// An event we do not handle (yet), by name.
     Unknown(String),
@@ -125,6 +141,33 @@ fn parse_one(name: &str, a: &Value) -> Option<RedrawEvent> {
                 col: u(col)?,
             }
         }
+        "default_colors_set" => {
+            let [fg, bg, sp] = args(a)?;
+            RedrawEvent::DefaultColorsSet(DefaultColors::from_values(fg, bg, sp))
+        }
+        "hl_attr_define" => {
+            let [id, rgb_attr] = args(a)?;
+            RedrawEvent::HlAttrDefine {
+                id: u(id)?,
+                attrs: HlAttrs::from_map(rgb_attr),
+            }
+        }
+        "mode_info_set" => {
+            let [enabled, modes] = args(a)?;
+            RedrawEvent::ModeInfoSet {
+                cursor_style_enabled: enabled.as_bool()?,
+                modes: modes.as_array()?.iter().map(ModeInfo::from_map).collect(),
+            }
+        }
+        "mode_change" => {
+            let [mode, mode_idx] = args(a)?;
+            RedrawEvent::ModeChange {
+                mode: mode.as_str()?.to_owned(),
+                mode_idx: u(mode_idx)?,
+            }
+        }
+        "busy_start" => RedrawEvent::BusyStart,
+        "busy_stop" => RedrawEvent::BusyStop,
         "flush" => RedrawEvent::Flush,
         other => RedrawEvent::Unknown(other.to_owned()),
     })
@@ -146,8 +189,14 @@ pub fn parse_redraw(batches: &[Value]) -> (Vec<RedrawEvent>, usize) {
             continue;
         };
         let invocations = &items[1..];
-        if invocations.is_empty() && name == "flush" {
-            events.push(RedrawEvent::Flush);
+        if invocations.is_empty() {
+            // Argument-less events may come without an (empty) invocation.
+            match name {
+                "flush" => events.push(RedrawEvent::Flush),
+                "busy_start" => events.push(RedrawEvent::BusyStart),
+                "busy_stop" => events.push(RedrawEvent::BusyStop),
+                _ => {}
+            }
         }
         for invocation in invocations {
             match parse_one(name, invocation) {
@@ -267,9 +316,92 @@ mod tests {
 
     #[test]
     fn unknown_events_are_named() {
-        let (events, malformed) = parse_redraw(&[batch("hl_attr_define", vec![arr(vec![v(1)])])]);
+        let (events, malformed) =
+            parse_redraw(&[batch("hl_group_set", vec![arr(vec![v("Normal"), v(1)])])]);
         assert_eq!(malformed, 0);
-        assert_eq!(events, vec![RedrawEvent::Unknown("hl_attr_define".into())]);
+        assert_eq!(events, vec![RedrawEvent::Unknown("hl_group_set".into())]);
+    }
+
+    fn map(pairs: Vec<(&str, Value)>) -> Value {
+        Value::Map(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    #[test]
+    fn parses_style_and_mode_events() {
+        let batches = vec![
+            batch(
+                "default_colors_set",
+                vec![arr(vec![v(0xff_ffff), v(0), v(-1), v(15), v(0)])],
+            ),
+            batch(
+                "hl_attr_define",
+                vec![arr(vec![
+                    v(3),
+                    map(vec![("bold", v(true))]),
+                    map(vec![]),
+                    arr(vec![]),
+                ])],
+            ),
+            batch(
+                "mode_info_set",
+                vec![arr(vec![
+                    v(true),
+                    arr(vec![map(vec![
+                        ("name", v("normal")),
+                        ("cursor_shape", v("block")),
+                    ])]),
+                ])],
+            ),
+            batch("mode_change", vec![arr(vec![v("insert"), v(1)])]),
+            batch("busy_start", vec![arr(vec![])]),
+            arr(vec![v("busy_stop")]),
+        ];
+        let (events, malformed) = parse_redraw(&batches);
+        assert_eq!(malformed, 0);
+        assert_eq!(
+            events,
+            vec![
+                RedrawEvent::DefaultColorsSet(DefaultColors {
+                    foreground: Some(0xff_ffff),
+                    background: Some(0),
+                    special: None,
+                }),
+                RedrawEvent::HlAttrDefine {
+                    id: 3,
+                    attrs: HlAttrs {
+                        bold: true,
+                        ..HlAttrs::default()
+                    },
+                },
+                RedrawEvent::ModeInfoSet {
+                    cursor_style_enabled: true,
+                    modes: vec![ModeInfo {
+                        name: "normal".into(),
+                        cell_percentage: 100,
+                        ..ModeInfo::default()
+                    }],
+                },
+                RedrawEvent::ModeChange {
+                    mode: "insert".into(),
+                    mode_idx: 1,
+                },
+                RedrawEvent::BusyStart,
+                RedrawEvent::BusyStop,
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_style_events_are_counted() {
+        let batches = vec![
+            batch("hl_attr_define", vec![arr(vec![v("x"), map(vec![])])]),
+            batch("mode_info_set", vec![arr(vec![v(1), arr(vec![])])]),
+            batch("mode_change", vec![arr(vec![v(1), v(1)])]),
+            batch("default_colors_set", vec![arr(vec![v(1)])]),
+        ];
+        let (events, malformed) = parse_redraw(&batches);
+        assert_eq!(malformed, 4);
+        assert_eq!(events, vec![]);
     }
 
     #[test]

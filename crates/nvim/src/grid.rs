@@ -2,8 +2,9 @@
 //! rows that changed since the last flush.
 
 use crate::redraw::{LineCell, RedrawEvent};
+use crate::style::{CursorShape, DefaultColors, HlAttrs, ModeInfo};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The only grid we draw (no multigrid support).
 pub const MAIN_GRID: u64 = 1;
@@ -41,11 +42,27 @@ pub struct RowUpdate {
     pub runs: Vec<Run>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+/// Cursor position and its style in the current mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cursor {
     pub row: u16,
     pub col: u16,
+    pub shape: CursorShape,
+    /// Size of a horizontal/vertical cursor in percent of the cell.
+    pub cell_percentage: u8,
+    /// Highlight for the cursor; 0 means "invert the cell".
+    pub attr_id: u64,
+    /// False while Neovim is busy.
+    pub visible: bool,
+}
+
+/// A highlight definition sent to the frontend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Highlight {
+    pub id: u64,
+    pub attrs: HlAttrs,
 }
 
 /// What the frontend needs to update its copy of the grid.
@@ -58,6 +75,10 @@ pub struct Frame {
     pub reset: bool,
     pub rows: Vec<RowUpdate>,
     pub cursor: Cursor,
+    /// Present when the default colors changed (always in snapshots).
+    pub default_colors: Option<DefaultColors>,
+    /// Highlight definitions added or changed (all of them in snapshots).
+    pub highlights: Vec<Highlight>,
 }
 
 /// The main grid's state.
@@ -66,9 +87,24 @@ pub struct Grid {
     width: usize,
     height: usize,
     cells: Vec<Cell>,
-    cursor: Cursor,
+    cursor_row: u16,
+    cursor_col: u16,
     dirty: BTreeSet<usize>,
     reset: bool,
+    highlights: BTreeMap<u64, HlAttrs>,
+    changed_highlights: BTreeSet<u64>,
+    default_colors: DefaultColors,
+    default_colors_changed: bool,
+    modes: CursorModes,
+}
+
+/// Mode information that determines the cursor style.
+#[derive(Debug, Default, Clone)]
+struct CursorModes {
+    modes: Vec<ModeInfo>,
+    style_enabled: bool,
+    current: usize,
+    busy: bool,
 }
 
 fn clamp_u16(n: usize) -> u16 {
@@ -211,11 +247,27 @@ impl Grid {
                 row,
                 col,
             } => {
-                self.cursor = Cursor {
-                    row: clamp_u16(to_usize(row)),
-                    col: clamp_u16(to_usize(col)),
-                };
+                self.cursor_row = clamp_u16(to_usize(row));
+                self.cursor_col = clamp_u16(to_usize(col));
             }
+            RedrawEvent::DefaultColorsSet(colors) => {
+                self.default_colors = colors;
+                self.default_colors_changed = true;
+            }
+            RedrawEvent::HlAttrDefine { id, ref attrs } => {
+                self.highlights.insert(id, attrs.clone());
+                self.changed_highlights.insert(id);
+            }
+            RedrawEvent::ModeInfoSet {
+                cursor_style_enabled,
+                ref modes,
+            } => {
+                self.modes.style_enabled = cursor_style_enabled;
+                self.modes.modes.clone_from(modes);
+            }
+            RedrawEvent::ModeChange { mode_idx, .. } => self.modes.current = to_usize(mode_idx),
+            RedrawEvent::BusyStart => self.modes.busy = true,
+            RedrawEvent::BusyStop => self.modes.busy = false,
             RedrawEvent::Flush => return Some(self.take_frame()),
             _ => {}
         }
@@ -243,13 +295,43 @@ impl Grid {
         }
     }
 
+    /// The cursor with the style of the current mode.
+    #[must_use]
+    pub fn cursor(&self) -> Cursor {
+        let mode = self
+            .modes
+            .modes
+            .get(self.modes.current)
+            .filter(|_| self.modes.style_enabled);
+        Cursor {
+            row: self.cursor_row,
+            col: self.cursor_col,
+            shape: mode.map_or(CursorShape::Block, |m| m.shape),
+            cell_percentage: mode.map_or(100, |m| m.cell_percentage),
+            attr_id: mode.map_or(0, |m| m.attr_id),
+            visible: !self.modes.busy,
+        }
+    }
+
+    fn highlights_for(&self, ids: impl Iterator<Item = u64>) -> Vec<Highlight> {
+        ids.filter_map(|id| {
+            self.highlights.get(&id).map(|attrs| Highlight {
+                id,
+                attrs: attrs.clone(),
+            })
+        })
+        .collect()
+    }
+
     fn frame_for(&self, rows: impl Iterator<Item = usize>, reset: bool) -> Frame {
         Frame {
             width: clamp_u16(self.width),
             height: clamp_u16(self.height),
             reset,
             rows: rows.map(|r| self.row_update(r)).collect(),
-            cursor: self.cursor,
+            cursor: self.cursor(),
+            default_colors: None,
+            highlights: Vec::new(),
         }
     }
 
@@ -257,13 +339,22 @@ impl Grid {
     pub fn take_frame(&mut self) -> Frame {
         let dirty = std::mem::take(&mut self.dirty);
         let reset = std::mem::take(&mut self.reset);
-        self.frame_for(dirty.into_iter(), reset)
+        let changed = std::mem::take(&mut self.changed_highlights);
+        let mut frame = self.frame_for(dirty.into_iter(), reset);
+        frame.highlights = self.highlights_for(changed.into_iter());
+        if std::mem::take(&mut self.default_colors_changed) {
+            frame.default_colors = Some(self.default_colors);
+        }
+        frame
     }
 
     /// The whole grid, for a newly attached frontend. Does not affect dirty state.
     #[must_use]
     pub fn snapshot(&self) -> Frame {
-        self.frame_for(0..self.height, true)
+        let mut frame = self.frame_for(0..self.height, true);
+        frame.highlights = self.highlights_for(self.highlights.keys().copied());
+        frame.default_colors = Some(self.default_colors);
+        frame
     }
 }
 
@@ -459,7 +550,9 @@ mod tests {
             col: 3,
         });
         let frame = g.apply(&RedrawEvent::Flush).unwrap();
-        assert_eq!(frame.cursor, Cursor { row: 2, col: 3 });
+        assert_eq!((frame.cursor.row, frame.cursor.col), (2, 3));
+        assert_eq!(frame.cursor.shape, CursorShape::Block);
+        assert!(frame.cursor.visible);
     }
 
     #[test]
@@ -490,5 +583,102 @@ mod tests {
         assert_eq!(json["reset"], true);
         assert_eq!(json["rows"][0]["runs"][0]["cells"][0], " ");
         assert_eq!(json["cursor"]["row"], 0);
+    }
+
+    fn mode(name: &str, shape: CursorShape, pct: u8, attr: u64) -> ModeInfo {
+        ModeInfo {
+            name: name.into(),
+            shape,
+            cell_percentage: pct,
+            attr_id: attr,
+        }
+    }
+
+    #[test]
+    fn cursor_follows_mode_and_busy_state() {
+        let mut g = resized(4, 1);
+        g.apply(&RedrawEvent::ModeInfoSet {
+            cursor_style_enabled: true,
+            modes: vec![
+                mode("normal", CursorShape::Block, 100, 0),
+                mode("insert", CursorShape::Vertical, 25, 9),
+            ],
+        });
+        g.apply(&RedrawEvent::ModeChange {
+            mode: "insert".into(),
+            mode_idx: 1,
+        });
+        let c = g.cursor();
+        assert_eq!(
+            (c.shape, c.cell_percentage, c.attr_id, c.visible),
+            (CursorShape::Vertical, 25, 9, true)
+        );
+        g.apply(&RedrawEvent::BusyStart);
+        assert!(!g.cursor().visible);
+        g.apply(&RedrawEvent::BusyStop);
+        assert!(g.cursor().visible);
+    }
+
+    #[test]
+    fn cursor_is_a_block_when_styles_disabled_or_mode_unknown() {
+        let mut g = resized(4, 1);
+        g.apply(&RedrawEvent::ModeInfoSet {
+            cursor_style_enabled: false,
+            modes: vec![mode("insert", CursorShape::Vertical, 25, 9)],
+        });
+        assert_eq!(g.cursor().shape, CursorShape::Block);
+        g.apply(&RedrawEvent::ModeInfoSet {
+            cursor_style_enabled: true,
+            modes: vec![],
+        });
+        g.apply(&RedrawEvent::ModeChange {
+            mode: "x".into(),
+            mode_idx: 3,
+        });
+        assert_eq!(g.cursor().shape, CursorShape::Block);
+        assert_eq!(g.cursor().attr_id, 0);
+    }
+
+    #[test]
+    fn frames_carry_changed_highlights_and_colors_once() {
+        let mut g = resized(2, 1);
+        g.take_frame();
+        let bold = HlAttrs {
+            bold: true,
+            ..HlAttrs::default()
+        };
+        g.apply(&RedrawEvent::HlAttrDefine {
+            id: 4,
+            attrs: bold.clone(),
+        });
+        g.apply(&RedrawEvent::DefaultColorsSet(DefaultColors {
+            foreground: Some(1),
+            background: Some(2),
+            special: None,
+        }));
+        let frame = g.take_frame();
+        assert_eq!(frame.highlights, vec![Highlight { id: 4, attrs: bold }]);
+        assert_eq!(frame.default_colors.and_then(|c| c.background), Some(2));
+        let next = g.take_frame();
+        assert_eq!(next.highlights, vec![]);
+        assert_eq!(next.default_colors, None);
+    }
+
+    #[test]
+    fn snapshot_carries_all_highlights_and_colors() {
+        let mut g = resized(1, 1);
+        for id in [2, 1] {
+            g.apply(&RedrawEvent::HlAttrDefine {
+                id,
+                attrs: HlAttrs::default(),
+            });
+        }
+        g.take_frame();
+        let snap = g.snapshot();
+        assert_eq!(
+            snap.highlights.iter().map(|h| h.id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(snap.default_colors, Some(DefaultColors::default()));
     }
 }

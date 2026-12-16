@@ -1,70 +1,219 @@
 import { describe, expect, it } from "vitest";
-import { fakeContext, texts } from "../test/fakeCanvas";
+import type { GridCursor, GridFrame, HlAttrs } from "../backend";
+import { type DrawCall, fakeContext, texts } from "../test/fakeCanvas";
 import { textFrame } from "../test/frames";
 import { GridBuffer } from "./gridBuffer";
-import { DEFAULT_FONT, gridPixelSize, measureCell, render } from "./renderer";
+import {
+  backgroundColor,
+  DEFAULT_FONT,
+  fontFor,
+  gridPixelSize,
+  measureCell,
+  render,
+  resolveColors,
+  rgbToCss,
+} from "./renderer";
 
-const colors = { foreground: "fg", background: "bg", cursor: "cur" };
+const theme = { foreground: "themefg", background: "themebg" };
+const defaults = { foreground: 0xffffff, background: 0x000000, special: null };
 
-function setup(lines: string[], cursor = { row: 0, col: 0 }) {
+function setup(frame: GridFrame) {
   const ctx = fakeContext();
   const metrics = measureCell(ctx, DEFAULT_FONT);
   const buffer = new GridBuffer();
-  const damage = buffer.apply(textFrame(lines, { cursor }));
-  return { ctx, metrics, buffer, damage };
+  const damage = buffer.apply(frame);
+  render(ctx, buffer, damage, metrics, theme);
+  return { ctx, metrics, buffer };
 }
 
+function rects(calls: DrawCall[]) {
+  return calls.filter((c) => c.op === "fillRect");
+}
+
+describe("colors", () => {
+  it("formats RGB as CSS hex", () => {
+    expect(rgbToCss(0x00ff00)).toBe("#00ff00");
+    expect(rgbToCss(0x0a)).toBe("#00000a");
+  });
+
+  it("uses theme colors until Neovim sends defaults", () => {
+    const none = { foreground: null, background: null, special: null };
+    expect(resolveColors({}, none, theme)).toEqual({ fg: "themefg", bg: "themebg", sp: "themefg" });
+  });
+
+  it("fills gaps with defaults, swaps on reverse, and picks special", () => {
+    expect(resolveColors({ foreground: 0x111111 }, defaults, theme)).toEqual({
+      fg: "#111111",
+      bg: "#000000",
+      sp: "#111111",
+    });
+    expect(resolveColors({ background: 0x222222, reverse: true }, defaults, theme)).toEqual({
+      fg: "#222222",
+      bg: "#ffffff",
+      sp: "#222222",
+    });
+    expect(resolveColors({ special: 0xff0000 }, defaults, theme).sp).toBe("#ff0000");
+    // The default special color does not color plain decorations.
+    expect(resolveColors({}, { ...defaults, special: 0xff0000 }, theme).sp).toBe("#ffffff");
+  });
+
+  it("builds fonts with style prefixes", () => {
+    const m = { width: 8, height: 18, font: "14px mono" };
+    expect(fontFor({}, m)).toBe("14px mono");
+    expect(fontFor({ bold: true, italic: true }, m)).toBe("italic bold 14px mono");
+  });
+});
+
 describe("renderer", () => {
-  it("measures a cell from the font", () => {
+  it("measures a cell and the grid", () => {
     const ctx = fakeContext();
     const m = measureCell(ctx, { family: "mono", size: 10 });
     expect(m).toEqual({ width: 8, height: 13, font: "10px mono" });
-    expect(ctx.font).toBe("10px mono");
+    const buffer = new GridBuffer();
+    buffer.apply(textFrame(["abc", "def"]));
+    expect(gridPixelSize(buffer, m)).toEqual({ width: 24, height: 26 });
   });
 
-  it("computes the grid's pixel size", () => {
-    const { metrics, buffer } = setup(["abc", "def"]);
-    expect(gridPixelSize(buffer, metrics)).toEqual({ width: 24, height: 2 * metrics.height });
+  it("draws rows with highlight colors and fonts", () => {
+    const frame = textFrame(["ab"], {
+      hl: 5,
+      defaultColors: defaults,
+      highlights: [{ id: 5, attrs: { foreground: 0x123456, background: 0x654321, bold: true } }],
+      cursor: { visible: false },
+    });
+    const { ctx } = setup(frame);
+    const runText = ctx.calls.find((c) => c.op === "fillText");
+    expect(runText).toMatchObject({ text: "ab", style: "#123456" });
+    expect(rects(ctx.calls).map((r) => r.style)).toEqual(["#000000", "#654321"]);
+    expect(ctx.font).toContain("bold");
   });
 
-  it("draws every row on full damage, ASCII runs in one call, then the cursor", () => {
-    const { ctx, metrics, buffer, damage } = setup(["ab", "cd"], { row: 1, col: 1 });
-    render(ctx, buffer, damage, metrics, colors);
-    expect(texts(ctx.calls)).toEqual(["ab", "cd", "d"]);
-    const cursorRect = ctx.calls.filter((c) => c.op === "fillRect").at(-1);
-    expect(cursorRect).toMatchObject({ x: 8, y: metrics.height, style: "cur" });
-    const cursorText = ctx.calls.at(-1);
-    expect(cursorText).toMatchObject({ op: "fillText", text: "d", style: "bg" });
+  it("does not paint run backgrounds equal to the default", () => {
+    const { ctx } = setup(
+      textFrame(["ab"], { defaultColors: defaults, cursor: { visible: false } }),
+    );
+    expect(rects(ctx.calls)).toHaveLength(1);
+  });
+
+  it.each<[HlAttrs["underline"], number]>([
+    ["line", 1],
+    ["double", 2],
+    ["dotted", 8],
+    ["dashed", 4],
+    ["curl", 16],
+  ])("draws %s underlines in the special color", (underline, count) => {
+    const { ctx } = setup(
+      textFrame(["ab"], {
+        hl: 1,
+        defaultColors: defaults,
+        highlights: [{ id: 1, attrs: { underline, special: 0xff0000 } }],
+        cursor: { visible: false },
+      }),
+    );
+    const marks = rects(ctx.calls).filter((r) => r.style === "#ff0000");
+    expect(marks).toHaveLength(count);
+  });
+
+  it("draws strikethrough across the run", () => {
+    const { ctx, metrics } = setup(
+      textFrame(["ab"], {
+        hl: 1,
+        defaultColors: defaults,
+        highlights: [{ id: 1, attrs: { strikethrough: true } }],
+        cursor: { visible: false },
+      }),
+    );
+    expect(rects(ctx.calls).at(-1)).toMatchObject({
+      w: 16,
+      h: 1,
+      y: Math.floor(metrics.height / 2),
+    });
   });
 
   it("draws non-ASCII cells one by one and skips blanks and wide-char halves", () => {
-    const ctx = fakeContext();
-    const metrics = measureCell(ctx, DEFAULT_FONT);
-    const buffer = new GridBuffer();
-    const damage = buffer.apply({
-      width: 4,
-      height: 1,
-      reset: true,
-      cursor: { row: 0, col: 3 },
-      rows: [{ row: 0, runs: [{ col: 0, hl: 0, cells: ["日", "", " ", "x"] }] }],
-    });
-    render(ctx, buffer, damage, metrics, colors);
-    const glyphs = ctx.calls.filter((c) => c.op === "fillText" && c.style === "fg");
-    expect(glyphs.map((c) => (c.op === "fillText" ? [c.text, c.x] : []))).toEqual([
+    const frame = textFrame(["    "], { cursor: { visible: false } });
+    frame.rows = [{ row: 0, runs: [{ col: 0, hl: 0, cells: ["日", "", " ", "x"] }] }];
+    const { ctx } = setup(frame);
+    const glyphs = ctx.calls.flatMap((c) => (c.op === "fillText" ? [[c.text, c.x]] : []));
+    expect(glyphs).toEqual([
       ["日", 0],
       ["x", 24],
     ]);
   });
 
   it("redraws only damaged rows and skips rows outside the grid", () => {
-    const { ctx, metrics, buffer } = setup(["aa", "bb"]);
-    render(ctx, buffer, { all: false, rows: new Set([1, 7]) }, metrics, colors);
-    expect(texts(ctx.calls)).toEqual(["bb", "a"]);
+    const ctx = fakeContext();
+    const metrics = measureCell(ctx, DEFAULT_FONT);
+    const buffer = new GridBuffer();
+    buffer.apply(textFrame(["aa", "bb"], { cursor: { visible: false } }));
+    render(ctx, buffer, { all: false, rows: new Set([1, 7]) }, metrics, theme);
+    expect(texts(ctx.calls)).toEqual(["bb"]);
   });
 
-  it("skips a cursor outside the grid", () => {
-    const { ctx, metrics, buffer, damage } = setup(["a"], { row: 4, col: 0 });
-    render(ctx, buffer, damage, metrics, colors);
-    expect(texts(ctx.calls)).toEqual(["a"]);
+  describe("cursor", () => {
+    function cursorCalls(cursor: Partial<GridCursor>, extra: Partial<GridFrame> = {}) {
+      const frame = textFrame(["ab"], { defaultColors: defaults, cursor: { col: 1, ...cursor } });
+      Object.assign(frame, extra);
+      const { ctx, metrics, buffer } = setup(frame);
+      const rowCalls = 2; // background rect + run text
+      return { calls: ctx.calls.slice(rowCalls), metrics, buffer };
+    }
+
+    it("inverts the cell for a block cursor without highlight", () => {
+      const { calls, metrics } = cursorCalls({ shape: "block" });
+      expect(calls).toEqual([
+        {
+          op: "fillRect",
+          x: metrics.width,
+          y: 0,
+          w: metrics.width,
+          h: metrics.height,
+          style: "#ffffff",
+        },
+        { op: "fillText", text: "b", x: metrics.width, y: 0, style: "#000000" },
+      ]);
+    });
+
+    it("uses the cursor highlight's colors", () => {
+      const { calls } = cursorCalls(
+        { attrId: 9 },
+        { highlights: [{ id: 9, attrs: { foreground: 0x111111, background: 0x222222 } }] },
+      );
+      expect(calls.map((c) => c.style)).toEqual(["#222222", "#111111"]);
+    });
+
+    it("draws a vertical bar sized by cell percentage", () => {
+      const { calls, metrics } = cursorCalls({ shape: "vertical", cellPercentage: 25 });
+      expect(calls).toEqual([
+        { op: "fillRect", x: metrics.width, y: 0, w: 2, h: metrics.height, style: "#ffffff" },
+      ]);
+    });
+
+    it("draws a horizontal bar at the bottom of the cell", () => {
+      const { calls, metrics } = cursorCalls({ shape: "horizontal", cellPercentage: 20 });
+      const h = Math.round(metrics.height * 0.2);
+      expect(calls).toEqual([
+        {
+          op: "fillRect",
+          x: metrics.width,
+          y: metrics.height - h,
+          w: metrics.width,
+          h,
+          style: "#ffffff",
+        },
+      ]);
+    });
+
+    it("is hidden while busy or outside the grid", () => {
+      expect(cursorCalls({ visible: false }).calls).toEqual([]);
+      expect(cursorCalls({ row: 5 }).calls).toEqual([]);
+    });
+  });
+
+  it("reports the background behind the grid", () => {
+    const buffer = new GridBuffer();
+    expect(backgroundColor(buffer, theme)).toBe("themebg");
+    buffer.apply(textFrame(["a"], { defaultColors: defaults }));
+    expect(backgroundColor(buffer, theme)).toBe("#000000");
   });
 });

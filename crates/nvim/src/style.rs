@@ -1,0 +1,289 @@
+//! Highlight attributes, default colors and cursor modes from Neovim's UI protocol.
+
+use nvim_rs::Value;
+use serde::Serialize;
+
+/// An RGB color as `0xRRGGBB`.
+pub type Rgb = u32;
+
+/// Default foreground / background / special colors (`default_colors_set`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultColors {
+    pub foreground: Option<Rgb>,
+    pub background: Option<Rgb>,
+    pub special: Option<Rgb>,
+}
+
+/// RGB highlight attributes of one highlight id (`hl_attr_define`). Unset colors
+/// fall back to the default colors.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // Mirrors Neovim's attribute flags.
+pub struct HlAttrs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub special: Option<Rgb>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub reverse: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub strikethrough: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<Underline>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Signature required by serde.
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Underline style; when several are set, the first in this order wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Underline {
+    Line,
+    Curl,
+    Double,
+    Dotted,
+    Dashed,
+}
+
+fn color(v: &Value) -> Option<Rgb> {
+    v.as_i64()
+        .filter(|c| *c >= 0)
+        .and_then(|c| Rgb::try_from(c).ok())
+}
+
+fn map_entries(v: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    v.as_map()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.as_str()?, v)))
+}
+
+impl DefaultColors {
+    /// From the first three arguments of `default_colors_set`; `-1` means unset.
+    #[must_use]
+    pub fn from_values(fg: &Value, bg: &Value, sp: &Value) -> Self {
+        Self {
+            foreground: color(fg),
+            background: color(bg),
+            special: color(sp),
+        }
+    }
+}
+
+impl HlAttrs {
+    /// Parses the `rgb_attr` map of `hl_attr_define`; unknown keys are ignored.
+    #[must_use]
+    pub fn from_map(v: &Value) -> Self {
+        let mut attrs = Self::default();
+        let mut underlines = Vec::new();
+        for (key, value) in map_entries(v) {
+            let flag = value.as_bool().unwrap_or(false);
+            match key {
+                "foreground" => attrs.foreground = color(value),
+                "background" => attrs.background = color(value),
+                "special" => attrs.special = color(value),
+                "reverse" => attrs.reverse = flag,
+                "bold" => attrs.bold = flag,
+                "italic" => attrs.italic = flag,
+                "strikethrough" => attrs.strikethrough = flag,
+                "underline" if flag => underlines.push(Underline::Line),
+                "undercurl" if flag => underlines.push(Underline::Curl),
+                "underdouble" if flag => underlines.push(Underline::Double),
+                "underdotted" if flag => underlines.push(Underline::Dotted),
+                "underdashed" if flag => underlines.push(Underline::Dashed),
+                _ => {}
+            }
+        }
+        attrs.underline = [
+            Underline::Line,
+            Underline::Curl,
+            Underline::Double,
+            Underline::Dotted,
+            Underline::Dashed,
+        ]
+        .into_iter()
+        .find(|u| underlines.contains(u));
+        attrs
+    }
+}
+
+/// Cursor shape of a mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Horizontal,
+    Vertical,
+}
+
+/// One entry of `mode_info_set`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModeInfo {
+    pub name: String,
+    pub shape: CursorShape,
+    /// Size of horizontal/vertical cursors in percent of the cell.
+    pub cell_percentage: u8,
+    /// Highlight id for the cursor; 0 means "invert the cell".
+    pub attr_id: u64,
+}
+
+impl ModeInfo {
+    /// Parses one mode map of `mode_info_set`.
+    #[must_use]
+    pub fn from_map(v: &Value) -> Self {
+        let mut mode = Self {
+            cell_percentage: 100,
+            ..Self::default()
+        };
+        for (key, value) in map_entries(v) {
+            match key {
+                "name" => value
+                    .as_str()
+                    .unwrap_or_default()
+                    .clone_into(&mut mode.name),
+                "cursor_shape" => {
+                    mode.shape = match value.as_str() {
+                        Some("horizontal") => CursorShape::Horizontal,
+                        Some("vertical") => CursorShape::Vertical,
+                        _ => CursorShape::Block,
+                    };
+                }
+                "cell_percentage" => {
+                    mode.cell_percentage = value
+                        .as_u64()
+                        .and_then(|p| u8::try_from(p.min(100)).ok())
+                        .unwrap_or(100);
+                }
+                "attr_id" => mode.attr_id = value.as_u64().unwrap_or(0),
+                _ => {}
+            }
+        }
+        mode
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: Vec<(&str, Value)>) -> Value {
+        Value::Map(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    #[test]
+    fn default_colors_treat_negative_as_unset() {
+        let colors = DefaultColors::from_values(&0x00ff_ffff.into(), &(-1).into(), &Value::Nil);
+        assert_eq!(
+            colors,
+            DefaultColors {
+                foreground: Some(0x00ff_ffff),
+                background: None,
+                special: None,
+            }
+        );
+    }
+
+    #[test]
+    fn hl_attrs_parse_colors_flags_and_first_underline() {
+        let attrs = HlAttrs::from_map(&map(vec![
+            ("foreground", 0x0011_2233.into()),
+            ("background", 0x0044_5566.into()),
+            ("special", 0x00ff_0000.into()),
+            ("reverse", true.into()),
+            ("bold", true.into()),
+            ("italic", true.into()),
+            ("strikethrough", true.into()),
+            ("undercurl", true.into()),
+            ("underline", true.into()),
+            ("underdashed", false.into()),
+            ("url", "https://example.com".into()),
+        ]));
+        assert_eq!(
+            attrs,
+            HlAttrs {
+                foreground: Some(0x0011_2233),
+                background: Some(0x0044_5566),
+                special: Some(0x00ff_0000),
+                reverse: true,
+                bold: true,
+                italic: true,
+                strikethrough: true,
+                underline: Some(Underline::Line),
+            }
+        );
+    }
+
+    #[test]
+    fn each_underline_style_is_recognised() {
+        for (key, style) in [
+            ("undercurl", Underline::Curl),
+            ("underdouble", Underline::Double),
+            ("underdotted", Underline::Dotted),
+            ("underdashed", Underline::Dashed),
+        ] {
+            let attrs = HlAttrs::from_map(&map(vec![(key, true.into())]));
+            assert_eq!(attrs.underline, Some(style), "{key}");
+        }
+    }
+
+    #[test]
+    fn empty_or_invalid_maps_give_defaults() {
+        assert_eq!(HlAttrs::from_map(&map(vec![])), HlAttrs::default());
+        assert_eq!(HlAttrs::from_map(&Value::from(3)), HlAttrs::default());
+    }
+
+    #[test]
+    fn hl_attrs_serialize_compactly() {
+        let attrs = HlAttrs {
+            foreground: Some(1),
+            bold: true,
+            underline: Some(Underline::Curl),
+            ..HlAttrs::default()
+        };
+        let json = serde_json::to_value(&attrs).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"foreground": 1, "bold": true, "underline": "curl"})
+        );
+    }
+
+    #[test]
+    fn mode_info_parses_shape_percentage_and_attr() {
+        let mode = ModeInfo::from_map(&map(vec![
+            ("name", "insert".into()),
+            ("cursor_shape", "vertical".into()),
+            ("cell_percentage", 25.into()),
+            ("attr_id", 7.into()),
+            ("blinkon", 400.into()),
+        ]));
+        assert_eq!(
+            mode,
+            ModeInfo {
+                name: "insert".into(),
+                shape: CursorShape::Vertical,
+                cell_percentage: 25,
+                attr_id: 7,
+            }
+        );
+        let horizontal = ModeInfo::from_map(&map(vec![
+            ("cursor_shape", "horizontal".into()),
+            ("cell_percentage", 250.into()),
+        ]));
+        assert_eq!(horizontal.shape, CursorShape::Horizontal);
+        assert_eq!(horizontal.cell_percentage, 100);
+        let default = ModeInfo::from_map(&map(vec![("cursor_shape", "other".into())]));
+        assert_eq!(default.shape, CursorShape::Block);
+        assert_eq!(default.cell_percentage, 100);
+    }
+}

@@ -39,6 +39,14 @@ describe("EditorCanvas", () => {
     expect(texts(ctx.calls)).toEqual(expect.arrayContaining(["hello", "world"]));
     const canvas = screen.getByTestId("editor-canvas") as HTMLCanvasElement;
     expect(canvas.style.width).toBe("40px");
+    act(() =>
+      fake.push(
+        textFrame(["hello"], {
+          defaultColors: { foreground: 1, background: 0x102030, special: null },
+        }),
+      ),
+    );
+    expect(screen.getByTestId("editor-container").style.background).toBe("rgb(16, 32, 48)");
     await waitFor(() => expect(screen.getByLabelText("Editor input")).toHaveFocus());
   });
 

@@ -442,19 +442,18 @@ mod tests {
 
     #[tokio::test]
     async fn unusable_nvim_fails_with_path_in_message() {
-        use std::os::unix::fs::PermissionsExt;
+        // An existing binary that is not Neovim. (Writing a fake script and
+        // executing it right away races with parallel tests: ETXTBSY.)
         let home = tempfile::tempdir().unwrap();
-        let fake = home.path().join("nvim");
-        std::fs::write(&fake, "#!/bin/sh\necho 'NVIM v0.9.5'\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut i = input(home.path(), home.path());
-        i.configured_nvim = Some(fake.display().to_string());
-        let (status, _) = launch(i, quiet()).await;
+        i.configured_nvim = Some("/usr/bin/true".into());
+        let (status, session) = launch(i, quiet()).await;
         let EditorStatus::Failed { message } = status else {
             panic!("expected Failed, got {status:?}");
         };
-        assert!(message.starts_with("~/nvim: "), "{message}");
-        assert!(message.contains("too old"), "{message}");
+        assert!(message.starts_with("/usr/bin/true: "), "{message}");
+        assert!(message.contains("unrecognised output"), "{message}");
+        assert!(session.is_none());
     }
 
     #[tokio::test]

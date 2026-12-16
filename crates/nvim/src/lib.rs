@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod grid;
 pub mod redraw;
 pub mod session;
+pub mod style;
 pub mod ui;
 pub mod version;
 

@@ -57,7 +57,7 @@ Out:
 ## Progress
 - [x] Slice 1 — Process skeleton
 - [x] Slice 2 — Text on screen (fixed 80×24 until slice 4)
-- [ ] Slice 3 — Highlights, cursor, modes
+- [x] Slice 3 — Highlights, cursor, modes (no cursor blinking yet)
 - [ ] Slice 4 — Mouse, resize, fonts
 - [ ] Slice 5 — Exit & polish
 
@@ -99,6 +99,11 @@ Out:
   `Channel` → frontend `GridBuffer` → canvas. Attaching sends a snapshot first;
   snapshot and sink installation happen under one lock, so frames may repeat
   (harmless, rows carry full content) but are never lost.
+- Highlights: frames carry changed `hl_attr_define`s and changed default colors
+  (snapshots carry all); the cursor arrives already resolved for the current mode
+  (shape, percentage, attr id, hidden while busy). Any style change redraws the
+  whole grid. Decorations use a highlight's explicit `special` color, otherwise the
+  text color — like Neovim's TUI (the default special color is red).
 - Key translation in the frontend (`editor/keys.ts`): AltGr counts as plain text
   (German layouts), macOS Option types characters for printable keys.
 - Tests start a real headless Neovim with isolated `XDG_*` dirs; CI installs the

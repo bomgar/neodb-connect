@@ -1,0 +1,159 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fakeConnectionBackend, pgDetails } from "../test/connectionBackend";
+import { ConnectionDialog } from "./ConnectionDialog";
+
+function input(label: string | RegExp) {
+  return screen.getByLabelText(label) as HTMLInputElement;
+}
+
+function type(label: string | RegExp, value: string) {
+  fireEvent.change(input(label), { target: { value } });
+}
+
+describe("ConnectionDialog", () => {
+  it("creates a postgres connection with a keychain password", async () => {
+    const fake = fakeConnectionBackend();
+    const onSaved = vi.fn();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={onSaved} />);
+    expect(screen.getByRole("dialog", { name: "New connection" })).toBeInTheDocument();
+    expect(input(/Id/)).toHaveFocus();
+    type(/Id/, "local");
+    type("User", "me");
+    type("Password", "s3cret");
+    expect(screen.getByText("Saved to connections/local/connection.toml")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("local"));
+    expect(fake.save).toHaveBeenCalledWith(
+      "local",
+      true,
+      expect.objectContaining({
+        engine: expect.objectContaining({ engine: "postgres", user: "me", database: "me" }),
+      }),
+      { action: "set", value: "s3cret" },
+    );
+  });
+
+  it("shows validation errors only after an attempt", () => {
+    const fake = fakeConnectionBackend();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText("required")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(screen.getAllByText("required")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(fake.save).not.toHaveBeenCalled();
+    expect(fake.test).not.toHaveBeenCalled();
+  });
+
+  it("switches to sqlite and to other password sources", async () => {
+    const fake = fakeConnectionBackend();
+    const onSaved = vi.fn();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={onSaved} />);
+    type(/Id/, "pg");
+    type("User", "me");
+    fireEvent.change(screen.getByLabelText("Password source"), { target: { value: "env" } });
+    type("Environment variable", "PGPASS");
+    fireEvent.change(screen.getByLabelText("TLS"), { target: { value: "require" } });
+    fireEvent.change(screen.getByLabelText("Engine"), { target: { value: "sqlite" } });
+    type("Database file", "app.db");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(fake.save.mock.calls[0]?.[2]).toEqual({
+      name: null,
+      engine: { engine: "sqlite", path: "app.db" },
+    });
+  });
+
+  it("tests a connection and shows the result", async () => {
+    const fake = fakeConnectionBackend();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={vi.fn()} />);
+    type(/Id/, "pg");
+    type("User", "me");
+    type("Password", "pw");
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Testing…");
+    expect(await screen.findByText("Connected: PostgreSQL 17.2")).toBeInTheDocument();
+    expect(fake.test).toHaveBeenCalledWith("pg", expect.anything(), "pw");
+    // Editing clears the result.
+    type("Host", "other");
+    expect(screen.queryByText(/Connected:/)).toBeNull();
+
+    fake.test.mockRejectedValueOnce("password authentication failed");
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("password authentication failed");
+  });
+
+  it("edits an existing connection, keeping or clearing the stored password", async () => {
+    const fake = fakeConnectionBackend(pgDetails);
+    const onSaved = vi.fn();
+    render(
+      <ConnectionDialog
+        editId="local"
+        backend={fake.backend}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    await waitFor(() => expect(input("Host").value).toBe("db"));
+    expect(input(/Id/)).toBeDisabled();
+    expect(screen.getByLabelText(/New password/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(fake.save.mock.calls[0]?.[1]).toBe(false);
+    expect(fake.save.mock.calls[0]?.[3]).toEqual({ action: "keep" });
+
+    fireEvent.click(screen.getByLabelText("Remove the stored password"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(fake.save.mock.calls[1]?.[3]).toEqual({ action: "clear" });
+  });
+
+  it("shows load and save errors", async () => {
+    const missing = fakeConnectionBackend();
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <ConnectionDialog
+        editId="gone"
+        backend={missing.backend}
+        onClose={onClose}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("no connection gone");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+    unmount();
+
+    const fake = fakeConnectionBackend(pgDetails);
+    fake.save.mockRejectedValueOnce("connection local already exists");
+    render(
+      <ConnectionDialog
+        editId="local"
+        backend={fake.backend}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(input("Host").value).toBe("db"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+  });
+
+  it("closes on cancel, Escape and backdrop click", () => {
+    const onClose = vi.fn();
+    render(
+      <ConnectionDialog
+        backend={fakeConnectionBackend().backend}
+        onClose={onClose}
+        onSaved={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByTestId("modal-backdrop"));
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+});

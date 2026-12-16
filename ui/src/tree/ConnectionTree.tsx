@@ -1,0 +1,280 @@
+import { type KeyboardEvent, type MouseEvent, useState } from "react";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { RowIcon } from "./icons";
+import type { Row } from "./model";
+import type { ConnectionTreeState } from "./useConnectionTree";
+
+export type ConnectionActions = {
+  onNew: () => void;
+  onEdit: (id: string) => void;
+  onDelete: (id: string) => void;
+};
+
+function connectionIdOf(row: Row): string | null {
+  if (row.item.type === "connection") {
+    return row.item.connection.id;
+  }
+  const node = row.item.node;
+  return "connectionId" in node ? node.connectionId : null;
+}
+
+function rowDomId(key: string): string {
+  return `tree-row-${key.replace(/[^a-zA-Z0-9_-]/g, (c) => `_${c.charCodeAt(0).toString(16)}`)}`;
+}
+
+/** Status dot / warning shown in front of a connection's label. */
+function StatusMark({ row }: { row: Row }) {
+  if (row.item.type !== "connection") {
+    return null;
+  }
+  const { configError, status } = row.item.connection;
+  if (configError) {
+    return (
+      <span
+        role="img"
+        className="tree-status tree-status--invalid"
+        title={configError}
+        aria-label="invalid configuration"
+      />
+    );
+  }
+  const title = status.state === "failed" ? status.message : status.state;
+  return (
+    <span
+      role="img"
+      className={`tree-status tree-status--${status.state}`}
+      title={title}
+      aria-label={title}
+    />
+  );
+}
+
+/** The connection tree: connections, their SQL files and database objects. */
+export function ConnectionTree({
+  tree,
+  actions,
+}: {
+  tree: ConnectionTreeState;
+  actions: ConnectionActions;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number; row: Row } | null>(null);
+  const { rows } = tree;
+
+  if (tree.listError) {
+    return (
+      <p className="tree-empty tree-error" role="alert">
+        Cannot list connections: {tree.listError}
+      </p>
+    );
+  }
+  if (!tree.loaded) {
+    return <p className="tree-empty">Loading connections…</p>;
+  }
+  if (rows.length === 0) {
+    return (
+      <div className="tree-empty">
+        <p>No connections yet.</p>
+        <button type="button" onClick={actions.onNew}>
+          New connection
+        </button>
+      </div>
+    );
+  }
+
+  const index = rows.findIndex((r) => r.key === tree.selected);
+  const current = index >= 0 ? rows[index] : undefined;
+
+  const menuItems = (row: Row): MenuItem[] => {
+    const id = connectionIdOf(row);
+    if (!id) {
+      return [];
+    }
+    if (row.item.type !== "connection") {
+      return [{ label: "Refresh connection", onSelect: () => tree.refreshConnection(id) }];
+    }
+    const { status, configError } = row.item.connection;
+    const items: MenuItem[] = [];
+    if (!configError) {
+      items.push(
+        status.state === "connected"
+          ? { label: "Disconnect", onSelect: () => tree.disconnect(id) }
+          : { label: "Connect", onSelect: () => tree.expand(row) },
+        { label: "Refresh", onSelect: () => tree.refreshConnection(id) },
+      );
+    }
+    items.push(
+      { label: "Edit…", onSelect: () => actions.onEdit(id) },
+      { label: "Delete…", onSelect: () => actions.onDelete(id), danger: true },
+    );
+    return items;
+  };
+
+  const openMenu = (row: Row, x: number, y: number) => {
+    if (menuItems(row).length > 0) {
+      tree.select(row.key);
+      setMenu({ x, y, row });
+    }
+  };
+
+  const onContextMenu = (event: MouseEvent, row: Row) => {
+    event.preventDefault();
+    openMenu(row, event.clientX, event.clientY);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const move = (to: number) => {
+      const row = rows[Math.max(0, Math.min(rows.length - 1, to))];
+      if (row) {
+        tree.select(row.key);
+        document.getElementById(rowDomId(row.key))?.scrollIntoView?.({ block: "nearest" });
+      }
+    };
+    switch (event.key) {
+      case "ArrowDown":
+        move(index + 1);
+        break;
+      case "ArrowUp":
+        move(index < 0 ? 0 : index - 1);
+        break;
+      case "Home":
+        move(0);
+        break;
+      case "End":
+        move(rows.length - 1);
+        break;
+      case "ArrowRight":
+        if (current?.ref && !current.expanded) {
+          tree.expand(current);
+        } else if (current?.expanded && rows[index + 1]?.parentKey === current.key) {
+          move(index + 1);
+        }
+        break;
+      case "ArrowLeft":
+        if (current?.expanded) {
+          tree.collapse(current);
+        } else if (current?.parentKey) {
+          tree.select(current.parentKey);
+        }
+        break;
+      case "Enter":
+        if (current?.ref) {
+          tree.toggle(current);
+        }
+        break;
+      case "ContextMenu":
+      case "F10":
+        if (current && (event.key === "ContextMenu" || event.shiftKey)) {
+          const rect = document.getElementById(rowDomId(current.key))?.getBoundingClientRect();
+          openMenu(current, rect?.left ?? 0, rect?.bottom ?? 0);
+        } else {
+          return;
+        }
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
+
+  const pseudoRow = (row: Row) => {
+    if (!row.expanded) {
+      return null;
+    }
+    const state = tree.children.get(row.key);
+    if (state?.status === "loading" || state === undefined) {
+      return (
+        <div className="tree-row tree-row--pseudo" style={{ paddingLeft: indent(row.level + 1) }}>
+          Loading…
+        </div>
+      );
+    }
+    if (state.status === "error") {
+      return (
+        <div
+          className="tree-row tree-row--pseudo tree-error"
+          role="alert"
+          style={{ paddingLeft: indent(row.level + 1) }}
+        >
+          {state.message}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  return (
+    <>
+      <div
+        className="tree"
+        role="tree"
+        aria-label="Connections"
+        tabIndex={0}
+        aria-activedescendant={current ? rowDomId(current.key) : undefined}
+        onKeyDown={onKeyDown}
+      >
+        {rows.map((row) => {
+          const isMessage = row.item.type === "node" && row.item.node.kind === "message";
+          const isError =
+            isMessage &&
+            row.item.type === "node" &&
+            row.item.node.kind === "message" &&
+            row.item.node.error;
+          return (
+            <div key={row.key} role="none">
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard navigation is handled by the tree (aria-activedescendant) */}
+              <div
+                id={rowDomId(row.key)}
+                tabIndex={-1}
+                role="treeitem"
+                aria-level={row.level}
+                aria-expanded={row.ref ? row.expanded : undefined}
+                aria-selected={row.key === tree.selected}
+                className={[
+                  "tree-row",
+                  row.key === tree.selected ? "tree-row--selected" : "",
+                  isMessage ? "tree-row--message" : "",
+                  isError ? "tree-error" : "",
+                ].join(" ")}
+                style={{ paddingLeft: indent(row.level) }}
+                onClick={() => tree.select(row.key)}
+                onDoubleClick={() => row.ref && tree.toggle(row)}
+                onContextMenu={(event) => onContextMenu(event, row)}
+              >
+                <span
+                  className="tree-chevron"
+                  aria-hidden="true"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    tree.select(row.key);
+                    if (row.ref) {
+                      tree.toggle(row);
+                    }
+                  }}
+                >
+                  {row.ref ? (row.expanded ? "▾" : "▸") : ""}
+                </span>
+                <StatusMark row={row} />
+                <RowIcon item={row.item} />
+                <span className="tree-label">{row.label}</span>
+                {row.detail && <span className="tree-detail">{row.detail}</span>}
+              </div>
+              {pseudoRow(row)}
+            </div>
+          );
+        })}
+      </div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menuItems(menu.row)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function indent(level: number): string {
+  return `${(level - 1) * 14 + 4}px`;
+}

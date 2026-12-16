@@ -1,0 +1,226 @@
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fakeTreeBackend, summary } from "../test/treeBackend";
+import { type ConnectionActions, ConnectionTree } from "./ConnectionTree";
+import { type TreeBackend, useConnectionTree } from "./useConnectionTree";
+
+function Harness({ backend, actions }: { backend: TreeBackend; actions: ConnectionActions }) {
+  const tree = useConnectionTree(backend);
+  return <ConnectionTree tree={tree} actions={actions} />;
+}
+
+function actions(): ConnectionActions {
+  return { onNew: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() };
+}
+
+function text(el: Element | undefined): string {
+  const label = el?.querySelector(".tree-label")?.textContent ?? "";
+  const detail = el?.querySelector(".tree-detail")?.textContent ?? "";
+  return label + detail;
+}
+
+function items() {
+  return screen.getAllByRole("treeitem").map(text);
+}
+
+describe("ConnectionTree", () => {
+  it("shows a loading state, then connections with status marks", async () => {
+    const fake = fakeTreeBackend([
+      summary("a", { status: { state: "connected" } }),
+      summary("b", { status: { state: "failed", message: "refused" } }),
+      summary("c", { configError: "line 1: bad", engine: null }),
+    ]);
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    expect(screen.getByText("Loading connections…")).toBeInTheDocument();
+    await waitFor(() => expect(items()).toHaveLength(3));
+    expect(screen.getByRole("img", { name: "connected" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "refused" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "invalid configuration" })).toHaveAttribute(
+      "title",
+      "line 1: bad",
+    );
+    expect(screen.getAllByRole("treeitem")[2]).not.toHaveAttribute("aria-expanded");
+  });
+
+  it("offers to create the first connection", async () => {
+    const acts = actions();
+    render(<Harness backend={fakeTreeBackend([]).backend} actions={acts} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New connection" }));
+    expect(acts.onNew).toHaveBeenCalled();
+  });
+
+  it("reports a failing connection list", async () => {
+    const fake = fakeTreeBackend();
+    fake.backend.list = () => Promise.reject("no permission");
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Cannot list connections: no permission",
+    );
+  });
+
+  it("expands with double-click and chevron, showing loading and children", async () => {
+    let release: () => void = () => {};
+    const fake = fakeTreeBackend([summary("local")]);
+    const original = fake.backend.children;
+    fake.backend.children = (ref) =>
+      new Promise((resolve) => {
+        release = () => resolve(original(ref));
+      });
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    const row = await screen.findByRole("treeitem", { name: /local/ });
+    fireEvent.doubleClick(row);
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    await act(async () => release());
+    await waitFor(() => expect(items()).toContain("SQL files1"));
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    const sql = screen.getByRole("treeitem", { name: /SQL files/ });
+    const chevron = sql.querySelector(".tree-chevron") as HTMLElement;
+    fireEvent.click(chevron);
+    await act(async () => release());
+    await waitFor(() => expect(items()).toContain("report.sql"));
+  });
+
+  it("shows errors loading children", async () => {
+    const fake = fakeTreeBackend([summary("local")], () => Promise.reject("connection refused"));
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /local/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("connection refused");
+  });
+
+  it("navigates with the keyboard", async () => {
+    const fake = fakeTreeBackend([summary("a"), summary("b")]);
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    await waitFor(() => expect(items()).toHaveLength(2));
+    const tree = screen.getByRole("tree");
+    const selected = () =>
+      text(
+        screen.getAllByRole("treeitem").find((el) => el.getAttribute("aria-selected") === "true"),
+      );
+
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    expect(selected()).toBe("asqlite");
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
+    await waitFor(() => expect(items()).toHaveLength(4));
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
+    expect(selected()).toBe("SQL files1");
+    fireEvent.keyDown(tree, { key: "ArrowLeft" });
+    expect(selected()).toBe("asqlite");
+    fireEvent.keyDown(tree, { key: "ArrowLeft" });
+    expect(items()).toHaveLength(2);
+    fireEvent.keyDown(tree, { key: "End" });
+    expect(selected()).toBe("bsqlite");
+    fireEvent.keyDown(tree, { key: "ArrowUp" });
+    fireEvent.keyDown(tree, { key: "Home" });
+    expect(selected()).toBe("asqlite");
+    fireEvent.keyDown(tree, { key: "Enter" });
+    await waitFor(() => expect(items()).toHaveLength(4));
+    fireEvent.keyDown(tree, { key: "Enter" });
+    expect(items()).toHaveLength(2);
+    // Unhandled keys are ignored.
+    fireEvent.keyDown(tree, { key: "x" });
+  });
+
+  it("offers connection actions in the context menu", async () => {
+    const acts = actions();
+    const fake = fakeTreeBackend([summary("a", { status: { state: "connected" } })]);
+    render(<Harness backend={fake.backend} actions={acts} />);
+    const row = await screen.findByRole("treeitem", { name: /a/ });
+    const open = () => fireEvent.contextMenu(row, { clientX: 10, clientY: 20 });
+    const menuItems = () =>
+      within(screen.getByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent);
+
+    open();
+    expect(menuItems()).toEqual(["Disconnect", "Refresh", "Edit…", "Delete…"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit…" }));
+    expect(acts.onEdit).toHaveBeenCalledWith("a");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    expect(acts.onDelete).toHaveBeenCalledWith("a");
+
+    open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Disconnect" }));
+    await waitFor(() => expect(fake.disconnected).toEqual(["a"]));
+
+    open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+
+    open();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    open();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("offers connect for disconnected and only edit/delete for broken connections", async () => {
+    const fake = fakeTreeBackend([
+      summary("a"),
+      summary("bad", { configError: "x", engine: null }),
+    ]);
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    await waitFor(() => expect(items()).toHaveLength(2));
+    const [a, bad] = screen.getAllByRole("treeitem") as [HTMLElement, HTMLElement];
+    fireEvent.contextMenu(a);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Connect" }));
+    await waitFor(() => expect(items().length).toBeGreaterThan(2));
+    fireEvent.contextMenu(bad);
+    expect(
+      within(screen.getByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Edit…", "Delete…"]);
+  });
+
+  it("offers refresh on child rows and nothing on messages; opens via keyboard", async () => {
+    const fake = fakeTreeBackend([summary("a")], (ref) =>
+      Promise.resolve(
+        ref.kind === "connection"
+          ? [
+              { kind: "sqlFolder", connectionId: "a", count: 0 },
+              { kind: "message", text: "cannot connect", error: true },
+            ]
+          : [],
+      ),
+    );
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /a/ }));
+    await waitFor(() => expect(items()).toHaveLength(3));
+    const [, folder, message] = screen.getAllByRole("treeitem") as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    expect(message).toHaveClass("tree-error");
+    fireEvent.contextMenu(message);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(folder);
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "F10", shiftKey: true });
+    expect(screen.getByRole("menuitem", { name: "Refresh connection" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh connection" }));
+    await waitFor(() => expect(items()).toHaveLength(3));
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "F10" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "ContextMenu" });
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
+
+  it("hook state can be driven directly", async () => {
+    const fake = fakeTreeBackend();
+    const { result } = renderHook(() => useConnectionTree(fake.backend));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    act(() => result.current.select("c:local"));
+    expect(result.current.selected).toBe("c:local");
+  });
+});

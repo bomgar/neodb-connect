@@ -3,17 +3,26 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   attachEditor,
+  connectConnection,
+  connectionChildren,
+  connectionDetails,
+  deleteConnection,
+  disconnectConnection,
   type EditorStatus,
   type GridFrame,
   getEditorStatus,
   getFontFallbacks,
   getWorkspaceInfo,
+  listConnections,
   logToBackend,
+  onConnectionsChanged,
   onEditorStatus,
   resizeEditor,
   restartEditor,
+  saveConnection,
   sendEditorInput,
   sendEditorMouse,
+  testConnection,
 } from "./backend";
 import { workspaceInfo } from "./test/fixtures";
 import { textFrame } from "./test/frames";
@@ -107,5 +116,48 @@ describe("backend", () => {
     });
     await restartEditor();
     expect(calls).toEqual(["editor_restart"]);
+  });
+
+  it("calls the connection commands with their arguments", async () => {
+    const calls: unknown[] = [];
+    mockIPC((cmd, payload) => {
+      calls.push({ cmd, payload });
+      return cmd === "connection_test" ? "SQLite 3" : [];
+    });
+    const config = { name: null, engine: { engine: "sqlite", path: "a.db" } } as const;
+    const node = { kind: "sqlFolder", connectionId: "a" } as const;
+    await listConnections();
+    await connectionChildren(node);
+    await connectConnection("a");
+    await disconnectConnection("a");
+    await connectionDetails("a");
+    await saveConnection("a", true, config, { action: "keep" });
+    await deleteConnection("a");
+    await expect(testConnection("a", config, null)).resolves.toBe("SQLite 3");
+    expect(calls).toEqual([
+      { cmd: "connections_list", payload: {} },
+      { cmd: "connection_children", payload: { node } },
+      { cmd: "connection_connect", payload: { id: "a" } },
+      { cmd: "connection_disconnect", payload: { id: "a" } },
+      { cmd: "connection_details", payload: { id: "a" } },
+      {
+        cmd: "connection_save",
+        payload: { id: "a", create: true, config, password: { action: "keep" } },
+      },
+      { cmd: "connection_delete", payload: { id: "a" } },
+      { cmd: "connection_test", payload: { id: "a", config, password: null } },
+    ]);
+  });
+
+  it("delivers connection change events", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    let changes = 0;
+    const unlisten = await onConnectionsChanged(() => {
+      changes += 1;
+    });
+    await emit("connections-changed", null);
+    unlisten();
+    await emit("connections-changed", null);
+    expect(changes).toBe(1);
   });
 });

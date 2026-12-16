@@ -168,3 +168,130 @@ export function getFontFallbacks(): Promise<string[]> {
 export function restartEditor(): Promise<void> {
   return invoke<void>("editor_restart");
 }
+
+// ---- Connections -------------------------------------------------------------
+
+/** Mirrors `connections::ConnectionStatus`. */
+export type ConnectionStatus =
+  { state: "disconnected" } | { state: "connected" } | { state: "failed"; message: string };
+
+/** Mirrors `connections::ConnectionSummary`. */
+export type ConnectionSummary = {
+  id: string;
+  label: string;
+  engine: "postgres" | "sqlite" | null;
+  configError: string | null;
+  status: ConnectionStatus;
+};
+
+export type RelationKind = "table" | "view";
+
+/** A tree node whose children can be requested. Mirrors `connections::NodeRef`. */
+export type NodeRef =
+  | { kind: "connection"; connectionId: string }
+  | { kind: "sqlFolder"; connectionId: string }
+  | { kind: "schema"; connectionId: string; schema: string }
+  | { kind: "group"; connectionId: string; schema: string; relationKind: RelationKind }
+  | { kind: "relation"; connectionId: string; schema: string; relation: string };
+
+/** A child node in the tree. Mirrors `connections::TreeNode`. */
+export type TreeNode =
+  | { kind: "sqlFolder"; connectionId: string; count: number }
+  | { kind: "sqlFile"; connectionId: string; name: string; path: string }
+  | { kind: "schema"; connectionId: string; name: string }
+  | {
+      kind: "group";
+      connectionId: string;
+      schema: string;
+      relationKind: RelationKind;
+      count: number;
+    }
+  | {
+      kind: "relation";
+      connectionId: string;
+      schema: string;
+      name: string;
+      relationKind: RelationKind;
+    }
+  | { kind: "column"; name: string; dataType: string; nullable: boolean; primaryKey: boolean }
+  | { kind: "message"; text: string; error: boolean };
+
+export type SslMode = "disable" | "prefer" | "require";
+
+/** Mirrors `config::PasswordSource`. */
+export type PasswordSource = { kind: "keyring" } | { kind: "none" } | { kind: "env"; var: string };
+
+/** Mirrors `config::Engine`. */
+export type EngineConfig =
+  | {
+      engine: "postgres";
+      host: string;
+      port: number;
+      database: string;
+      user: string;
+      sslMode: SslMode;
+      password: PasswordSource;
+    }
+  | { engine: "sqlite"; path: string };
+
+/** Mirrors `config::ConnectionConfig`. */
+export type ConnectionConfig = { name: string | null; engine: EngineConfig };
+
+/** Mirrors `connections::ConnectionDetails`. */
+export type ConnectionDetails = {
+  id: string;
+  config: ConnectionConfig;
+  hasStoredPassword: boolean;
+};
+
+/** Mirrors `connections::PasswordChange`. */
+export type PasswordChange =
+  { action: "keep" } | { action: "set"; value: string } | { action: "clear" };
+
+export const CONNECTIONS_CHANGED_EVENT = "connections-changed";
+
+export function listConnections(): Promise<ConnectionSummary[]> {
+  return invoke<ConnectionSummary[]>("connections_list");
+}
+
+export function connectionChildren(node: NodeRef): Promise<TreeNode[]> {
+  return invoke<TreeNode[]>("connection_children", { node });
+}
+
+export function connectConnection(id: string): Promise<void> {
+  return invoke<void>("connection_connect", { id });
+}
+
+export function disconnectConnection(id: string): Promise<void> {
+  return invoke<void>("connection_disconnect", { id });
+}
+
+export function connectionDetails(id: string): Promise<ConnectionDetails> {
+  return invoke<ConnectionDetails>("connection_details", { id });
+}
+
+export function saveConnection(
+  id: string,
+  create: boolean,
+  config: ConnectionConfig,
+  password: PasswordChange,
+): Promise<void> {
+  return invoke<void>("connection_save", { id, create, config, password });
+}
+
+export function deleteConnection(id: string): Promise<void> {
+  return invoke<void>("connection_delete", { id });
+}
+
+/** Tests a (possibly unsaved) config; resolves to the server version. */
+export function testConnection(
+  id: string,
+  config: ConnectionConfig,
+  password: string | null,
+): Promise<string> {
+  return invoke<string>("connection_test", { id, config, password });
+}
+
+export function onConnectionsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen<null>(CONNECTIONS_CHANGED_EVENT, () => handler());
+}

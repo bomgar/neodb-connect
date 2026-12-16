@@ -3,31 +3,58 @@ import { describe, expect, it } from "vitest";
 import { App } from "./App";
 import { fakeEditorSource } from "./test/editorSource";
 import { workspaceInfo } from "./test/fixtures";
+import { fakeTreeBackend } from "./test/treeBackend";
+
+const noConnections = () => fakeTreeBackend([]).backend;
 
 const never = () => new Promise<never>(() => {});
 
 describe("App", () => {
   it.each(["Connections", "Editor", "Results"])("shows the %s pane", (name) => {
-    render(<App loadWorkspace={never} editorStatus={fakeEditorSource().source} />);
+    render(
+      <App
+        loadWorkspace={never}
+        editorStatus={fakeEditorSource().source}
+        treeBackend={noConnections()}
+      />,
+    );
     expect(screen.getByRole("region", { name })).toBeInTheDocument();
   });
 
   it("shows the working directory once loaded", async () => {
     const load = () => Promise.resolve(workspaceInfo({ workingDir: "~/dbs" }));
-    render(<App loadWorkspace={load} editorStatus={fakeEditorSource().source} />);
+    render(
+      <App
+        loadWorkspace={load}
+        editorStatus={fakeEditorSource().source}
+        treeBackend={noConnections()}
+      />,
+    );
     expect(await screen.findByText("~/dbs")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows startup problems", async () => {
     const load = () => Promise.resolve(workspaceInfo({ problems: ["config file is invalid"] }));
-    render(<App loadWorkspace={load} editorStatus={fakeEditorSource().source} />);
+    render(
+      <App
+        loadWorkspace={load}
+        editorStatus={fakeEditorSource().source}
+        treeBackend={noConnections()}
+      />,
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent("config file is invalid");
   });
 
   it("shows when the workspace cannot be loaded", async () => {
     const load = () => Promise.reject("backend gone");
-    render(<App loadWorkspace={load} editorStatus={fakeEditorSource().source} />);
+    render(
+      <App
+        loadWorkspace={load}
+        editorStatus={fakeEditorSource().source}
+        treeBackend={noConnections()}
+      />,
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Cannot load workspace: backend gone",
     );
@@ -41,7 +68,11 @@ describe("App", () => {
         resolve = r;
       });
     const { unmount } = render(
-      <App loadWorkspace={load} editorStatus={fakeEditorSource().source} />,
+      <App
+        loadWorkspace={load}
+        editorStatus={fakeEditorSource().source}
+        treeBackend={noConnections()}
+      />,
     );
     unmount();
     resolve(workspaceInfo());
@@ -50,7 +81,7 @@ describe("App", () => {
 
   it("shows the editor status in the editor pane", async () => {
     const fake = fakeEditorSource({ state: "failed", message: "nvim not found" });
-    render(<App loadWorkspace={never} editorStatus={fake.source} />);
+    render(<App loadWorkspace={never} editorStatus={fake.source} treeBackend={noConnections()} />);
     const editor = screen.getByRole("region", { name: "Editor" });
     expect(await within(editor).findByText("nvim not found")).toBeInTheDocument();
   });

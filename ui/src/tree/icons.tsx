@@ -1,0 +1,47 @@
+import type { RowItem } from "./model";
+
+const PATHS: Record<string, string> = {
+  database:
+    "M3 4c0-1.1 2.2-2 5-2s5 .9 5 2v8c0 1.1-2.2 2-5 2s-5-.9-5-2V4zm0 0c0 1.1 2.2 2 5 2s5-.9 5-2M3 8c0 1.1 2.2 2 5 2s5-.9 5-2",
+  folder: "M2 4h4l1.5 1.5H14v7H2z",
+  file: "M4 2h5l3 3v9H4zM9 2v3h3",
+  schema: "M3 3h4v4H3zM9 9h4v4H9zM5 7v4h4",
+  table: "M2 3h12v10H2zM2 6.5h12M6 6.5V13",
+  view: "M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
+  column: "M5 2h6v12H5z",
+  key: "M6 9a3 3 0 1 1 2.8-4H14v2h-1.5v2H11V7H8.8A3 3 0 0 1 6 9z",
+  info: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 7v4M8 5v.5",
+};
+
+function iconName(item: RowItem): string {
+  if (item.type === "connection") {
+    return "database";
+  }
+  const node = item.node;
+  switch (node.kind) {
+    case "sqlFolder":
+      return "folder";
+    case "sqlFile":
+      return "file";
+    case "schema":
+      return "schema";
+    case "group":
+      return node.relationKind === "table" ? "table" : "view";
+    case "relation":
+      return node.relationKind === "table" ? "table" : "view";
+    case "column":
+      return node.primaryKey ? "key" : "column";
+    case "message":
+      return "info";
+  }
+}
+
+/** A small stroke icon for a tree row. */
+export function RowIcon({ item }: { item: RowItem }) {
+  const name = iconName(item);
+  return (
+    <svg className={`tree-icon tree-icon--${name}`} viewBox="0 0 16 16" aria-hidden="true">
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}

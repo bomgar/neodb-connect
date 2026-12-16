@@ -51,8 +51,8 @@ Out:
 - [x] Slice 1 — Connection files
 - [x] Slice 2 — Drivers & metadata
 - [x] Slice 3 — Backend wiring
-- [ ] Slice 4 — Tree UI
-- [ ] Slice 5 — Connection dialog
+- [x] Slice 4 — Tree UI
+- [x] Slice 5 — Connection dialog
 - [ ] Slice 6 — CI & docs
 
 ## Validation

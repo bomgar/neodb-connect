@@ -1,0 +1,293 @@
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import {
+  type ConnectionConfig,
+  type ConnectionDetails,
+  connectionDetails,
+  type PasswordChange,
+  saveConnection,
+  testConnection,
+} from "../backend";
+import { describeError } from "../errorForwarding";
+import {
+  type ConnectionForm,
+  emptyForm,
+  formFromDetails,
+  passwordChange,
+  testPassword,
+  toConfig,
+  validate,
+} from "./form";
+import { Modal } from "./Modal";
+
+export type ConnectionBackend = {
+  details: (id: string) => Promise<ConnectionDetails>;
+  save: (
+    id: string,
+    create: boolean,
+    config: ConnectionConfig,
+    password: PasswordChange,
+  ) => Promise<void>;
+  test: (id: string, config: ConnectionConfig, password: string | null) => Promise<string>;
+};
+
+export const defaultConnectionBackend: ConnectionBackend = {
+  details: connectionDetails,
+  save: saveConnection,
+  test: testConnection,
+};
+
+type TestState =
+  | { state: "idle" }
+  | { state: "running" }
+  | { state: "ok"; version: string }
+  | { state: "failed"; message: string };
+
+function Field({ label, error, children }: { label: string; error?: string; children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the control is passed as children
+    <label className="form-field">
+      <span className="form-label">{label}</span>
+      {children}
+      {error && <span className="form-error">{error}</span>}
+    </label>
+  );
+}
+
+/** Create or edit a connection. */
+export function ConnectionDialog({
+  editId,
+  backend = defaultConnectionBackend,
+  onClose,
+  onSaved,
+}: {
+  /** The connection to edit; absent to create a new one. */
+  editId?: string;
+  backend?: ConnectionBackend;
+  onClose: () => void;
+  onSaved: (id: string) => void;
+}) {
+  const creating = editId === undefined;
+  const [form, setForm] = useState<ConnectionForm | null>(creating ? emptyForm() : null);
+  const [hasStoredPassword, setHasStoredPassword] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [touched, setTouched] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [test, setTest] = useState<TestState>({ state: "idle" });
+
+  useEffect(() => {
+    if (editId === undefined) {
+      return;
+    }
+    let active = true;
+    backend.details(editId).then(
+      (details) => {
+        if (active) {
+          setForm(formFromDetails(details));
+          setHasStoredPassword(details.hasStoredPassword);
+        }
+      },
+      (err: unknown) => active && setLoadError(describeError(err)),
+    );
+    return () => {
+      active = false;
+    };
+  }, [editId, backend]);
+
+  const title = creating ? "New connection" : `Edit connection ${editId}`;
+  if (loadError) {
+    return (
+      <Modal title={title} onClose={onClose}>
+        <p className="form-error" role="alert">
+          {loadError}
+        </p>
+        <div className="modal-actions">
+          <button type="button" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+  if (!form) {
+    return (
+      <Modal title={title} onClose={onClose}>
+        <p className="placeholder">Loading…</p>
+      </Modal>
+    );
+  }
+
+  const errors = validate(form);
+  const shown = touched ? errors : {};
+  const valid = Object.keys(errors).length === 0;
+  const update = (patch: Partial<ConnectionForm>) => {
+    setForm({ ...form, ...patch });
+    setTest({ state: "idle" });
+  };
+  const text = (key: keyof ConnectionForm) => ({
+    value: String(form[key]),
+    onChange: (event: { target: { value: string } }) => update({ [key]: event.target.value }),
+  });
+
+  const runTest = () => {
+    setTouched(true);
+    if (!valid) {
+      return;
+    }
+    setTest({ state: "running" });
+    backend.test(form.id, toConfig(form), testPassword(form)).then(
+      (version) => setTest({ state: "ok", version }),
+      (err: unknown) => setTest({ state: "failed", message: describeError(err) }),
+    );
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setTouched(true);
+    if (!valid) {
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    backend
+      .save(form.id, creating, toConfig(form), passwordChange(form, hasStoredPassword))
+      .then(
+        () => onSaved(form.id),
+        (err: unknown) => setSaveError(describeError(err)),
+      )
+      .finally(() => setSaving(false));
+  };
+
+  const postgres = form.engine === "postgres";
+  return (
+    <Modal title={title} onClose={onClose}>
+      <form className="form" onSubmit={submit} noValidate>
+        <div className="form-row">
+          <Field label="Id (directory name)" error={shown.id}>
+            <input {...text("id")} disabled={!creating} spellCheck={false} />
+          </Field>
+          <Field label="Display name">
+            <input {...text("name")} placeholder={form.id || "optional"} />
+          </Field>
+        </div>
+        <Field label="Engine">
+          <select
+            value={form.engine}
+            onChange={(e) => update({ engine: e.target.value as ConnectionForm["engine"] })}
+          >
+            <option value="postgres">PostgreSQL</option>
+            <option value="sqlite">SQLite</option>
+          </select>
+        </Field>
+        {postgres ? (
+          <>
+            <div className="form-row">
+              <Field label="Host" error={shown.host}>
+                <input {...text("host")} spellCheck={false} />
+              </Field>
+              <Field label="Port" error={shown.port}>
+                <input {...text("port")} inputMode="numeric" className="form-port" />
+              </Field>
+            </div>
+            <div className="form-row">
+              <Field label="Database">
+                <input
+                  {...text("database")}
+                  placeholder={form.user || "same as user"}
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label="User" error={shown.user}>
+                <input {...text("user")} spellCheck={false} />
+              </Field>
+            </div>
+            <Field label="TLS">
+              <select
+                value={form.sslMode}
+                onChange={(e) => update({ sslMode: e.target.value as ConnectionForm["sslMode"] })}
+              >
+                <option value="prefer">prefer</option>
+                <option value="require">require</option>
+                <option value="disable">disable</option>
+              </select>
+            </Field>
+            <Field label="Password source">
+              <select
+                value={form.passwordKind}
+                onChange={(e) =>
+                  update({ passwordKind: e.target.value as ConnectionForm["passwordKind"] })
+                }
+              >
+                <option value="keyring">Stored in the keychain</option>
+                <option value="env">From an environment variable</option>
+                <option value="none">No password</option>
+              </select>
+            </Field>
+            {form.passwordKind === "keyring" && (
+              <>
+                <Field
+                  label={
+                    hasStoredPassword ? "New password (empty keeps the stored one)" : "Password"
+                  }
+                >
+                  <input type="password" autoComplete="new-password" {...text("password")} />
+                </Field>
+                {hasStoredPassword && (
+                  <label className="form-check">
+                    <input
+                      type="checkbox"
+                      checked={form.clearStoredPassword}
+                      onChange={(e) => update({ clearStoredPassword: e.target.checked })}
+                    />
+                    Remove the stored password
+                  </label>
+                )}
+              </>
+            )}
+            {form.passwordKind === "env" && (
+              <Field label="Environment variable" error={shown.envVar}>
+                <input {...text("envVar")} placeholder="PGPASSWORD" spellCheck={false} />
+              </Field>
+            )}
+          </>
+        ) : (
+          <Field label="Database file" error={shown.path}>
+            <input
+              {...text("path")}
+              placeholder="app.db, ~/data/app.db or /abs/path"
+              spellCheck={false}
+            />
+          </Field>
+        )}
+        <p className="form-hint">Saved to connections/{form.id || "<id>"}/connection.toml</p>
+        {test.state !== "idle" && (
+          <p
+            className={test.state === "failed" ? "form-test form-error" : "form-test"}
+            role={test.state === "failed" ? "alert" : "status"}
+          >
+            {test.state === "running" && "Testing…"}
+            {test.state === "ok" && `Connected: ${test.version}`}
+            {test.state === "failed" && test.message}
+          </p>
+        )}
+        {saveError && (
+          <p className="form-error" role="alert">
+            {saveError}
+          </p>
+        )}
+        <div className="modal-actions">
+          <button type="button" onClick={runTest} disabled={test.state === "running"}>
+            Test connection
+          </button>
+          <span className="modal-actions-spacer" />
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={saving}>
+            {creating ? "Create" : "Save"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

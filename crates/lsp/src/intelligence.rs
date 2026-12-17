@@ -87,7 +87,8 @@ pub const KEYWORDS: &[&str] = &[
     "DO UPDATE",
 ];
 
-/// A name as it must be written: quoted when it would not survive unquoted.
+/// A name as it must be written: quoted when it would not survive unquoted (odd
+/// characters, upper case in PostgreSQL, a reserved word of the dialect).
 #[must_use]
 pub fn quote_if_needed(name: &str, dialect: Dialect) -> String {
     let mut chars = name.chars();
@@ -100,7 +101,7 @@ pub fn quote_if_needed(name: &str, dialect: Dialect) -> String {
             Dialect::Postgres => !name.chars().any(|c| c.is_ascii_uppercase()),
             Dialect::Sqlite => true,
         }
-        && !KEYWORDS.iter().any(|k| k.eq_ignore_ascii_case(name));
+        && !crate::reserved::is_reserved(name, dialect);
     if plain {
         name.to_owned()
     } else {
@@ -814,6 +815,14 @@ mod tests {
         assert_eq!(quote_if_needed("my table", Dialect::Sqlite), "\"my table\"");
         assert_eq!(quote_if_needed("select", Dialect::Postgres), "\"select\"");
         assert_eq!(quote_if_needed("a\"b", Dialect::Postgres), "\"a\"\"b\"");
+        // Reserved words of the dialect, not completion keywords.
+        assert_eq!(quote_if_needed("user", Dialect::Postgres), "\"user\"");
+        assert_eq!(quote_if_needed("order", Dialect::Postgres), "\"order\"");
+        assert_eq!(quote_if_needed("order", Dialect::Sqlite), "\"order\"");
+        assert_eq!(quote_if_needed("user", Dialect::Sqlite), "user");
+        assert_eq!(quote_if_needed("key", Dialect::Postgres), "key");
+        assert_eq!(quote_if_needed("key", Dialect::Sqlite), "\"key\"");
+        assert_eq!(quote_if_needed("begin", Dialect::Postgres), "begin");
     }
 
     #[test]

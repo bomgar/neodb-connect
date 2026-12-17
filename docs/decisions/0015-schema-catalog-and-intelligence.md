@@ -22,6 +22,10 @@ Completion and hover need the schema of the buffer's connection.
 - **Go to definition reveals the table in the tree;** it returns the name's own
   position so the cursor stays (a table has no file).
 - Formatting is not part of this (#27).
+- 2026-12-17: "where needed" means odd characters, upper case (PostgreSQL), or a
+  reserved word of the dialect: PostgreSQL's reserved keywords including those
+  that can only be function or type names (they cannot be table or column names),
+  and all SQLite keywords.
 
 ## Consequences
 

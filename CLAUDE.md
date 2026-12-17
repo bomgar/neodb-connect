@@ -110,7 +110,8 @@ crates/lsp/         # querymoon-lsp: in-process language server (tower-lsp-serve
                     #   querymoon.run/querymoon.cancel commands, code actions (execute.rs), live checks
                     #   + run failures merged per document (diagnostics.rs); SQL analysis behind
                     #   the `SqlAnalysis` trait (analysis/, tolerant token-based impl), completion/
-                    #   hover/definition from analysis + catalog (intelligence.rs);
+                    #   hover/definition from analysis + catalog (intelligence.rs),
+                    #   reserved words per dialect for quoting (reserved.rs);
                     #   the app implements its `Executor` trait
 crates/nvim/        # querymoon-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
   runtime/          # the embedded `querymoon` Lua plugin (lua/querymoon/init.lua, health.lua)

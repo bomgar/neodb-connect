@@ -7,6 +7,7 @@ pub mod documents;
 pub mod execute;
 pub mod intelligence;
 pub mod position;
+pub mod reserved;
 pub mod server;
 pub mod socket;
 

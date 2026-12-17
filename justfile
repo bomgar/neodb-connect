@@ -111,6 +111,17 @@ coverage-summary:
 coverage-html:
     cargo llvm-cov --workspace --ignore-filename-regex '{{rust_cov_ignore}}' --open
 
+# (Re)build the demo SQLite database testdata/demo/demo.sqlite from testdata/demo/seed.sql
+demo-db:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp testdata/demo/.demo.sqlite.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    rm -f "$tmp"
+    sqlite3 -bail "$tmp" < testdata/demo/seed.sql
+    mv -f "$tmp" testdata/demo/demo.sqlite
+    echo "testdata/demo/demo.sqlite ($(du -h testdata/demo/demo.sqlite | cut -f1))"
+
 # Everything CI runs: versions, formatting, lints, license allowlist, tests with coverage gate
 check: version-check fmt-check lint notices coverage
 

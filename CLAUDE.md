@@ -192,6 +192,7 @@ just check          # everything CI runs — run before committing
 just set-version X.Y.Z  # bump the version everywhere (see docs/releasing.md)
 just notices        # third-party license notices + license allowlist check
 just bundle-deb     # .deb package (Linux); bundle-macos for the macOS app
+just demo-db        # (re)build testdata/demo/demo.sqlite from seed.sql (needs the sqlite3 CLI)
 ```
 
 CI: `.github/workflows/ci.yml` (GitHub Actions, shared setup in

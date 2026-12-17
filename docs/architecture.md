@@ -83,7 +83,10 @@ subscribes first, then fetches, and ignores a fetch older than an event.
 
 Each connection is `<working_dir>/connections/<id>/connection.toml` with a `sql/`
 directory; a SQL file's connection follows from its location. The app edits TOML
-with `toml_edit`, keeping comments. A watcher reports changes on disk to the tree.
+with `toml_edit`, keeping comments. A watcher reports changes on disk to the tree;
+it watches the whole working directory and filters to `connections/`, so it
+survives that directory being deleted and recreated (e.g. by `git checkout`) and
+works when it does not exist yet.
 
 A connection session has **two database connections**: a *metadata* connection
 (tree, live checks, catalog) and an *execution* connection (runs). Metadata work

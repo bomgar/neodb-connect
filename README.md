@@ -245,7 +245,9 @@ and it is retried later.
 ### Completion, hover, go to definition
 
 Completion knows the schema of the file's connection: keywords, schemas, tables and
-views, columns (also through aliases, CTEs and subqueries) and functions; typing
+views, columns (also through aliases, CTEs and subqueries, and in the column lists
+of `INSERT INTO t (…)`, `CREATE INDEX … ON t (…)` and `REFERENCES t (…)`) and
+functions; typing
 `.` after a table alias or schema completes its members. Hover shows a table's or
 column's type, keys, default and comment. Go to definition on a table name shows it
 in the connection tree. These are standard LSP features, so your completion plugin

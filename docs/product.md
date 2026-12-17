@@ -63,7 +63,7 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
 ### Diagnostics and intelligence
 - Errors and warnings while typing, checked by the database without running.
 - Run failures as diagnostics on the failing statement.
-- Schema-aware completion (aliases, CTEs, subqueries), hover with column types,
+- Schema-aware completion (aliases, CTEs, subqueries, DDL column lists), hover with column types,
   keys and comments, go to definition reveals the table in the tree.
 
 ### Result grid

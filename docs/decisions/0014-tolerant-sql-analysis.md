@@ -14,6 +14,9 @@ subqueries). Full parsers fail on incomplete input or differ per dialect.
   completion context at the cursor and the reference under the cursor: FROM/JOIN
   tables and aliases, CTEs, subqueries and derived tables, INSERT/UPDATE/DELETE
   targets, quoting, only the statement at the cursor.
+- 2026-12-17: also the table of `CREATE [UNIQUE] INDEX … ON [ONLY] t` (in scope for
+  the whole statement) and of `REFERENCES t (…)` (in scope only in its column list);
+  a table name is expected after either (#73).
 - It sits behind the **`SqlAnalysis` trait**, so a real parser can replace it.
 
 ## Consequences

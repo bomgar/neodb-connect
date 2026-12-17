@@ -2,7 +2,7 @@
 //!
 //! It finds the statement at the cursor, splits it into parenthesised groups
 //! (subqueries), collects table references (FROM/JOIN lists, INSERT INTO,
-//! UPDATE, derived tables, CTEs) per group, and looks at the tokens just before
+//! UPDATE, derived tables, CTEs, `CREATE INDEX ... ON`, `REFERENCES`) per group, and looks at the tokens just before
 //! the cursor to decide what is expected there.
 
 use super::lexer::{Kind, Token, tokenize};
@@ -62,6 +62,30 @@ const TABLE_WORDS: &[&str] = &["from", "join", "into", "update", "table"];
 
 fn is_clause_word(t: &Token) -> bool {
     t.kind == Kind::Word && CLAUSE_WORDS.iter().any(|w| t.is(w))
+}
+
+/// In `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [name] ON [ONLY] table`,
+/// the index of the token after which the table name follows (`ON`, or `ONLY`).
+fn create_index_table_slot(st: &Statement) -> Option<usize> {
+    let mut i = 0;
+    if !st.token(i)?.is("create") {
+        return None;
+    }
+    i += 1;
+    if st.token(i)?.is("unique") {
+        i += 1;
+    }
+    if !st.token(i)?.is("index") {
+        return None;
+    }
+    let on = (i + 1..st.tokens.len())
+        .take_while(|&j| st.tokens[j].kind != Kind::Open)
+        .find(|&j| st.tokens[j].is("on"))?;
+    Some(if st.token(on + 1).is_some_and(|t| t.is("only")) {
+        on + 1
+    } else {
+        on
+    })
 }
 
 /// The statement around `offset`: its start (byte offset) and text. The last
@@ -195,6 +219,17 @@ fn dotted(st: &Statement, mut i: usize) -> (Vec<String>, usize) {
     (parts, i)
 }
 
+/// A `[schema.]table` name without alias at `i`, and the index after it.
+fn plain_table(st: &Statement, i: usize) -> (Option<TableRef>, usize) {
+    let (mut parts, after) = dotted(st, i);
+    let table = parts.pop().map(|name| TableRef {
+        schema: parts.pop(),
+        name,
+        alias: None,
+    });
+    (table, after)
+}
+
 /// An optional `[AS] alias` at `i`.
 fn alias(st: &Statement, mut i: usize) -> (Option<String>, usize) {
     if st.token(i).is_some_and(|t| t.is("as")) {
@@ -280,10 +315,26 @@ fn scope(st: &Statement) -> (Vec<(usize, TableRef)>, Vec<Cte>) {
     let mut tables: Vec<(usize, TableRef)> = Vec::new();
     // Derived tables and CTE bodies: (alias/name, open index, explicit columns).
     let mut derived: Vec<(String, usize, Vec<String>, bool)> = Vec::new();
+    // The indexed table: in scope for the whole statement (column list, INCLUDE,
+    // WHERE of a partial index).
+    if let (Some(table), _) =
+        create_index_table_slot(st).map_or((None, 0), |slot| plain_table(st, slot + 1))
+    {
+        tables.push((0, table));
+    }
     let mut i = 0;
     while i < st.tokens.len() {
         let t = &st.tokens[i];
         let group = st.group[i];
+        if t.is("references") {
+            // A foreign key target: in scope only in its own column list.
+            let (table, after) = plain_table(st, i + 1);
+            if let Some(table) = table {
+                tables.push((st.opened.get(&after).copied().unwrap_or(group), table));
+            }
+            i = after.max(i + 1);
+            continue;
+        }
         if t.is("with") {
             // Record the CTEs, then keep scanning inside their bodies too.
             ctes(st, i + 1, &mut derived);
@@ -451,9 +502,16 @@ impl SqlAnalysis for Tolerant {
         }
         let group = st.group_at(prefix_start);
         let previous = k.checked_sub(1).map(|p| before[p]);
+        let table_slot = create_index_table_slot(&st);
         let expected = match previous.map(|p| (p, &st.tokens[p])) {
             None => Expected::Keyword,
-            Some((_, t)) if TABLE_WORDS.iter().any(|w| t.is(w)) => Expected::Table,
+            Some((p, t))
+                if TABLE_WORDS.iter().any(|w| t.is(w))
+                    || t.is("references")
+                    || Some(p) == table_slot =>
+            {
+                Expected::Table
+            }
             Some((p, t)) if t.kind == Kind::Comma => {
                 // In a FROM list if the last clause word of this group is FROM.
                 let clause = (0..p)
@@ -645,6 +703,72 @@ mod tests {
     }
 
     #[test]
+    fn create_index_tables_are_in_scope_for_column_lists() {
+        for sql in [
+            "create index bla on t(|",
+            "create index bla on t (a, |)",
+            "create index bla on t (a desc, |",
+            "create index bla on t (a asc nulls last, |",
+            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS bla ON ONLY t USING btree (|)",
+            "create index on t (lower(|))",
+            "create index bla on t (a) include (|",
+            "create index bla on t (a) where |",
+        ] {
+            let c = context(sql);
+            assert_eq!(c.expected, Expected::Column, "{sql}");
+            assert_eq!(c.tables, [table(None, "t", None)], "{sql}");
+        }
+        let c = context("create index bla on \"Shop\".\"My Orders\" (|");
+        assert_eq!(c.tables, [table(Some("Shop"), "My Orders", None)]);
+        let c = context("create index bla on shop.orders using gin (|");
+        assert_eq!(c.tables, [table(Some("shop"), "orders", None)]);
+        // The table name itself.
+        assert_eq!(context("create index bla on |").expected, Expected::Table);
+        assert_eq!(context("create index on only |").expected, Expected::Table);
+        let c = context("create index bla on shop.|");
+        assert_eq!(
+            (c.expected, c.qualifier),
+            (Expected::Table, vec!["shop".into()])
+        );
+        // Not an index: ON stays a join condition.
+        let c = context("select * from a join b on |");
+        assert_eq!(c.expected, Expected::Column);
+        assert_eq!(c.tables.len(), 2);
+    }
+
+    #[test]
+    fn foreign_key_targets_are_in_scope_for_their_column_list() {
+        // The created/altered table itself is in scope too (`TABLE name`).
+        let c = context("create table o (u int references shop.users (|");
+        assert_eq!(c.expected, Expected::Column);
+        assert_eq!(
+            c.tables,
+            [table(None, "o", None), table(Some("shop"), "users", None)]
+        );
+        let c = context(
+            "create table o (a int, b int, constraint fk foreign key (a, b) \
+             references \"T\" (x, |) on delete cascade)",
+        );
+        assert_eq!(c.tables, [table(None, "o", None), table(None, "T", None)]);
+        // Only inside its own column list.
+        let c = context("create table o (u int references users (id), check (|))");
+        assert_eq!(c.tables, [table(None, "o", None)]);
+        assert_eq!(
+            context("create table o (u int references |").expected,
+            Expected::Table
+        );
+        let r = reference("create table o (u int references us|ers (id))").unwrap();
+        assert_eq!(r.parts, ["users"]);
+    }
+
+    #[test]
+    fn finds_the_create_index_table_under_the_cursor() {
+        let r = reference("create index bla on shop.ord|ers (id)").unwrap();
+        assert_eq!(r.parts, ["shop", "orders"]);
+        assert_eq!(r.tables, [table(Some("shop"), "orders", None)]);
+    }
+
+    #[test]
     fn looks_only_at_the_statement_at_the_cursor() {
         let c = context("select * from a;\nselect | from b;\nselect * from c");
         assert_eq!(c.tables, [table(None, "b", None)]);
@@ -692,6 +816,13 @@ mod tests {
             ") ) select | from t",
             "select | from",
             "insert into t (|",
+            "create index|",
+            "create index on|",
+            "create index on only|",
+            "create unique|",
+            "create index x on t (a) include (|",
+            "alter table t add foreign key (a) references|",
+            "references (|",
         ] {
             let _ = context(sql);
             let _ = reference(sql);

@@ -131,7 +131,8 @@ connection's catalog, its open result and a remembered check failure.
   following edits around it, until that text changes or the next run.
 - **Analysis:** a tolerant, token-based analysis behind the `SqlAnalysis` trait
   finds the completion context and the reference under the cursor in incomplete
-  SQL (aliases, CTEs, subqueries, DML targets).
+  SQL (aliases, CTEs, subqueries, DML targets, `CREATE INDEX … ON` and
+  `REFERENCES` tables for their column lists).
 - **Catalog:** schemas, tables/views with columns, functions and the search path,
   loaded at once per connection, cached by the app, reloaded after DDL, on
   Refresh and when the connection's session closes. Completion, hover and definition combine analysis and catalog;

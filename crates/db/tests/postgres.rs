@@ -6,8 +6,8 @@
 
 use querymoon_db::config::{PasswordSource, PostgresConfig, SslMode};
 use querymoon_db::driver::{
-    CellValues, Column, ColumnKind, ConnectTarget, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, Outcome,
-    Page, Relation, RelationKind, ResultColumn, Session, test_connection,
+    CellValues, Column, ColumnKind, ConnectTarget, Index, MAX_CELL_CHARS, MAX_MODIFYING_ROWS,
+    Outcome, Page, Relation, RelationKind, ResultColumn, Session, test_connection,
 };
 use std::str::FromStr;
 use std::time::Duration;
@@ -82,11 +82,13 @@ async fn reads_metadata() {
         vec![
             Relation {
                 name: "active".into(),
-                kind: RelationKind::View
+                kind: RelationKind::View,
+                indexable: false,
             },
             Relation {
                 name: "users".into(),
-                kind: RelationKind::Table
+                kind: RelationKind::Table,
+                indexable: true,
             },
         ]
     );
@@ -113,6 +115,88 @@ async fn reads_metadata() {
             },
         ]
     );
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
+        .await
+        .unwrap();
+    session.close().await;
+}
+
+#[tokio::test]
+async fn reads_indexes() {
+    let (config, password) = require_postgres!();
+    let target = ConnectTarget::Postgres { config, password };
+    let schema = format!("querymoon_test_idx_{}", std::process::id());
+    let session = Session::connect(&target).await.unwrap();
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.users (id bigint primary key, name text not null, note varchar(20))"
+        ),
+        format!("create view {schema}.active as select id from {schema}.users"),
+        format!("create unique index users_lower_name on {schema}.users (lower(name), id)"),
+        format!(
+            "create index users_note_partial on {schema}.users using hash (note) where note is not null"
+        ),
+        format!("alter table {schema}.users add constraint users_name_key unique (name)"),
+        format!("create materialized view {schema}.snapshot as select id from {schema}.users"),
+        format!("create index snapshot_id on {schema}.snapshot (id)"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    let snapshot = session
+        .relations(&schema)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "snapshot")
+        .unwrap();
+    assert_eq!(
+        (snapshot.kind, snapshot.indexable),
+        (RelationKind::View, true)
+    );
+    let index = |name: &str, columns: &[&str]| Index {
+        name: name.into(),
+        columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+        unique: false,
+        primary_key: false,
+        constraint: false,
+        method: Some("btree".into()),
+        partial: false,
+        predicate: None,
+    };
+    assert_eq!(
+        session.indexes(&schema, "users").await.unwrap(),
+        vec![
+            Index {
+                unique: true,
+                primary_key: true,
+                constraint: true,
+                ..index("users_pkey", &["id"])
+            },
+            Index {
+                unique: true,
+                ..index("users_lower_name", &["lower(name)", "id"])
+            },
+            Index {
+                unique: true,
+                constraint: true,
+                ..index("users_name_key", &["name"])
+            },
+            Index {
+                method: Some("hash".into()),
+                partial: true,
+                predicate: Some("note IS NOT NULL".into()),
+                ..index("users_note_partial", &["note"])
+            },
+        ]
+    );
+    assert_eq!(
+        session.indexes(&schema, "snapshot").await.unwrap(),
+        vec![index("snapshot_id", &["id"])]
+    );
+    assert_eq!(session.indexes(&schema, "active").await.unwrap(), vec![]);
     session
         .execute(&format!("drop schema {schema} cascade"), 10)
         .await

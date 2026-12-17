@@ -192,7 +192,32 @@ export type NodeRef =
   | { kind: "sqlFolder"; connectionId: string }
   | { kind: "schema"; connectionId: string; schema: string }
   | { kind: "group"; connectionId: string; schema: string; relationKind: RelationKind }
-  | { kind: "relation"; connectionId: string; schema: string; relation: string };
+  | {
+      kind: "relation";
+      connectionId: string;
+      schema: string;
+      relation: string;
+      indexable: boolean;
+    }
+  | { kind: "folder"; connectionId: string; schema: string; relation: string; folder: FolderKind };
+
+/** Mirrors `connections::FolderKind`: a folder under a relation. */
+export type FolderKind = "columns" | "indexes";
+
+/** Mirrors `driver::Index`. */
+export type IndexInfo = {
+  name: string;
+  /** Key columns; expressions as text (PostgreSQL) or `<expression>` (SQLite). */
+  columns: string[];
+  unique: boolean;
+  primaryKey: boolean;
+  /** Backs a constraint (or is a SQLite automatic index). */
+  constraint: boolean;
+  /** Access method (`btree`, `gin`, ...); null on SQLite. */
+  method: string | null;
+  partial: boolean;
+  predicate: string | null;
+};
 
 /** A child node in the tree. Mirrors `connections::TreeNode`. */
 export type TreeNode =
@@ -212,8 +237,12 @@ export type TreeNode =
       schema: string;
       name: string;
       relationKind: RelationKind;
+      /** Tables and materialized views: has an Indexes folder. */
+      indexable: boolean;
     }
+  | { kind: "folder"; connectionId: string; schema: string; relation: string; folder: FolderKind }
   | { kind: "column"; name: string; dataType: string; nullable: boolean; primaryKey: boolean }
+  | ({ kind: "index" } & IndexInfo)
   | { kind: "message"; text: string; error: boolean };
 
 export type SslMode = "disable" | "prefer" | "require";

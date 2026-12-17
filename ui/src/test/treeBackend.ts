@@ -33,13 +33,37 @@ export function defaultChildren(ref: NodeRef): TreeNode[] {
           schema: ref.schema,
           name: "users",
           relationKind: "table",
+          indexable: true,
         },
       ];
-    case "relation":
+    case "relation": {
+      const folder = { connectionId, schema: ref.schema, relation: ref.relation };
       return [
-        { kind: "column", name: "id", dataType: "integer", nullable: false, primaryKey: true },
-        { kind: "column", name: "name", dataType: "text", nullable: true, primaryKey: false },
+        { kind: "folder", ...folder, folder: "columns" },
+        ...(ref.indexable
+          ? [{ kind: "folder" as const, ...folder, folder: "indexes" as const }]
+          : []),
       ];
+    }
+    case "folder":
+      return ref.folder === "columns"
+        ? [
+            { kind: "column", name: "id", dataType: "integer", nullable: false, primaryKey: true },
+            { kind: "column", name: "name", dataType: "text", nullable: true, primaryKey: false },
+          ]
+        : [
+            {
+              kind: "index",
+              name: "users_name",
+              columns: ["name"],
+              unique: true,
+              primaryKey: false,
+              constraint: false,
+              method: null,
+              partial: false,
+              predicate: null,
+            },
+          ];
   }
 }
 

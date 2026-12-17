@@ -1,4 +1,4 @@
-import type { ConnectionSummary, NodeRef, TreeNode } from "../backend";
+import type { ConnectionSummary, IndexInfo, NodeRef, TreeNode } from "../backend";
 
 /** What a row shows: a connection or one of its descendants. */
 export type RowItem =
@@ -40,8 +40,12 @@ export function childKey(parentKey: string, node: TreeNode, index: number): stri
       return `${parentKey}/g:${node.relationKind}`;
     case "relation":
       return `${parentKey}/r:${node.name}`;
+    case "folder":
+      return `${parentKey}/d:${node.folder}`;
     case "column":
       return `${parentKey}/col:${node.name}`;
+    case "index":
+      return `${parentKey}/i:${node.name}`;
     case "message":
       return `${parentKey}/m:${index}`;
   }
@@ -67,9 +71,19 @@ export function refOf(node: TreeNode): NodeRef | null {
         connectionId: node.connectionId,
         schema: node.schema,
         relation: node.name,
+        indexable: node.indexable,
+      };
+    case "folder":
+      return {
+        kind: "folder",
+        connectionId: node.connectionId,
+        schema: node.schema,
+        relation: node.relation,
+        folder: node.folder,
       };
     case "sqlFile":
     case "column":
+    case "index":
     case "message":
       return null;
   }
@@ -81,12 +95,15 @@ export function labelOf(node: TreeNode): string {
       return "SQL files";
     case "group":
       return node.relationKind === "table" ? "Tables" : "Views";
+    case "folder":
+      return node.folder === "columns" ? "Columns" : "Indexes";
     case "message":
       return node.text;
     case "sqlFile":
     case "schema":
     case "relation":
     case "column":
+    case "index":
       return node.name;
   }
 }
@@ -100,9 +117,28 @@ export function detailOf(node: TreeNode): string | null {
       return `${node.dataType}${node.nullable ? "" : " not null"}`;
     case "schema":
       return node.isDefault ? "default" : null;
+    case "index":
+      return indexDetail(node);
     default:
       return null;
   }
+}
+
+/** An index's columns and markers, e.g. `lower(name), id · unique · gin · where x > 0`. */
+export function indexDetail(index: IndexInfo): string {
+  const parts = [index.columns.join(", ")];
+  if (index.primaryKey) {
+    parts.push("primary key");
+  } else if (index.unique) {
+    parts.push(index.constraint ? "unique constraint" : "unique");
+  }
+  if (index.method !== null && index.method !== "btree") {
+    parts.push(index.method);
+  }
+  if (index.partial) {
+    parts.push(index.predicate === null ? "partial" : `where ${index.predicate}`);
+  }
+  return parts.filter((part) => part !== "").join(" · ");
 }
 
 /** Is `key` the given ancestor or one of its descendants? */

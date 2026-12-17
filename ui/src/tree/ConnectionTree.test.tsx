@@ -271,12 +271,35 @@ describe("ConnectionTree", () => {
     fireEvent.doubleClick(screen.getByRole("treeitem", { name: /main/ }));
     const group = await screen.findByRole("treeitem", { name: /Tables/ });
     fireEvent.doubleClick(group);
-    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /users/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^users/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^Columns/ }));
     const column = await screen.findByRole("treeitem", { name: /^id/ });
     fireEvent.click(column);
     fireEvent.keyDown(screen.getByRole("tree"), { key: "Enter" });
     fireEvent.doubleClick(column);
     expect(acts.onOpenFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows a table's columns and indexes in folders", async () => {
+    const fake = fakeTreeBackend([summary("local")]);
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /local/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /main/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /Tables/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^users/ }));
+    expect(await screen.findByRole("treeitem", { name: /^Columns/ })).toBeInTheDocument();
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: /^Indexes/ }));
+    const index = await screen.findByRole("treeitem", { name: /users_name/ });
+    expect(index).toHaveTextContent("name · unique");
+    expect(index.querySelector(".tree-icon--index")).not.toBeNull();
+    expect(within(index).getByText("name · unique")).toHaveAttribute("title", "name · unique");
+    expect(fake.calls.at(-1)).toEqual({
+      kind: "folder",
+      connectionId: "local",
+      schema: "main",
+      relation: "users",
+      folder: "indexes",
+    });
   });
 
   it("offers new SQL files on connections and SQL folders", async () => {

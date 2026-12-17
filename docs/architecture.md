@@ -53,6 +53,10 @@ cursor, modes). Changed rows (full content as highlight runs) go to the frontend
 through a Tauri `Channel`; the frontend draws them on a canvas 2D. Input goes
 through a hidden textarea (keys, IME) and pointer events (mouse). The frontend
 measures the pane and asks Neovim to resize the grid when the cell count changes.
+Keys, mouse and resize enter one ordered queue per Neovim session that a single
+task drains, so they arrive in the order they were sent. No Neovim request is
+awaited under the session lock; files opened from the tree are opened scheduled
+inside Neovim, so a prompt (e.g. a swap file) appears in the editor.
 Attaching sends a snapshot first; frames may repeat but are never lost.
 
 Status values the frontend needs (editor status, theme, …) follow one pattern: the

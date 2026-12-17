@@ -211,6 +211,28 @@ pub fn parse_info(value: &Value) -> Result<Info, String> {
     }
 }
 
+/// Lua for [`open_file`]: the plugin must be loaded (an error otherwise), the open
+/// itself runs scheduled, after the request has returned.
+pub const OPEN_LUA: &str = "local querymoon = require('querymoon') \
+     local path = ... \
+     vim.schedule(function() querymoon.open(path) end)";
+
+/// Opens a file with the plugin's configured open command (default `:drop`).
+///
+/// The open runs after this request has been answered, so a prompt it raises
+/// (e.g. E325 for an existing swap file) is shown in the editor and answered there
+/// instead of blocking the request; its errors are reported inside Neovim.
+///
+/// # Errors
+///
+/// The RPC call fails or the plugin is not loaded.
+pub async fn open_file(nvim: &Nvim, path: &std::path::Path) -> Result<(), String> {
+    nvim.exec_lua(OPEN_LUA, vec![Value::from(path.display().to_string())])
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 impl Session {
     /// Spawns Neovim and attaches as a UI. User config runs after the attach.
     ///
@@ -303,20 +325,13 @@ impl Session {
             .map_err(|e| format!("cannot load the querymoon plugin: {e}"))
     }
 
-    /// Opens a file with the plugin's configured open command (default `:drop`).
+    /// Opens a file with the plugin's configured open command; see [`open_file`].
     ///
     /// # Errors
     ///
-    /// The RPC call fails or the open command raised an error.
+    /// The RPC call fails or the plugin is not loaded.
     pub async fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
-        self.nvim
-            .exec_lua(
-                "require('querymoon').open(...)",
-                vec![Value::from(path.display().to_string())],
-            )
-            .await
-            .map(drop)
-            .map_err(|e| e.to_string())
+        open_file(&self.nvim, path).await
     }
 
     /// OS process id, if still known.

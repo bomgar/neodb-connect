@@ -210,10 +210,66 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
 /// Delivers frames to the attached frontend (wraps a Tauri channel).
 pub type FrontendSink = Box<dyn Fn(&Frame) -> Result<(), String> + Send + Sync>;
 
+/// A write from the frontend to Neovim. They are queued per session and applied
+/// strictly in arrival order, so keys, clicks and resizes cannot overtake each other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputOp {
+    /// Keys in Neovim notation.
+    Keys(String),
+    Mouse(MouseInput),
+    Resize {
+        width: u16,
+        height: u16,
+    },
+}
+
+/// Applies the queued writes one after another, each finished before the next
+/// starts, until every sender is gone. Failures are logged; they do not stop the
+/// queue.
+pub async fn drain_input<F, Fut>(
+    mut queue: tokio::sync::mpsc::UnboundedReceiver<InputOp>,
+    mut apply: F,
+) where
+    F: FnMut(InputOp) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    while let Some(op) = queue.recv().await {
+        if let Err(err) = apply(op).await {
+            tracing::warn!("editor input not delivered: {err}");
+        }
+    }
+}
+
+/// Sends one write to Neovim. Input, mouse and resize requests are answered by
+/// Neovim even while it shows a prompt, so this does not stall the queue.
+async fn apply_input(nvim: &querymoon_nvim::session::Nvim, op: InputOp) -> Result<(), String> {
+    match op {
+        InputOp::Keys(keys) => nvim.input(&keys).await.map(drop),
+        InputOp::Mouse(event) => {
+            nvim.input_mouse(
+                &event.button,
+                &event.action,
+                &event.modifier,
+                0,
+                i64::from(event.row),
+                i64::from(event.col),
+            )
+            .await
+        }
+        InputOp::Resize { width, height } => {
+            nvim.ui_try_resize(i64::from(width), i64::from(height))
+                .await
+        }
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// Editor state shared between the Tauri commands and the launch task.
 pub struct Editor {
     status: Mutex<EditorStatus>,
     session: tokio::sync::Mutex<Option<Session>>,
+    /// The running session's input queue; replaced with the session.
+    input: Mutex<Option<tokio::sync::mpsc::UnboundedSender<InputOp>>>,
     grid: Mutex<Option<Arc<Mutex<Grid>>>>,
     frontend: Mutex<Option<FrontendSink>>,
     launch: Mutex<Option<LaunchInput>>,
@@ -233,6 +289,7 @@ impl Default for Editor {
         Self {
             status: Mutex::new(EditorStatus::Starting),
             session: tokio::sync::Mutex::new(None),
+            input: Mutex::new(None),
             grid: Mutex::new(None),
             frontend: Mutex::new(None),
             launch: Mutex::new(None),
@@ -318,12 +375,33 @@ impl Editor {
         status
     }
 
-    /// Keeps the running session (replacing and killing any previous one).
+    /// Keeps the running session (replacing and killing any previous one) and
+    /// gives it a fresh input queue.
     pub async fn set_session(&self, session: Option<Session>) {
         let mut slot = self.session.lock().await;
+        let queue = session.as_ref().map(|s| {
+            let nvim = s.nvim.clone();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(drain_input(rx, move |op| {
+                let nvim = nvim.clone();
+                async move { apply_input(&nvim, op).await }
+            }));
+            tx
+        });
+        // Dropping the old sender ends the old session's drain task.
+        *lock(&self.input) = queue;
         if let Some(mut old) = std::mem::replace(&mut *slot, session) {
             old.kill().await;
         }
+    }
+
+    /// Queues a write for the running Neovim.
+    fn enqueue(&self, op: InputOp) -> Result<(), String> {
+        lock(&self.input)
+            .as_ref()
+            .ok_or_else(|| NOT_RUNNING.to_owned())?
+            .send(op)
+            .map_err(|_| NOT_RUNNING.to_owned())
     }
 
     /// Sets how Neovim is launched and where status changes are published.
@@ -379,14 +457,11 @@ impl Editor {
     ///
     /// # Errors
     ///
-    /// [`NOT_RUNNING`] without a session, or the RPC / open error.
+    /// [`NOT_RUNNING`] without a session, or the RPC error.
     pub async fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
-        let session = self.session.lock().await;
-        session
-            .as_ref()
-            .ok_or_else(|| NOT_RUNNING.to_owned())?
-            .open_file(path)
-            .await
+        // Not under the session lock: input, restart and exit handling need it.
+        let nvim = self.nvim().await?;
+        querymoon_nvim::session::open_file(&nvim, path).await
     }
 
     fn publish(&self, status: EditorStatus) {
@@ -511,52 +586,35 @@ impl Editor {
         }
     }
 
-    /// Sends keys (in Neovim key notation) to Neovim.
+    /// Queues keys (in Neovim key notation) for Neovim.
     ///
     /// # Errors
     ///
-    /// [`NOT_RUNNING`] without a session, or the RPC error.
-    pub async fn input(&self, keys: &str) -> Result<(), String> {
-        let nvim = self.nvim().await?;
-        nvim.input(keys)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+    /// [`NOT_RUNNING`] without a session.
+    pub fn input(&self, keys: &str) -> Result<(), String> {
+        self.enqueue(InputOp::Keys(keys.to_owned()))
     }
 
-    /// Asks Neovim to resize the grid (in cells).
+    /// Queues a grid resize (in cells).
     ///
     /// # Errors
     ///
-    /// [`NOT_RUNNING`] without a session, or the RPC error.
-    pub async fn resize(&self, width: u16, height: u16) -> Result<(), String> {
+    /// An invalid size, or [`NOT_RUNNING`] without a session.
+    pub fn resize(&self, width: u16, height: u16) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err(format!("invalid grid size {width}x{height}"));
         }
-        let nvim = self.nvim().await?;
-        nvim.ui_try_resize(i64::from(width), i64::from(height))
-            .await
-            .map_err(|e| e.to_string())
+        self.enqueue(InputOp::Resize { width, height })
     }
 
-    /// Sends a mouse event to Neovim.
+    /// Queues a mouse event for Neovim.
     ///
     /// # Errors
     ///
-    /// An invalid event, [`NOT_RUNNING`] without a session, or the RPC error.
-    pub async fn mouse(&self, event: &MouseInput) -> Result<(), String> {
+    /// An invalid event, or [`NOT_RUNNING`] without a session.
+    pub fn mouse(&self, event: &MouseInput) -> Result<(), String> {
         event.validate()?;
-        let nvim = self.nvim().await?;
-        nvim.input_mouse(
-            &event.button,
-            &event.action,
-            &event.modifier,
-            0,
-            i64::from(event.row),
-            i64::from(event.col),
-        )
-        .await
-        .map_err(|e| e.to_string())
+        self.enqueue(InputOp::Mouse(event.clone()))
     }
 
     async fn nvim(&self) -> Result<querymoon_nvim::session::Nvim, String> {
@@ -677,13 +735,13 @@ mod tests {
         assert_eq!(received.lock().unwrap().len(), 1);
     }
 
-    #[tokio::test]
-    async fn input_without_session_fails() {
+    #[test]
+    fn input_without_session_fails() {
         let editor = Editor::default();
-        assert_eq!(editor.input("i").await, Err(NOT_RUNNING.to_owned()));
-        assert_eq!(editor.resize(80, 24).await, Err(NOT_RUNNING.to_owned()));
+        assert_eq!(editor.input("i"), Err(NOT_RUNNING.to_owned()));
+        assert_eq!(editor.resize(80, 24), Err(NOT_RUNNING.to_owned()));
         assert_eq!(
-            editor.mouse(&mouse("left", "press", "")).await,
+            editor.mouse(&mouse("left", "press", "")),
             Err(NOT_RUNNING.to_owned())
         );
     }
@@ -736,20 +794,18 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn rejects_invalid_requests_before_needing_neovim() {
+    #[test]
+    fn rejects_invalid_requests_before_needing_neovim() {
         let editor = Editor::default();
         assert!(
             editor
                 .resize(0, 24)
-                .await
                 .unwrap_err()
                 .contains("invalid grid size")
         );
         assert!(
             editor
                 .mouse(&mouse("x", "press", ""))
-                .await
                 .unwrap_err()
                 .contains("button")
         );
@@ -777,10 +833,10 @@ mod tests {
         editor.set_session(session).await;
         let (sink, received) = recording_sink();
         editor.attach(sink).unwrap();
-        editor.input("ihi<Esc>").await.unwrap();
-        editor.resize(100, 30).await.unwrap();
-        editor.mouse(&mouse("left", "press", "")).await.unwrap();
-        editor.mouse(&mouse("left", "release", "")).await.unwrap();
+        editor.input("ihi<Esc>").unwrap();
+        editor.resize(100, 30).unwrap();
+        editor.mouse(&mouse("left", "press", "")).unwrap();
+        editor.mouse(&mouse("left", "release", "")).unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
@@ -967,7 +1023,7 @@ mod tests {
         assert_eq!(statuses.lock().unwrap()[0], EditorStatus::Starting);
         assert!(is_ready(&editor.status()));
 
-        let _ = editor.input("<Esc>:qa!<CR>").await;
+        let _ = editor.input("<Esc>:qa!<CR>");
         wait_until(&statuses, "clean exit", |s| {
             matches!(s, EditorStatus::Exited { crashed: false, .. })
         })
@@ -1213,7 +1269,7 @@ mod tests {
         };
 
         // Normal-mode keymap: the statement under the cursor (line 1).
-        editor.input("<C-CR>").await.unwrap();
+        editor.input("<C-CR>").unwrap();
         wait_for("the first run", async || {
             (finished_runs(&events.lock().unwrap()) == 1).then_some(())
         })
@@ -1224,7 +1280,7 @@ mod tests {
         );
 
         // Second line.
-        editor.input("j<C-CR>").await.unwrap();
+        editor.input("j<C-CR>").unwrap();
         wait_for("the second run", async || {
             (finished_runs(&events.lock().unwrap()) == 2).then_some(())
         })
@@ -1235,12 +1291,12 @@ mod tests {
         );
 
         // Visual-mode keymap over both lines, then the file command: two statements each.
-        editor.input("ggVj<C-CR>").await.unwrap();
+        editor.input("ggVj<C-CR>").unwrap();
         wait_for("the selection run", async || {
             (finished_runs(&events.lock().unwrap()) == 3).then_some(())
         })
         .await;
-        editor.input(":QuerymoonRunFile<CR>").await.unwrap();
+        editor.input(":QuerymoonRunFile<CR>").unwrap();
         wait_for("the file run", async || {
             (finished_runs(&events.lock().unwrap()) == 4).then_some(())
         })
@@ -1285,7 +1341,7 @@ mod tests {
 
         // A failing statement becomes a diagnostic at the offending token.
         lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'select * frm t;' })").await;
-        editor.input("gg<C-CR>").await.unwrap();
+        editor.input("gg<C-CR>").unwrap();
         wait_for("the failing run", async || {
             (finished_runs(&events.lock().unwrap()) == runs_before + 1).then_some(())
         })
@@ -1479,5 +1535,167 @@ mod tests {
             editor.open_file(Path::new("/x.sql")).await,
             Err(NOT_RUNNING.to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn queued_input_is_applied_in_arrival_order() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let applied: Arc<Mutex<Vec<InputOp>>> = Arc::default();
+        let record = Arc::clone(&applied);
+        let drain = tokio::spawn(drain_input(rx, move |op| {
+            let record = Arc::clone(&record);
+            async move {
+                // Earlier writes take longer; they must still finish first.
+                let delay = match &op {
+                    InputOp::Keys(k) if k == "d" => 30,
+                    InputOp::Resize { .. } => 10,
+                    _ => 0,
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                record.lock().unwrap().push(op.clone());
+                match op {
+                    InputOp::Keys(k) if k == "fail" => Err("rejected".to_owned()),
+                    _ => Ok(()),
+                }
+            }
+        }));
+        let ops = vec![
+            InputOp::Keys("d".into()),
+            InputOp::Resize {
+                width: 100,
+                height: 30,
+            },
+            InputOp::Keys("fail".into()),
+            InputOp::Mouse(mouse("left", "press", "")),
+            InputOp::Keys("w".into()),
+        ];
+        for op in &ops {
+            tx.send(op.clone()).unwrap();
+        }
+        drop(tx);
+        drain.await.unwrap();
+        assert_eq!(
+            *applied.lock().unwrap(),
+            ops,
+            "a failure does not stop the queue"
+        );
+    }
+
+    #[tokio::test]
+    async fn rapid_keys_reach_neovim_in_order_and_the_queue_follows_the_session() {
+        let home = tempfile::tempdir().unwrap();
+        let (editor, _) = configured(home.path());
+        editor.start().await.unwrap();
+        editor.input("i").unwrap();
+        for key in "the quick brown fox".split_inclusive(' ') {
+            editor.input(key).unwrap();
+            editor.resize(90, 20).unwrap();
+        }
+        editor.input("<Esc>").unwrap();
+        let nvim = editor.nvim().await.unwrap();
+        let line = wait_for("the typed line", async || {
+            let line = nvim.get_current_line().await.unwrap();
+            (line.len() == 19).then_some(line)
+        })
+        .await;
+        assert_eq!(line, "the quick brown fox");
+
+        // A restart gets a new queue; without a session nothing is queued.
+        editor.start().await.unwrap();
+        editor.input("ix<Esc>").unwrap();
+        let nvim = editor.nvim().await.unwrap();
+        wait_for("input to the new session", async || {
+            (nvim.get_current_line().await.unwrap() == "x").then_some(())
+        })
+        .await;
+        editor.set_session(None).await;
+        assert_eq!(editor.input("i"), Err(NOT_RUNNING.to_owned()));
+    }
+
+    /// Regression for opening a file whose swap file makes Neovim prompt (E325):
+    /// the open returns, the session stays usable and the prompt is answered with
+    /// keys typed in the editor.
+    #[tokio::test]
+    async fn opening_a_file_with_a_swap_file_prompts_in_the_editor() {
+        let home = tempfile::tempdir().unwrap();
+        let wd = home.path().join("work");
+        std::fs::create_dir_all(&wd).unwrap();
+        let file = wd.join("a.sql");
+        std::fs::write(&file, "select 1;").unwrap();
+        let launch_input = input(&wd, home.path());
+
+        // A crashed Neovim leaves a swap file with unsaved changes behind.
+        let mut crashed = std::process::Command::new("nvim")
+            .args(["--headless", "-c", "normal! ix", "-c", "preserve"])
+            .arg(&file)
+            .envs(launch_input.env.iter().map(|(k, v)| (k, v)))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let swap_dir = home.path().join("state/nvim/swap");
+        wait_for("the swap file", async || {
+            std::fs::read_dir(&swap_dir)
+                .is_ok_and(|mut d| d.next().is_some())
+                .then_some(())
+        })
+        .await;
+        // Give `:preserve` time to write the change into the swap file.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        crashed.kill().unwrap();
+        crashed.wait().unwrap();
+
+        let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
+        let documents = querymoon_lsp::Documents::new(&wd);
+        let _socket =
+            querymoon_lsp::socket::LspSocket::bind(&runtime.socket(), test_context(&documents))
+                .unwrap();
+        let mut launch_input = launch_input;
+        launch_input.plugin = Some(PluginSetup {
+            runtime: runtime.runtime(),
+            socket: runtime.socket(),
+            keymaps: Vec::new(),
+        });
+        let editor = Arc::new(Editor::default());
+        editor.configure(launch_input, Arc::new(|_| {}));
+        editor.start().await.unwrap();
+
+        let quick = std::time::Duration::from_secs(5);
+        tokio::time::timeout(quick, editor.open_file(&file))
+            .await
+            .expect("open_file returns while Neovim prompts")
+            .unwrap();
+        let nvim = editor.nvim().await.unwrap();
+        wait_for("the swap file prompt", async || {
+            let mode = nvim.get_mode().await.unwrap();
+            mode.iter()
+                .any(|(k, v)| k.as_str() == Some("mode") && v.as_str() == Some("r?"))
+                .then_some(())
+        })
+        .await;
+        // The session lock is free and queued writes still go through.
+        assert!(
+            tokio::time::timeout(quick, editor.has_session())
+                .await
+                .unwrap()
+        );
+        editor.resize(100, 30).unwrap();
+        editor.input("e").unwrap(); // (E)dit anyway
+        let opened = wait_for("the file to open", async || {
+            let state = nvim
+                .exec_lua(
+                    "return vim.api.nvim_buf_get_name(0) .. ':' .. tostring(vim.bo.readonly)",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            state
+                .as_str()
+                .filter(|s| s.contains("a.sql"))
+                .map(str::to_owned)
+        })
+        .await;
+        assert!(opened.ends_with(":false"), "{opened}");
+        editor.set_session(None).await;
     }
 }

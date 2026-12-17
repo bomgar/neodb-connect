@@ -29,6 +29,11 @@ speed and input fidelity in a webview are the main technical risks.
   and appends icon-capable families after the text font.
 - The frontend measures the pane and calls `nvim_ui_try_resize` when the cell
   count changes.
+- 2026-12-17: keys, mouse and resize go through **one ordered queue per Neovim
+  session**, drained by a single task (the Tauri commands only enqueue), so they
+  reach Neovim in the order they were sent. No Neovim request is awaited while
+  holding the session lock; opening a file from the tree runs the open scheduled
+  in Neovim, so a prompt it raises (e.g. a swap file) is answered in the editor.
 - Latest-value pattern for status: the backend keeps the value (command) and
   pushes changes (event); the frontend subscribes first, then fetches, and ignores
   a fetch older than an event.

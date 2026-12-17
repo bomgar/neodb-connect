@@ -70,15 +70,16 @@ pub fn editor_attach(
 
 /// Sends keys in Neovim notation (e.g. `<C-w>`) to the embedded Neovim.
 ///
+/// Input, resize and mouse commands are synchronous: Tauri runs them one after
+/// another as they arrive, so they enter the editor's input queue in order.
+///
 /// # Errors
 ///
-/// If Neovim is not running or rejects the input.
+/// If Neovim is not running.
 #[tauri::command]
-pub async fn editor_input(
-    editor: tauri::State<'_, Arc<Editor>>,
-    keys: String,
-) -> Result<(), String> {
-    editor.input(&keys).await
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State and arguments by value.
+pub fn editor_input(editor: tauri::State<'_, Arc<Editor>>, keys: String) -> Result<(), String> {
+    editor.input(&keys)
 }
 
 /// Asks Neovim to resize its grid to the given size in cells.
@@ -87,12 +88,13 @@ pub async fn editor_input(
 ///
 /// If the size is invalid or Neovim is not running.
 #[tauri::command]
-pub async fn editor_resize(
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn editor_resize(
     editor: tauri::State<'_, Arc<Editor>>,
     width: u16,
     height: u16,
 ) -> Result<(), String> {
-    editor.resize(width, height).await
+    editor.resize(width, height)
 }
 
 /// Sends a mouse event (cell coordinates) to Neovim.
@@ -101,11 +103,12 @@ pub async fn editor_resize(
 ///
 /// If the event is invalid or Neovim is not running.
 #[tauri::command]
-pub async fn editor_mouse(
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State and arguments by value.
+pub fn editor_mouse(
     editor: tauri::State<'_, Arc<Editor>>,
     event: MouseInput,
 ) -> Result<(), String> {
-    editor.mouse(&event).await
+    editor.mouse(&event)
 }
 
 /// Restarts the embedded Neovim (e.g. after it exited or failed to start).

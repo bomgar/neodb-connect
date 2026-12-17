@@ -152,6 +152,9 @@ struct Open {
     session: Arc<Session>,
 }
 
+/// Told when a connection's session closed (see [`Connections::on_closed`]).
+pub type ClosedListener = Box<dyn Fn(&ConnectionId) + Send + Sync>;
+
 /// The connections of one working directory.
 pub struct Connections {
     store: Store,
@@ -160,6 +163,7 @@ pub struct Connections {
     env: EnvLookup,
     open: tokio::sync::Mutex<HashMap<ConnectionId, Open>>,
     failures: std::sync::Mutex<HashMap<ConnectionId, String>>,
+    closed: std::sync::Mutex<Vec<ClosedListener>>,
 }
 
 impl Connections {
@@ -172,6 +176,28 @@ impl Connections {
             env,
             open: tokio::sync::Mutex::default(),
             failures: std::sync::Mutex::default(),
+            closed: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Registers a dependant (e.g. the catalog cache) that is told whenever a
+    /// connection is closed: disconnected, saved, deleted, or its config changed
+    /// on disk. What it derived from the old session or config is stale then.
+    pub fn on_closed(&self, listener: impl Fn(&ConnectionId) + Send + Sync + 'static) {
+        self.closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Box::new(listener));
+    }
+
+    /// The one place that tells dependants a connection closed.
+    fn notify_closed(&self, id: &ConnectionId) {
+        let listeners = self
+            .closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for listener in listeners.iter() {
+            listener(id);
         }
     }
 
@@ -371,7 +397,8 @@ impl Connections {
         Ok(())
     }
 
-    /// Closes a connection's session (no-op if not open) and clears its error.
+    /// Closes a connection's session (no-op if not open), clears its error and
+    /// tells dependants.
     ///
     /// # Errors
     ///
@@ -380,16 +407,25 @@ impl Connections {
         let id = parse_id(raw_id)?;
         self.open.lock().await.remove(&id);
         self.set_failure(&id, None);
+        self.notify_closed(&id);
         Ok(())
     }
 
-    /// Drops sessions whose config changed or disappeared on disk. Returns
-    /// whether any session was dropped.
+    /// Drops sessions whose config changed or disappeared on disk and tells
+    /// dependants. Returns whether any session was dropped.
     pub async fn reconcile(&self) -> bool {
-        let mut open = self.open.lock().await;
-        let before = open.len();
-        open.retain(|id, o| self.store.load(id).is_ok_and(|config| config == o.config));
-        open.len() != before
+        let mut dropped = Vec::new();
+        self.open.lock().await.retain(|id, o| {
+            let keep = self.store.load(id).is_ok_and(|config| config == o.config);
+            if !keep {
+                dropped.push(id.clone());
+            }
+            keep
+        });
+        for id in &dropped {
+            self.notify_closed(id);
+        }
+        !dropped.is_empty()
     }
 
     /// Children of a tree node.
@@ -601,7 +637,9 @@ impl Connections {
     }
 
     /// Tests a (possibly unsaved) config. Without an explicit password, the
-    /// configured source is used (keychain entry of `raw_id`, or env).
+    /// configured source is used: an environment variable, or the keychain entry
+    /// of `raw_id` — the latter only while the tested config still points at the
+    /// server it was stored for (see [`test_password`](Self::test_password)).
     ///
     /// # Errors
     ///
@@ -613,13 +651,47 @@ impl Connections {
         password: Option<String>,
     ) -> Result<String, String> {
         let id = parse_id(raw_id)?;
-        let password = match password {
-            Some(p) => Some(p),
-            None => self.resolve_password(&id, config).await?,
-        };
+        let password = self.test_password(&id, config, password).await?;
         querymoon_db::driver::test_connection(&self.target(&id, config, password))
             .await
             .map_err(|e| e.0)
+    }
+
+    /// The password a test of `config` connects with. The keychain password of
+    /// `id` is only sent when the saved config of `id` has the same engine, host,
+    /// port, database and user: the dialog may have changed the server, and a
+    /// stored password must never go to a server it was not saved for. Otherwise
+    /// the test needs an explicitly entered password (it connects without one).
+    async fn test_password(
+        &self,
+        id: &ConnectionId,
+        config: &ConnectionConfig,
+        password: Option<String>,
+    ) -> Result<Option<String>, String> {
+        if password.is_some() {
+            return Ok(password);
+        }
+        if uses_keychain(config)
+            && !self
+                .store
+                .load(id)
+                .is_ok_and(|saved| same_server(&saved, config))
+        {
+            return Ok(None);
+        }
+        self.resolve_password(id, config).await
+    }
+}
+
+/// Whether two configs connect to the same server as the same user (what a
+/// stored password belongs to).
+fn same_server(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
+    match (&a.engine, &b.engine) {
+        (Engine::Postgres(a), Engine::Postgres(b)) => {
+            a.host == b.host && a.port == b.port && a.database == b.database && a.user == b.user
+        }
+        (Engine::Sqlite(_), Engine::Sqlite(_)) => true,
+        _ => false,
     }
 }
 
@@ -1031,6 +1103,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stored_passwords_are_only_tested_against_their_own_server() {
+        let f = fixture();
+        let id = ConnectionId::new("pg").unwrap();
+        let saved = postgres(PasswordSource::Keyring);
+        f.connections
+            .save("pg", true, &saved, PasswordChange::Set("s3cret".into()))
+            .await
+            .unwrap();
+        let password = |config: ConnectionConfig, given: Option<&'static str>| {
+            let connections = &f.connections;
+            let id = id.clone();
+            async move {
+                connections
+                    .test_password(&id, &config, given.map(str::to_owned))
+                    .await
+                    .unwrap()
+            }
+        };
+        let stored = Some("s3cret".to_owned());
+        assert_eq!(password(saved.clone(), None).await, stored);
+        // Fields that do not decide the server keep it.
+        let mut renamed = saved.clone();
+        renamed.name = Some("Other name".into());
+        if let Engine::Postgres(pg) = &mut renamed.engine {
+            pg.ssl_mode = SslMode::Require;
+        }
+        assert_eq!(password(renamed, None).await, stored);
+
+        let changes: [fn(&mut PostgresConfig); 4] = [
+            |pg| pg.host = "evil.example".into(),
+            |pg| pg.port = 2,
+            |pg| pg.database = "other".into(),
+            |pg| pg.user = "other".into(),
+        ];
+        for change in changes {
+            let mut moved = saved.clone();
+            if let Engine::Postgres(pg) = &mut moved.engine {
+                change(pg);
+            }
+            assert_eq!(password(moved.clone(), None).await, None);
+            assert_eq!(
+                password(moved, Some("typed")).await,
+                Some("typed".to_owned())
+            );
+        }
+        // A different engine, or an id without a saved config, never gets it.
+        assert!(!same_server(&saved, &sqlite("db.sqlite")));
+        assert!(same_server(&sqlite("a"), &sqlite("b")));
+        let unsaved = f
+            .connections
+            .test_password(&ConnectionId::new("new").unwrap(), &saved, None)
+            .await
+            .unwrap();
+        assert_eq!(unsaved, None);
+        // Environment sources are not keychain secrets.
+        assert_eq!(
+            password(postgres(PasswordSource::Env("TEST_PW".into())), None).await,
+            Some("from-env".to_owned())
+        );
+    }
+
+    #[tokio::test]
     async fn reconcile_drops_sessions_with_changed_configs() {
         let f = fixture();
         add_sqlite(&f, "local");
@@ -1045,6 +1179,40 @@ mod tests {
             f.connections.list().await.unwrap()[0].status,
             ConnectionStatus::Disconnected
         );
+    }
+
+    #[tokio::test]
+    async fn dependants_are_told_when_a_connection_closes() {
+        let f = fixture();
+        let closed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&closed);
+        f.connections
+            .on_closed(move |id| seen.lock().unwrap().push(id.to_string()));
+        let take = || std::mem::take(&mut *closed.lock().unwrap());
+        add_sqlite(&f, "a");
+        add_sqlite(&f, "b");
+
+        f.connections.disconnect("a").await.unwrap();
+        assert_eq!(take(), ["a"]);
+        f.connections
+            .save("a", false, &sqlite("other.sqlite"), PasswordChange::Keep)
+            .await
+            .unwrap();
+        assert_eq!(take(), ["a"]);
+        f.connections.delete("a").await.unwrap();
+        assert_eq!(take(), ["a"]);
+
+        // On-disk changes: only sessions whose config changed close.
+        f.connections.session("b").await.unwrap();
+        assert!(!f.connections.reconcile().await);
+        assert_eq!(take(), Vec::<String>::new());
+        let id = ConnectionId::new("b").unwrap();
+        f.connections
+            .store
+            .update(&id, &sqlite("moved.sqlite"))
+            .unwrap();
+        assert!(f.connections.reconcile().await);
+        assert_eq!(take(), ["b"]);
     }
 
     #[tokio::test]

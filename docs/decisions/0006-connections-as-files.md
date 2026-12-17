@@ -26,6 +26,9 @@ SQL written for them.
 - **Delete** removes `connection.toml` and the keychain entry; SQL files are kept.
 - Renaming = renaming the directory by hand (the password must be entered again).
 - One database per PostgreSQL connection.
+- 2026-12-17: testing a config in the dialog sends the keychain password only
+  if engine, host, port, database and user match the saved config of that id
+  (a stored password never goes to another server).
 
 ## Consequences
 

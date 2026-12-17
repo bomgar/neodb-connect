@@ -114,6 +114,8 @@ describe("ConnectionDialog", () => {
     expect(screen.getByText("Loading…")).toBeInTheDocument();
     await waitFor(() => expect(input("Host").value).toBe("db"));
     expect(input(/Id/)).toBeDisabled();
+    // The first enabled field gets focus once the form is shown.
+    expect(input("Display name")).toHaveFocus();
     expect(screen.getByLabelText(/New password/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));

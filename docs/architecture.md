@@ -83,12 +83,20 @@ subscribes first, then fetches, and ignores a fetch older than an event.
 
 Each connection is `<working_dir>/connections/<id>/connection.toml` with a `sql/`
 directory; a SQL file's connection follows from its location. The app edits TOML
-with `toml_edit`, keeping comments. A watcher reports changes on disk to the tree.
+with `toml_edit`, keeping comments. A watcher reports changes on disk to the tree;
+it watches the whole working directory and filters to `connections/`, so it
+survives that directory being deleted and recreated (e.g. by `git checkout`) and
+works when it does not exist yet.
 
 A connection session has **two database connections**: a *metadata* connection
 (tree, live checks, catalog) and an *execution* connection (runs). Metadata work
 never waits behind a running query or an open result. Exports use a third,
 separate session.
+
+A session closes when the connection is disconnected, saved, deleted, or its
+`connection.toml` changes on disk. The connection manager then notifies its
+dependants in one place (`Connections::on_closed`): the execution layer drops the
+connection's catalog, its open result and a remembered check failure.
 
 ## Running SQL
 
@@ -122,8 +130,8 @@ separate session.
   finds the completion context and the reference under the cursor in incomplete
   SQL (aliases, CTEs, subqueries, DML targets).
 - **Catalog:** schemas, tables/views with columns, functions and the search path,
-  loaded at once per connection, cached by the app, reloaded after DDL and on
-  Refresh. Completion, hover and definition combine analysis and catalog;
+  loaded at once per connection, cached by the app, reloaded after DDL, on
+  Refresh and when the connection's session closes. Completion, hover and definition combine analysis and catalog;
   definition asks the app to reveal the table in the tree.
 
 ## Result panel

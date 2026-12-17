@@ -298,6 +298,13 @@ fn language_context(
         )
         .with_reveal(reveal_sink(events)),
     );
+    // Weak: the execution holds the connections already.
+    let dependant = Arc::downgrade(&execution);
+    connections.on_closed(move |id| {
+        if let Some(execution) = dependant.upgrade() {
+            execution.connection_closed(id);
+        }
+    });
     let context = querymoon_lsp::Context::new(
         documents.clone(),
         Arc::clone(&execution) as Arc<dyn querymoon_lsp::execute::Executor>,

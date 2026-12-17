@@ -24,3 +24,4 @@ Unordered ideas, to be promoted into epics when relevant.
 - Theming polish (from epic 07): revisit the overall look, e.g. stronger borders when a colorscheme's `WinSeparator` is very subtle
 - Further packages: AppImage, rpm, Flatpak (deferred from epic 09)
 - Per-file default schema override (from epic 11)
+- npm distribution (`npx neodb-connect`): per-platform packages with the prebuilt binary (linux-x64, darwin-arm64, darwin-x64) as optional dependencies of a main package whose bin starts it; published by the release workflow (needs an npm account/`NPM_TOKEN`). Caveats: Linux still needs WebKitGTK/GTK (explain missing libraries at start), Neovim required, no .app bundle on macOS

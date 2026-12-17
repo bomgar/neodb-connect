@@ -67,6 +67,8 @@ let nextExportId = 1;
 export type QueryResults = {
   state: ResultsState;
   select: (path: string | null, index: number) => void;
+  /** Hides the notice that a run did not start. */
+  dismissRejection: (path: string | null) => void;
   loadMore: (runId: number, index: number, connectionId: string, resultId: number) => void;
   cancel: (connectionId: string) => void;
   /** Re-runs a statement of a run sorted (`null`: unsorted). */
@@ -116,6 +118,11 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
 
   const select = useCallback(
     (path: string | null, index: number) => dispatch({ type: "select", path, index }),
+    [],
+  );
+
+  const dismissRejection = useCallback(
+    (path: string | null) => dispatch({ type: "dismissRejection", path }),
     [],
   );
 
@@ -208,6 +215,7 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
   return {
     state,
     select,
+    dismissRejection,
     loadMore,
     cancel,
     sort,

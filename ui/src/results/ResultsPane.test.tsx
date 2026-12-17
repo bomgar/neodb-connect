@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
 import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
-import { exportName, ResultsPane } from "./ResultsPane";
+import { exportName, REJECTION_NOTICE_MS, ResultsPane } from "./ResultsPane";
 import { NOT_EXPORTED } from "./ResultToolbar";
 import { useQueryResults } from "./useQueryResults";
 
@@ -225,6 +225,33 @@ describe("ResultsPane", () => {
       message: "Cannot connect to pg: refused",
     });
     expect(screen.getByRole("alert")).toHaveTextContent("Cannot connect to pg: refused");
+  });
+
+  it("keeps a running query when another run is rejected and shows a passing notice", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select 1"]), { type: "statementStarted", runId: 1, index: 0 });
+    vi.useFakeTimers();
+    try {
+      const rejected: QueryEvent = {
+        type: "runRejected",
+        path: FILE.path,
+        connectionId: "pg",
+        message: "A query is already running on pg; cancel it first",
+      };
+      fake.push(rejected);
+      expect(screen.getByRole("status")).toHaveTextContent("already running on pg");
+      expect(screen.getAllByRole("button", { name: "Cancel query" }).length).toBeGreaterThan(0);
+      act(() => vi.advanceTimersByTime(REJECTION_NOTICE_MS));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      fake.push(rejected);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+    // The run's rows still arrive.
+    fake.push(rows(0, [["1", "a"]]), { type: "runFinished", runId: 1, status: "completed" });
+    expect(screen.getByText("1 row · 7 ms")).toBeInTheDocument();
   });
 
   it("unsubscribes on unmount and ignores late subscriptions", async () => {

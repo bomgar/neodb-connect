@@ -53,6 +53,8 @@ export type RunState = {
   statements: StatementState[];
   /** Index of the shown statement. */
   selected: number;
+  /** Why a later run of the buffer did not start (shown briefly). */
+  rejection: string | null;
 };
 
 /** What the panel shows for one buffer: its last run, or why it did not start. */
@@ -129,6 +131,7 @@ function finished(
 type Action =
   | { type: "event"; event: QueryEvent }
   | { type: "select"; path: string | null; index: number }
+  | { type: "dismissRejection"; path: string | null }
   | { type: "loadingMore"; runId: number; index: number }
   | { type: "pageLoaded"; runId: number; index: number; page: Page }
   | { type: "pageFailed"; runId: number; index: number; message: string }
@@ -233,6 +236,7 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
         status: "running",
         statements: event.statements.map((sql, i) => pending(sql, event.readOnly[i] ?? false)),
         selected: 0,
+        rejection: null,
       };
       return {
         buffers: { ...state.buffers, [key]: { kind: "run", run } },
@@ -258,7 +262,19 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
       }));
     case "resultClosed":
       return closeResult(state, event.resultId, event.message);
-    case "runRejected":
+    case "runRejected": {
+      const key = bufferKey(event.path);
+      const shown = state.buffers[key];
+      // A run still going on stays (its events keep coming); the rejection is a notice.
+      if (shown?.kind === "run" && shown.run.status === "running") {
+        return {
+          ...state,
+          buffers: {
+            ...state.buffers,
+            [key]: { kind: "run", run: { ...shown.run, rejection: event.message } },
+          },
+        };
+      }
       return {
         ...state,
         buffers: {
@@ -270,6 +286,7 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
           },
         },
       };
+    }
   }
 }
 
@@ -310,6 +327,20 @@ export function resultsReducer(state: ResultsState, action: Action): ResultsStat
         buffers: {
           ...state.buffers,
           [key]: { kind: "run", run: { ...shown.run, selected: action.index } },
+        },
+      };
+    }
+    case "dismissRejection": {
+      const key = bufferKey(action.path);
+      const shown = state.buffers[key];
+      if (shown?.kind !== "run" || shown.run.rejection === null) {
+        return state;
+      }
+      return {
+        ...state,
+        buffers: {
+          ...state.buffers,
+          [key]: { kind: "run", run: { ...shown.run, rejection: null } },
         },
       };
     }

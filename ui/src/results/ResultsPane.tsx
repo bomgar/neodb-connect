@@ -44,6 +44,38 @@ function RunningView({ run, results }: { run: RunState; results: QueryResults })
   );
 }
 
+/** How long the notice that a run did not start stays. */
+export const REJECTION_NOTICE_MS = 8000;
+
+/** Why a run did not start while the shown one goes on; goes away by itself. */
+function RejectionNotice({
+  message,
+  path,
+  results,
+}: {
+  message: string;
+  path: string | null;
+  results: QueryResults;
+}) {
+  const { dismissRejection } = results;
+  useEffect(() => {
+    const timer = setTimeout(() => dismissRejection(path), REJECTION_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [dismissRejection, path]);
+  return (
+    <div className="result-notice" role="status">
+      <span>{message}</span>
+      <button
+        type="button"
+        className="result-toolbar-button"
+        onClick={() => dismissRejection(path)}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 /** A result set: the grid, a selected row and its detail view. */
 function RowsView({
   run,
@@ -206,6 +238,14 @@ function RunView({
   const statement = run.statements[run.selected];
   return (
     <div className="results">
+      {run.rejection && (
+        <RejectionNotice
+          key={run.rejection}
+          message={run.rejection}
+          path={path}
+          results={results}
+        />
+      )}
       {run.statements.length > 1 && (
         <div className="result-tabs" role="tablist" aria-label="Statements">
           {run.statements.map((s, i) => (

@@ -106,7 +106,8 @@ connection's catalog, its open result and a remembered check failure.
    dollar quoting, trigger bodies) and calls the app's `Executor`.
 3. The app runs the statements one by one on the execution connection (one run per
    connection at a time) and emits query events; the result panel keeps results
-   per buffer.
+   per buffer. A run that cannot start replaces the buffer's results, unless its
+   run is still going on: then it stays and the rejection is a passing notice.
 4. The first page of a result arrives at once; more pages are fetched on scroll.
    PostgreSQL uses the simple query protocol with client backpressure (values
    arrive as text), SQLite keeps the open statement on a worker thread. A

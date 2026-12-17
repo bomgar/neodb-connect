@@ -201,6 +201,31 @@ describe("results reducer", () => {
     });
   });
 
+  it("keeps a running run when the next one is rejected, with a notice", () => {
+    const rejected: QueryEvent = {
+      type: "runRejected",
+      path: "/w/q.sql",
+      connectionId: "pg",
+      message: "A query is already running on pg",
+    };
+    let state = apply(started, { type: "statementStarted", runId: 1, index: 0 }, rejected);
+    expect(run(state)).toMatchObject({ runId: 1, rejection: "A query is already running on pg" });
+    // Its events still arrive.
+    state = resultsReducer(state, { type: "event", event: rowsFinished });
+    expect(run(state).statements[0]?.rows).toEqual(numberRows(1, 3));
+    state = resultsReducer(state, { type: "dismissRejection", path: "/w/q.sql" });
+    expect(run(state).rejection).toBeNull();
+    expect(resultsReducer(state, { type: "dismissRejection", path: "/w/q.sql" })).toBe(state);
+    expect(resultsReducer(state, { type: "dismissRejection", path: "/other" })).toBe(state);
+    // A finished run is replaced by the rejection.
+    state = resultsReducer(state, {
+      type: "event",
+      event: { type: "runFinished", runId: 1, status: "completed" },
+    });
+    state = resultsReducer(state, { type: "event", event: rejected });
+    expect(state.buffers["/w/q.sql"]?.kind).toBe("rejected");
+  });
+
   it("selects statements by tab", () => {
     const state = apply(started);
     const selected = resultsReducer(state, { type: "select", path: "/w/q.sql", index: 1 });

@@ -147,8 +147,9 @@ pub enum QueryEvent {
         connection_id: String,
         message: String,
     },
-    /// An open result was closed without being read to the end (idle too long);
-    /// its loaded rows stay, no more can be fetched.
+    /// An open result was closed without being read to the end (idle too long,
+    /// another statement ran on its connection, or the connection closed); its
+    /// loaded rows stay, no more can be fetched.
     ResultClosed {
         connection_id: String,
         result_id: u64,
@@ -398,19 +399,22 @@ impl Execution {
         tokio::spawn(async move {
             loop {
                 let wait = {
-                    let open = lock(&open);
-                    match open.get(&connection) {
+                    let mut open = lock(&open);
+                    let wait = match open.get(&connection) {
                         Some(result) if result.id == id => {
                             timeout.saturating_sub(result.touched.elapsed())
                         }
                         _ => return, // Read to the end, replaced or closed.
+                    };
+                    if wait.is_zero() {
+                        open.remove(&connection);
                     }
+                    wait
                 };
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
                     continue;
                 }
-                lock(&open).remove(&connection);
                 if let Ok(session) = sessions.session(&connection).await {
                     session.close_result().await;
                 }
@@ -425,6 +429,30 @@ impl Execution {
                 return;
             }
         });
+    }
+
+    /// Forgets the connection's open result, if there is one, and tells the
+    /// panel that it can fetch no more rows (its loaded rows stay).
+    fn close_open_result(&self, connection: &ConnectionId, message: &str) {
+        let closed = lock(&self.open_results).remove(connection);
+        if let Some(result) = closed {
+            self.emit(QueryEvent::ResultClosed {
+                connection_id: connection.to_string(),
+                result_id: result.id,
+                message: message.to_owned(),
+            });
+        }
+    }
+
+    /// Closes the connection's open result because another statement starts on
+    /// it (a session pages one result at a time).
+    fn replace_open_result(&self, connection: &ConnectionId) {
+        self.close_open_result(
+            connection,
+            &format!(
+                "Closed when another statement ran on {connection}; run this statement again to see more rows"
+            ),
+        );
     }
 
     /// Marks an open result as used; false if it is not open (any more).
@@ -494,7 +522,7 @@ impl Execution {
                 },
             );
         }
-        lock(&self.open_results).remove(connection);
+        self.replace_open_result(connection);
         let started = Instant::now();
         let result = session.execute(sql, self.page_size).await;
         let elapsed_ms = millis(started);
@@ -529,7 +557,10 @@ impl Execution {
     pub fn connection_closed(&self, connection: &ConnectionId) {
         self.refresh_catalog(connection);
         lock(&self.check_failures).remove(connection);
-        lock(&self.open_results).remove(connection);
+        self.close_open_result(
+            connection,
+            "Closed with the connection; run the statement again to see more rows",
+        );
     }
 
     fn id(&self) -> u64 {
@@ -610,7 +641,7 @@ impl Execution {
             }
             let _ = progress.send(index);
             self.emit(QueryEvent::StatementStarted { run_id, index });
-            lock(&self.open_results).remove(&request.connection);
+            self.replace_open_result(&request.connection);
             let started = Instant::now();
             let result = session.execute(sql, self.page_size).await;
             let elapsed_ms = millis(started);
@@ -1120,6 +1151,86 @@ mod tests {
             })
             .unwrap();
         assert!(f.execution.fetch(&id("db"), first_result).await.is_err());
+        // The panel is told, so it stops offering more rows.
+        assert_eq!(
+            closed_results(&f.events.lock().unwrap()),
+            vec![(first_result, "another statement".to_owned())]
+        );
+    }
+
+    /// The closed results (id, message) in the events.
+    fn closed_results(events: &[QueryEvent]) -> Vec<(u64, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                QueryEvent::ResultClosed {
+                    result_id, message, ..
+                } => Some((
+                    *result_id,
+                    if message.contains("another statement ran on db") {
+                        "another statement".to_owned()
+                    } else {
+                        message.clone()
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn later_statements_sorts_and_closed_connections_close_open_results() {
+        let f = fixture(10);
+        let db = id("db");
+        let (progress, _) = sink();
+        // Within a run: the next statement closes the first one's result; the
+        // last one stays open.
+        f.execution
+            .run(
+                request("db", &["select v from n", "select v from n"]),
+                progress,
+            )
+            .await;
+        let ids: Vec<u64> = f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                QueryEvent::StatementFinished {
+                    result: StatementResult::Ok { result_id, .. },
+                    ..
+                } => *result_id,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            closed_results(&f.events.lock().unwrap()),
+            vec![(ids[0], "another statement".to_owned())]
+        );
+        // A sort (a single statement) closes it too.
+        let sorted = f
+            .execution
+            .run_one(&db, "select v from n")
+            .await
+            .unwrap()
+            .result_id
+            .unwrap();
+        assert_eq!(
+            closed_results(&f.events.lock().unwrap())[1],
+            (ids[1], "another statement".to_owned())
+        );
+        // Closing the connection closes its open result.
+        f.execution.connection_closed(&db);
+        let closed = closed_results(&f.events.lock().unwrap());
+        assert_eq!(closed.len(), 3);
+        assert_eq!(closed[2].0, sorted);
+        assert!(closed[2].1.contains("connection"), "{}", closed[2].1);
+        assert!(f.execution.fetch(&db, sorted).await.is_err());
+        // Nothing open: nothing to report.
+        f.execution.connection_closed(&db);
+        assert_eq!(closed_results(&f.events.lock().unwrap()).len(), 3);
     }
 
     #[tokio::test]
@@ -1281,13 +1392,10 @@ mod tests {
             .run(request("db", &["select 1"]), progress)
             .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !f.events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, QueryEvent::ResultClosed { .. }))
-        );
+        // Only the replacement is reported, not an idle close afterwards.
+        let closed = closed_results(&f.events.lock().unwrap());
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].1, "another statement");
     }
 
     /// Regression: a cancel right at the start of the first run on a session used

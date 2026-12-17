@@ -64,9 +64,20 @@ export const DEFAULT_SETTINGS: ResultSettings = { copyFormat: "tsv", header: tru
 
 let nextExportId = 1;
 
+/** An export of a statement's result: going on, or how it ended. */
+export type ExportState =
+  { status: "running"; id: number; rows: number } | { status: "finished"; message: string };
+
+/** Exports are kept by run and statement (the toolbar may unmount meanwhile). */
+export function exportKey(runId: number, index: number): string {
+  return `${runId}:${index}`;
+}
+
 export type QueryResults = {
   state: ResultsState;
   select: (path: string | null, index: number) => void;
+  /** Hides the notice that a run did not start. */
+  dismissRejection: (path: string | null) => void;
   loadMore: (runId: number, index: number, connectionId: string, resultId: number) => void;
   cancel: (connectionId: string) => void;
   /** Re-runs a statement of a run sorted (`null`: unsorted). */
@@ -76,15 +87,21 @@ export type QueryResults = {
   changeSettings: (change: Partial<ResultSettings>) => void;
   /** Puts a selection on the clipboard (rows/columns in the copy format). */
   copy: (payload: CopyPayload) => Promise<void>;
+  /** Active and finished exports, by {@link exportKey}. */
+  exports: Record<string, ExportState>;
   /**
    * Exports a statement's result (with its current sort) to a file chosen in a
-   * save dialog; resolves to the summary, or null if no file was chosen.
+   * save dialog; progress and outcome land in `exports`.
    */
-  exportStatement: (
-    request: { runId: number; index: number; format: ExportFormat; name: string },
-    onProgress: (rows: number) => void,
-  ) => { id: number; done: Promise<ExportSummary | null> };
-  cancelExport: (id: number) => void;
+  exportStatement: (request: {
+    runId: number;
+    index: number;
+    format: ExportFormat;
+    name: string;
+  }) => void;
+  cancelExport: (runId: number, index: number) => void;
+  /** Forgets how a statement's export ended (its notice was seen). */
+  clearExport: (runId: number, index: number) => void;
 };
 
 /** Collects query results per buffer from the backend's events. */
@@ -116,6 +133,11 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
 
   const select = useCallback(
     (path: string | null, index: number) => dispatch({ type: "select", path, index }),
+    [],
+  );
+
+  const dismissRejection = useCallback(
+    (path: string | null) => dispatch({ type: "dismissRejection", path }),
     [],
   );
 
@@ -183,38 +205,79 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
     [source, settings],
   );
 
+  const [exports, setExports] = useState<Record<string, ExportState>>({});
+
   const exportStatement = useCallback(
-    (
-      request: { runId: number; index: number; format: ExportFormat; name: string },
-      onProgress: (rows: number) => void,
-    ) => {
+    (request: { runId: number; index: number; format: ExportFormat; name: string }) => {
       const id = nextExportId++;
-      const done = source.exportResult(
-        { ...request, header: settings.header, exportId: id },
-        onProgress,
-      );
-      return { id, done };
+      const key = exportKey(request.runId, request.index);
+      // Only this export's own entry changes: progress messages travel on their
+      // own channel and can arrive after it has finished.
+      const update = (next: (current: ExportState) => ExportState | undefined) =>
+        setExports((all) => {
+          const current = all[key];
+          if (current?.status !== "running" || current.id !== id) {
+            return all;
+          }
+          const { [key]: _, ...rest } = all;
+          const changed = next(current);
+          return changed ? { ...rest, [key]: changed } : rest;
+        });
+      setExports((all) => ({ ...all, [key]: { status: "running", id, rows: 0 } }));
+      source
+        .exportResult({ ...request, header: settings.header, exportId: id }, (rows) =>
+          update((current) => ({ ...current, rows })),
+        )
+        .then(
+          (summary: ExportSummary | null) =>
+            update(() =>
+              summary
+                ? {
+                    status: "finished",
+                    message: `Exported ${summary.rows.toLocaleString("en-US")} rows to ${summary.path}`,
+                  }
+                : undefined,
+            ),
+          (err: unknown) => update(() => ({ status: "finished", message: String(err) })),
+        );
     },
     [source, settings],
   );
 
-  const cancelExportById = useCallback(
-    (id: number) => {
-      source.cancelExport(id).catch(() => {});
+  const cancelExportOf = useCallback(
+    (runId: number, index: number) => {
+      const current = exports[exportKey(runId, index)];
+      if (current?.status === "running") {
+        source.cancelExport(current.id).catch(() => {});
+      }
     },
-    [source],
+    [source, exports],
   );
+
+  const clearExport = useCallback((runId: number, index: number) => {
+    const key = exportKey(runId, index);
+    setExports((all) => {
+      if (all[key]?.status !== "finished") {
+        return all;
+      }
+      const { [key]: _, ...rest } = all;
+      return rest;
+    });
+  }, []);
 
   return {
     state,
     select,
+    dismissRejection,
     loadMore,
     cancel,
     sort,
     settings,
     changeSettings,
     copy,
+    exports,
     exportStatement,
-    cancelExport: cancelExportById,
+    cancelExport: cancelExportOf,
+    clearExport,
   };
 }

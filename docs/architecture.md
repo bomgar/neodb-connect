@@ -106,11 +106,14 @@ connection's catalog, its open result and a remembered check failure.
    dollar quoting, trigger bodies) and calls the app's `Executor`.
 3. The app runs the statements one by one on the execution connection (one run per
    connection at a time) and emits query events; the result panel keeps results
-   per buffer.
+   per buffer. A run that cannot start replaces the buffer's results, unless its
+   run is still going on: then it stays and the rejection is a passing notice.
 4. The first page of a result arrives at once; more pages are fetched on scroll.
    PostgreSQL uses the simple query protocol with client backpressure (values
-   arrive as text), SQLite keeps the open statement on a worker thread. Results
-   left idle are closed after a minute. Data-modifying statements (`... RETURNING`)
+   arrive as text), SQLite keeps the open statement on a worker thread. A
+   connection has one open result: the next statement on it, a minute without
+   scrolling or the session closing closes it, and the panel is told
+   (`ResultClosed`) and keeps the loaded rows as the result. Data-modifying statements (`... RETURNING`)
    are read to the end at once (at most 10 000 rows kept, the rest counted), so
    they commit and release their locks. Cells are cut for the grid; export asks
    for full values.
@@ -149,7 +152,9 @@ exported.
   with the same Rust writers as export and puts it on the clipboard.
 - **Export** asks for a file (backend dialog), re-runs the statement with its
   current sort on its own read-only session and streams pages into
-  `<file>.partial`, renamed when complete.
+  `<file>.partial`, renamed when complete. The panel keeps exports by run and
+  statement (`useQueryResults`), so progress, Cancel and the outcome survive
+  switching statements or buffers.
 
 The webview runs under a strict content security policy (`tauri.conf.json`:
 only the app's own scripts, styles, images and fonts, `connect-src` only Tauri

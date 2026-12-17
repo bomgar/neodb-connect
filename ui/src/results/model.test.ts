@@ -201,6 +201,31 @@ describe("results reducer", () => {
     });
   });
 
+  it("keeps a running run when the next one is rejected, with a notice", () => {
+    const rejected: QueryEvent = {
+      type: "runRejected",
+      path: "/w/q.sql",
+      connectionId: "pg",
+      message: "A query is already running on pg",
+    };
+    let state = apply(started, { type: "statementStarted", runId: 1, index: 0 }, rejected);
+    expect(run(state)).toMatchObject({ runId: 1, rejection: "A query is already running on pg" });
+    // Its events still arrive.
+    state = resultsReducer(state, { type: "event", event: rowsFinished });
+    expect(run(state).statements[0]?.rows).toEqual(numberRows(1, 3));
+    state = resultsReducer(state, { type: "dismissRejection", path: "/w/q.sql" });
+    expect(run(state).rejection).toBeNull();
+    expect(resultsReducer(state, { type: "dismissRejection", path: "/w/q.sql" })).toBe(state);
+    expect(resultsReducer(state, { type: "dismissRejection", path: "/other" })).toBe(state);
+    // A finished run is replaced by the rejection.
+    state = resultsReducer(state, {
+      type: "event",
+      event: { type: "runFinished", runId: 1, status: "completed" },
+    });
+    state = resultsReducer(state, { type: "event", event: rejected });
+    expect(state.buffers["/w/q.sql"]?.kind).toBe("rejected");
+  });
+
   it("selects statements by tab", () => {
     const state = apply(started);
     const selected = resultsReducer(state, { type: "select", path: "/w/q.sql", index: 1 });
@@ -271,6 +296,38 @@ describe("results reducer", () => {
       event: { type: "resultClosed", connectionId: "pg", resultId: 1, message: "x" },
     });
     expect(unknown).toBe(rejected);
+  });
+
+  it("shows results closed because another statement ran as complete as loaded", () => {
+    const twoQueries = { ...started, statements: ["select n from t", "select n from u"] };
+    let state = apply(
+      twoQueries,
+      rowsFinished,
+      { type: "statementStarted", runId: 1, index: 1 },
+      {
+        type: "resultClosed",
+        connectionId: "pg",
+        resultId: 9,
+        message: "Closed when another statement ran on pg",
+      },
+      { ...rowsFinished, index: 1, result: { ...rowsFinished.result, resultId: 10 } } as QueryEvent,
+    );
+    expect(run(state).statements[0]).toMatchObject({
+      more: false,
+      resultId: null,
+      rows: numberRows(1, 3),
+      message: "Closed when another statement ran on pg",
+    });
+    expect(summarize(run(state).statements[0] as StatementState)).toBe("3 rows · 12 ms");
+    expect(run(state).statements[1]).toMatchObject({ more: true, resultId: 10 });
+    // A page that was on its way when the result closed does not offer more.
+    state = resultsReducer(state, {
+      type: "pageLoaded",
+      runId: 1,
+      index: 0,
+      page: { rows: numberRows(4, 4), more: true },
+    });
+    expect(run(state).statements[0]).toMatchObject({ more: false, resultId: null });
   });
 
   it("cycles sorting ascending, descending, off", () => {

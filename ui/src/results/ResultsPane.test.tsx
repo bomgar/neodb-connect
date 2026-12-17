@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
 import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
-import { exportName, ResultsPane } from "./ResultsPane";
+import { exportName, REJECTION_NOTICE_MS, ResultsPane } from "./ResultsPane";
 import { NOT_EXPORTED } from "./ResultToolbar";
 import { useQueryResults } from "./useQueryResults";
 
@@ -225,6 +225,33 @@ describe("ResultsPane", () => {
       message: "Cannot connect to pg: refused",
     });
     expect(screen.getByRole("alert")).toHaveTextContent("Cannot connect to pg: refused");
+  });
+
+  it("keeps a running query when another run is rejected and shows a passing notice", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select 1"]), { type: "statementStarted", runId: 1, index: 0 });
+    vi.useFakeTimers();
+    try {
+      const rejected: QueryEvent = {
+        type: "runRejected",
+        path: FILE.path,
+        connectionId: "pg",
+        message: "A query is already running on pg; cancel it first",
+      };
+      fake.push(rejected);
+      expect(screen.getByRole("status")).toHaveTextContent("already running on pg");
+      expect(screen.getAllByRole("button", { name: "Cancel query" }).length).toBeGreaterThan(0);
+      act(() => vi.advanceTimersByTime(REJECTION_NOTICE_MS));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      fake.push(rejected);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+    // The run's rows still arrive.
+    fake.push(rows(0, [["1", "a"]]), { type: "runFinished", runId: 1, status: "completed" });
+    expect(screen.getByText("1 row · 7 ms")).toBeInTheDocument();
   });
 
   it("unsubscribes on unmount and ignores late subscriptions", async () => {
@@ -565,6 +592,42 @@ describe("ResultsPane", () => {
     await userEvent.click(screen.getByRole("button", { name: "JSON" }));
     await fake.finishExport(null);
     expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();
+  });
+
+  it("keeps an export's progress, Cancel and outcome across tabs and buffers", async () => {
+    const { fake, view } = await setup();
+    fake.push(
+      startRun(["select n, name from t", "select n, name from u"]),
+      rows(0, [["1", "a"]]),
+      rows(1, [["2", "b"]]),
+      { type: "runFinished", runId: 1, status: "completed" },
+    );
+    // The last result set is shown; export it, then look at the other statement.
+    await userEvent.click(screen.getByRole("button", { name: "CSV" }));
+    act(() => fake.exports[0]?.progress(500));
+    await userEvent.click(screen.getByRole("tab", { name: /^1:/ }));
+    expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "CSV" })).toBeEnabled();
+    // Another buffer and back.
+    view.rerender(
+      <Harness source={fake.source} active={{ path: "/w/other.sql", connectionId: "pg" }} />,
+    );
+    view.rerender(<Harness source={fake.source} active={FILE} />);
+    await userEvent.click(screen.getByRole("tab", { name: /^2:/ }));
+    expect(screen.getByText("Exporting… 500 rows")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "CSV" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel export" }));
+    expect(fake.exportCancels).toEqual([fake.exports[0]?.request.exportId]);
+    // It ends while another tab is shown; the outcome waits for its statement.
+    await userEvent.click(screen.getByRole("tab", { name: /^1:/ }));
+    await fake.finishExport({ rows: 500, elapsedMs: 9, path: "/tmp/q.csv" });
+    expect(screen.queryByText(/Exported/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /^2:/ }));
+    expect(screen.getByText("Exported 500 rows to /tmp/q.csv")).toBeInTheDocument();
+    // Selecting rows replaces it with the selection.
+    await userEvent.click(screen.getAllByRole("rowheader")[0] as HTMLElement);
+    expect(screen.queryByText(/Exported/)).not.toBeInTheDocument();
+    expect(screen.getByText("1 row selected")).toBeInTheDocument();
   });
 
   it("neither sorts nor exports statements that change data", async () => {

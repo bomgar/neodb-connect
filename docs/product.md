@@ -32,6 +32,9 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
   is set before the config runs, so it can adapt (like `vim.g.vscode`).
 - Fonts from `guifont`, Nerd Font icons found automatically, mouse, IME and dead
   keys, restart after `:qa` or a crash.
+- Cursor shape and blinking follow `guicursor` (no app-level blink setting); the
+  cursor stays solid while typing, is a hollow block while the editor is not
+  focused and does not blink with `prefers-reduced-motion`.
 - Starts on a read-only welcome page (start screens of popular plugins are
   closed): where SQL runs, how to open or create a SQL file, the configured run
   keys. Opening a file replaces it; `vim.g.querymoon_welcome = false` keeps an

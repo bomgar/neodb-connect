@@ -74,6 +74,11 @@ task drains, so they arrive in the order they were sent. No Neovim request is
 awaited under the session lock; files opened from the tree are opened scheduled
 inside Neovim, so a prompt (e.g. a swap file) appears in the editor.
 Attaching sends a snapshot first; frames may repeat but are never lost.
+The cursor in each frame carries the mode's shape and `guicursor` blink timing;
+the blink cycle lives in the frontend (`ui/src/editor/blink.ts`) and redraws only
+the cursor cell (its row redrawn clipped to the cell). No timer runs while the mode
+does not blink, the editor is unfocused (hollow cursor), the window is hidden or
+reduced motion is requested.
 
 Status values the frontend needs (editor status, theme, …) follow one pattern: the
 backend keeps the latest value (command) and pushes changes (event); the frontend

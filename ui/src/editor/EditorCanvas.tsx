@@ -18,6 +18,7 @@ import {
   sendEditorMouse,
 } from "../backend";
 import { describeError } from "../errorForwarding";
+import { CursorBlinker, cursorStyle, restartsBlink } from "./blink";
 import { FOCUS_EDITOR_EVENT } from "./focus";
 import { DEFAULT_FONT, fontSpecFrom } from "./font";
 import { GridBuffer } from "./gridBuffer";
@@ -30,6 +31,7 @@ import {
   gridPixelSize,
   measureCell,
   render,
+  renderCursor,
   type ThemeColors,
 } from "./renderer";
 import { gridSizeFor } from "./sizing";
@@ -90,6 +92,7 @@ export function EditorCanvas({
     null,
   );
   const wheelRef = useRef(new WheelAccumulator());
+  const blinkerRef = useRef<CursorBlinker | null>(null);
 
   const report = reporter(onError);
 
@@ -125,6 +128,31 @@ export function EditorCanvas({
       metricsRef.current = metrics;
     };
 
+    // Cursor blinking and the hollow unfocused cursor. Blink phase changes and
+    // focus changes redraw only the cursor cell.
+    let focused = false;
+    const reducedMotion =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    const style = () => cursorStyle(focused, blinker.visible);
+    const drawCursor = () =>
+      renderCursor(ctx, buffer, metrics, colors, window.devicePixelRatio || 1, style());
+    const blinker = new CursorBlinker(drawCursor);
+    blinkerRef.current = blinker;
+    const updateBlink = () =>
+      blinker.configure(
+        buffer.cursor.blink,
+        focused && !document.hidden && !reducedMotion?.matches && buffer.cursor.visible,
+      );
+    const setFocused = (value: boolean) => {
+      focused = value;
+      updateBlink();
+      drawCursor();
+    };
+    const onFocus = () => setFocused(true);
+    const onBlur = () => setFocused(false);
+
     const draw = (damage: ReturnType<GridBuffer["apply"]>) => {
       const ratio = window.devicePixelRatio || 1;
       if (damage.all) {
@@ -136,7 +164,7 @@ export function EditorCanvas({
         // Fill the area around the grid with Neovim's background.
         container.style.background = backgroundColor(buffer, colors);
       }
-      render(ctx, buffer, damage, metrics, colors, ratio);
+      render(ctx, buffer, damage, metrics, colors, ratio, style());
       const input = inputRef.current;
       if (input) {
         input.style.left = `${buffer.cursor.col * metrics.width}px`;
@@ -152,7 +180,12 @@ export function EditorCanvas({
         fontSettings = frame.font;
         remeasure();
       }
+      const previousCursor = buffer.cursor;
       const damage = buffer.apply(frame);
+      updateBlink();
+      if (restartsBlink(previousCursor, buffer.cursor)) {
+        blinker.restart();
+      }
       // A new font means a new cell size: everything moves.
       draw(frame.font ? { all: true } : damage);
       if (frame.font) {
@@ -175,17 +208,29 @@ export function EditorCanvas({
       .catch(report("cannot detect icon fonts"));
     const observer = new ResizeObserver(requestResize);
     observer.observe(container);
+    const input = inputRef.current;
+    input?.addEventListener("focus", onFocus);
+    input?.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", updateBlink);
+    reducedMotion?.addEventListener("change", updateBlink);
     const focus = () => inputRef.current?.focus();
     window.addEventListener(FOCUS_EDITOR_EVENT, focus);
     focus();
     return () => {
       active = false;
+      blinker.dispose();
       observer.disconnect();
+      input?.removeEventListener("focus", onFocus);
+      input?.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", updateBlink);
+      reducedMotion?.removeEventListener("change", updateBlink);
       window.removeEventListener(FOCUS_EDITOR_EVENT, focus);
     };
   }, [backend, onError]);
 
   const send = (keys: string) => {
+    // Keep the cursor solid while typing.
+    blinkerRef.current?.restart();
     backend.input(keys).catch(report("cannot send input"));
   };
 

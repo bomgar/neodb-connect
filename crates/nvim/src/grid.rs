@@ -2,7 +2,9 @@
 //! rows that changed since the last flush.
 
 use crate::redraw::{LineCell, RedrawEvent};
-use crate::style::{CursorShape, DefaultColors, FontSettings, HlAttrs, ModeInfo, parse_guifont};
+use crate::style::{
+    CursorBlink, CursorShape, DefaultColors, FontSettings, HlAttrs, ModeInfo, parse_guifont,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,6 +57,8 @@ pub struct Cursor {
     pub attr_id: u64,
     /// False while Neovim is busy.
     pub visible: bool,
+    /// Blink timing of the current mode; `None` (`null`): the cursor does not blink.
+    pub blink: Option<CursorBlink>,
 }
 
 /// A highlight definition sent to the frontend.
@@ -322,6 +326,7 @@ impl Grid {
             cell_percentage: mode.map_or(100, |m| m.cell_percentage),
             attr_id: mode.map_or(0, |m| m.attr_id),
             visible: !self.modes.busy,
+            blink: mode.and_then(|m| m.blink),
         }
     }
 
@@ -608,27 +613,37 @@ mod tests {
             shape,
             cell_percentage: pct,
             attr_id: attr,
+            blink: None,
         }
     }
 
     #[test]
     fn cursor_follows_mode_and_busy_state() {
+        let blink = CursorBlink {
+            wait: 700,
+            on: 250,
+            off: 400,
+        };
         let mut g = resized(4, 1);
         g.apply(&RedrawEvent::ModeInfoSet {
             cursor_style_enabled: true,
             modes: vec![
                 mode("normal", CursorShape::Block, 100, 0),
-                mode("insert", CursorShape::Vertical, 25, 9),
+                ModeInfo {
+                    blink: Some(blink),
+                    ..mode("insert", CursorShape::Vertical, 25, 9)
+                },
             ],
         });
+        assert_eq!(g.cursor().blink, None);
         g.apply(&RedrawEvent::ModeChange {
             mode: "insert".into(),
             mode_idx: 1,
         });
         let c = g.cursor();
         assert_eq!(
-            (c.shape, c.cell_percentage, c.attr_id, c.visible),
-            (CursorShape::Vertical, 25, 9, true)
+            (c.shape, c.cell_percentage, c.attr_id, c.visible, c.blink),
+            (CursorShape::Vertical, 25, 9, true, Some(blink))
         );
         g.apply(&RedrawEvent::BusyStart);
         assert!(!g.cursor().visible);

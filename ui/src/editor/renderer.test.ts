@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { GridCursor, GridFrame, HlAttrs } from "../backend";
 import { type DrawCall, fakeContext, texts } from "../test/fakeCanvas";
 import { textFrame } from "../test/frames";
+import type { CursorStyle } from "./blink";
 import { DEFAULT_FONT } from "./font";
 import { GridBuffer } from "./gridBuffer";
 import {
@@ -10,6 +11,7 @@ import {
   gridPixelSize,
   measureCell,
   render,
+  renderCursor,
   resolveColors,
   rgbToCss,
 } from "./renderer";
@@ -183,7 +185,7 @@ describe("renderer", () => {
         { attrId: 9 },
         { highlights: [{ id: 9, attrs: { foreground: 0x111111, background: 0x222222 } }] },
       );
-      expect(calls.map((c) => c.style)).toEqual(["#222222", "#111111"]);
+      expect(calls.map((c) => ("style" in c ? c.style : c.op))).toEqual(["#222222", "#111111"]);
     });
 
     it("draws a vertical bar sized by cell percentage", () => {
@@ -211,6 +213,68 @@ describe("renderer", () => {
     it("is hidden while busy or outside the grid", () => {
       expect(cursorCalls({ visible: false }).calls).toEqual([]);
       expect(cursorCalls({ row: 5 }).calls).toEqual([]);
+    });
+
+    function styledCalls(style: CursorStyle, cursor: Partial<GridCursor> = {}) {
+      const ctx = fakeContext();
+      const metrics = measureCell(ctx, DEFAULT_FONT);
+      const buffer = new GridBuffer();
+      const damage = buffer.apply(
+        textFrame(["ab"], { defaultColors: defaults, cursor: { col: 1, ...cursor } }),
+      );
+      render(ctx, buffer, damage, metrics, theme, 1, style);
+      return { calls: ctx.calls.slice(2), metrics };
+    }
+
+    it("draws nothing in the hidden blink phase", () => {
+      expect(styledCalls("hidden").calls).toEqual([]);
+    });
+
+    it("draws a hollow cell outline in the cursor color when unfocused", () => {
+      const { calls, metrics } = styledCalls("hollow", { shape: "vertical", cellPercentage: 25 });
+      const { width: w, height: h } = metrics;
+      expect(calls).toEqual([
+        { op: "fillRect", x: w, y: 0, w, h: 1, style: "#ffffff" },
+        { op: "fillRect", x: w, y: h - 1, w, h: 1, style: "#ffffff" },
+        { op: "fillRect", x: w, y: 0, w: 1, h, style: "#ffffff" },
+        { op: "fillRect", x: 2 * w - 1, y: 0, w: 1, h, style: "#ffffff" },
+      ]);
+    });
+
+    describe("renderCursor", () => {
+      function cellCalls(style: CursorStyle, cursor: Partial<GridCursor> = {}) {
+        const ctx = fakeContext();
+        const metrics = measureCell(ctx, DEFAULT_FONT);
+        const buffer = new GridBuffer();
+        buffer.apply(
+          textFrame(["ab", "cd"], {
+            defaultColors: defaults,
+            cursor: { row: 1, col: 1, ...cursor },
+          }),
+        );
+        renderCursor(ctx, buffer, metrics, theme, 2, style);
+        return { calls: ctx.calls, metrics };
+      }
+
+      it("restores the cell under the cursor by redrawing its row clipped to the cell", () => {
+        const { calls, metrics } = cellCalls("hidden");
+        const { width: w, height: h } = metrics;
+        expect(calls).toEqual([
+          { op: "clip", x: w - 1, y: h, w: w + 2, h },
+          { op: "fillRect", x: 0, y: h, w: 2 * w, h, style: "#000000" },
+          { op: "fillText", text: "cd", x: 0, y: h, style: "#ffffff" },
+          { op: "restore" },
+        ]);
+      });
+
+      it("draws the cursor over the restored cell", () => {
+        expect(texts(cellCalls("solid").calls)).toEqual(["cd", "d"]);
+        expect(cellCalls("hollow").calls.slice(4)).toHaveLength(4);
+      });
+
+      it("does nothing when the cursor is outside the grid", () => {
+        expect(cellCalls("solid", { row: 4 }).calls).toEqual([]);
+      });
     });
   });
 

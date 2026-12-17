@@ -99,7 +99,12 @@ export type GridCursor = {
   /** Highlight id for the cursor; 0 inverts the cell. */
   attrId: number;
   visible: boolean;
+  /** Blink timing of the current mode; null: the cursor does not blink. */
+  blink: CursorBlink | null;
 };
+
+/** `guicursor` blink timing in milliseconds. Mirrors `style::CursorBlink`. */
+export type CursorBlink = { wait: number; on: number; off: number };
 
 /** One update of the editor grid. Mirrors `grid::Frame`. */
 export type GridFrame = {

@@ -930,6 +930,77 @@ async fn run_failures_stay_until_their_statement_changes() {
 }
 
 #[tokio::test]
+async fn failures_of_part_of_a_statement_show_until_that_part_changes() {
+    let mut f = fixture_with(
+        "pg",
+        "select 1;\nselect id frm users;\n",
+        Duration::from_millis(10),
+        FakeExecutor::default(),
+    )
+    .await;
+    f.client.diagnostics_with(1).await;
+    *f.executor.outcome.lock().unwrap() = Some(RunOutcome::Failed {
+        index: 0,
+        message: "run failed".into(),
+        position: Some(3),
+    });
+    // Only `id frm users` is selected and run.
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(
+                &f.uri,
+                "selection",
+                json!({"range": {"start": {"line": 1, "character": 7}, "end": {"line": 1, "character": 19}}}),
+            ),
+        )
+        .await;
+    let published = loop {
+        let published = f.client.diagnostics_with(1).await;
+        if published["diagnostics"][0]["message"] == "run failed" {
+            break published;
+        }
+    };
+    assert_eq!(
+        published["diagnostics"][0]["range"],
+        json!({"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 13}})
+    );
+    assert_eq!(
+        f.executor.runs.lock().unwrap()[0].statements,
+        ["id frm users"]
+    );
+
+    // Edits elsewhere keep it; it moves with its text.
+    f.client
+        .notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": f.uri, "version": 2}, "contentChanges": [{"text": "select 11;\nselect id frm users;\n"}]}),
+        )
+        .await;
+    let published = f.client.diagnostics_with(1).await;
+    assert_eq!(published["version"], 2);
+    assert_eq!(published["diagnostics"][0]["message"], "run failed");
+
+    // Editing inside the run text drops it; the live check takes over.
+    f.client
+        .notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": f.uri, "version": 3}, "contentChanges": [{"text": "select 11;\nselect id frm userz;\n"}]}),
+        )
+        .await;
+    let published = loop {
+        let published = f.client.diagnostics_with(1).await;
+        if published["version"] == 3 {
+            break published;
+        }
+    };
+    assert_eq!(
+        published["diagnostics"][0]["message"],
+        "syntax error at or near \"frm\""
+    );
+}
+
+#[tokio::test]
 async fn runs_trigger_a_fresh_check() {
     let mut f = fixture_with(
         "pg",

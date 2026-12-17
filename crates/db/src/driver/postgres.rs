@@ -2,7 +2,7 @@
 
 use super::pg_exec::PgExec;
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
-use super::{Column, DbError, Relation, RelationKind};
+use super::{Column, DbError, Index, Relation, RelationKind};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -418,6 +418,7 @@ impl PgSession {
                     } else {
                         RelationKind::Table
                     },
+                    indexable: matches!(kind.as_str(), "r" | "p" | "m"),
                 }
             })
             .collect())
@@ -445,6 +446,44 @@ impl PgSession {
                 data_type: r.get(1),
                 nullable: r.get(2),
                 primary_key: r.get(3),
+            })
+            .collect())
+    }
+
+    pub async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<Index>, DbError> {
+        let rows = self
+            .strings(
+                "select ic.relname::text, \
+                 array(select pg_catalog.pg_get_indexdef(i.indexrelid, k, true) \
+                       from generate_series(1, i.indnkeyatts::int) k order by k), \
+                 i.indisunique, i.indisprimary, \
+                 exists (select 1 from pg_catalog.pg_constraint con \
+                         where con.conindid = i.indexrelid and con.conrelid = c.oid), \
+                 am.amname::text, pg_catalog.pg_get_expr(i.indpred, i.indrelid, true) \
+                 from pg_catalog.pg_index i \
+                 join pg_catalog.pg_class ic on ic.oid = i.indexrelid \
+                 join pg_catalog.pg_class c on c.oid = i.indrelid \
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
+                 join pg_catalog.pg_am am on am.oid = ic.relam \
+                 where n.nspname = $1 and c.relname = $2 \
+                 order by i.indisprimary desc, ic.relname",
+                &[&schema, &relation],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let predicate: Option<String> = r.get(6);
+                Index {
+                    name: r.get(0),
+                    columns: r.get(1),
+                    unique: r.get(2),
+                    primary_key: r.get(3),
+                    constraint: r.get(4),
+                    method: Some(r.get(5)),
+                    partial: predicate.is_some(),
+                    predicate,
+                }
             })
             .collect())
     }

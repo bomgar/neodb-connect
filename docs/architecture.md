@@ -93,6 +93,15 @@ A connection session has **two database connections**: a *metadata* connection
 never waits behind a running query or an open result. Exports use a third,
 separate session.
 
+The tree loads children lazily, one level per expand (`Connections::children`):
+connection → schemas → Tables/Views groups → relations → Columns / Indexes
+folders → columns or indexes. Relation nodes carry `indexable` (tables and
+PostgreSQL materialized views), which decides whether an Indexes folder exists
+without another query. Indexes come from `pg_index` (key columns via
+`pg_get_indexdef`, constraint-backed via `pg_constraint.conindid`) and SQLite's
+`index_list` / `index_xinfo` pragmas. "Reveal in tree" (go to definition) expands
+down to the relation and selects it; its folders stay closed.
+
 A session closes when the connection is disconnected, saved, deleted, or its
 `connection.toml` changes on disk. The connection manager then notifies its
 dependants in one place (`Connections::on_closed`): the execution layer drops the

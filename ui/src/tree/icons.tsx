@@ -9,6 +9,7 @@ const PATHS: Record<string, string> = {
   table: "M2 3h12v10H2zM2 6.5h12M6 6.5V13",
   view: "M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
   column: "M5 2h6v12H5z",
+  index: "M3 3h10M3 6.5h7M3 10h4M12 6v7m-2-2 2 2 2-2",
   key: "M6 9a3 3 0 1 1 2.8-4H14v2h-1.5v2H11V7H8.8A3 3 0 0 1 6 9z",
   info: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 7v4M8 5v.5",
 };
@@ -29,8 +30,12 @@ function iconName(item: RowItem): string {
       return node.relationKind === "table" ? "table" : "view";
     case "relation":
       return node.relationKind === "table" ? "table" : "view";
+    case "folder":
+      return "folder";
     case "column":
       return node.primaryKey ? "key" : "column";
+    case "index":
+      return node.primaryKey ? "key" : "index";
     case "message":
       return "info";
   }

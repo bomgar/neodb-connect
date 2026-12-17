@@ -127,7 +127,11 @@ user still match the saved connection; after changing one of them, type the
 password to test.
 
 The tree shows each connection's SQL files and, once connected, its schemas,
-tables, views and columns. Right-click (or Shift+F10) a connection to connect,
+tables and views. Each table has a **Columns** and an **Indexes** folder (views only
+Columns; PostgreSQL materialized views both). An index shows its columns or
+expressions and whether it is the primary key, unique (or backs a unique
+constraint), its method when not `btree`, and the `WHERE` of a partial index
+(SQLite shows `partial`). Right-click (or Shift+F10) a connection to connect,
 disconnect, refresh, edit or delete it. Deleting keeps the SQL files.
 
 **Double-click a SQL file** to open it in Neovim; **New SQL file…** (context menu of

@@ -2,7 +2,7 @@
 
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
 use super::sqlite_exec::SqliteExec;
-use super::{Column, DbError, Relation, RelationKind};
+use super::{Column, DbError, Index, Relation, RelationKind};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -226,13 +226,15 @@ impl SqliteSession {
             let mut stmt = c.prepare(&sql)?;
             stmt.query_map([], |r| {
                 let kind: String = r.get(1)?;
+                let table = kind != "view";
                 Ok(Relation {
                     name: r.get(0)?,
-                    kind: if kind == "view" {
-                        RelationKind::View
-                    } else {
+                    kind: if table {
                         RelationKind::Table
+                    } else {
+                        RelationKind::View
                     },
+                    indexable: table,
                 })
             })?
             .collect()
@@ -262,6 +264,60 @@ impl SqliteSession {
                 })
             })?
             .collect()
+        })
+        .await
+    }
+
+    pub async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<Index>, DbError> {
+        let schema = quote_ident(schema);
+        let list = format!("pragma {schema}.index_list({})", quote_ident(relation));
+        self.with_conn(move |c| {
+            // name, unique, origin (`c` = CREATE INDEX, `u` = UNIQUE, `pk`), partial
+            let listed = c
+                .prepare(&list)?
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut indexes = Vec::with_capacity(listed.len());
+            for (name, unique, origin, partial) in listed {
+                let info = format!("pragma {schema}.index_xinfo({})", quote_ident(&name));
+                // Key columns only (`key` = 1); a null name is an expression.
+                let columns = c
+                    .prepare(&info)?
+                    .query_map([], |r| {
+                        Ok((r.get::<_, Option<String>>(2)?, r.get::<_, i64>(5)? != 0))
+                    })?
+                    .filter_map(|row| match row {
+                        Ok((name, true)) => {
+                            Some(Ok(name.unwrap_or_else(|| "<expression>".to_owned())))
+                        }
+                        Ok((_, false)) => None,
+                        Err(e) => Some(Err(e)),
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                indexes.push(Index {
+                    name,
+                    columns,
+                    unique,
+                    primary_key: origin == "pk",
+                    constraint: origin != "c",
+                    method: None,
+                    partial,
+                    predicate: None,
+                });
+            }
+            indexes.sort_by(|a, b| {
+                b.primary_key
+                    .cmp(&a.primary_key)
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+            Ok(indexes)
         })
         .await
     }
@@ -333,7 +389,9 @@ mod tests {
         conn.execute_batch(
             "create table users (id integer primary key, name text not null, note);
              create table \"odd \"\"name\" (x int);
-             create view active_users as select id, name from users;",
+             create view active_users as select id, name from users;
+             create table tags (a text, b text, primary key (a, b), unique (b)) without rowid;
+             create index tags_lower on tags (lower(a), b desc) where a is not null;",
         )
         .unwrap();
         path
@@ -365,15 +423,23 @@ mod tests {
             vec![
                 Relation {
                     name: "active_users".into(),
-                    kind: RelationKind::View
+                    kind: RelationKind::View,
+                    indexable: false,
                 },
                 Relation {
                     name: "odd \"name".into(),
-                    kind: RelationKind::Table
+                    kind: RelationKind::Table,
+                    indexable: true,
+                },
+                Relation {
+                    name: "tags".into(),
+                    kind: RelationKind::Table,
+                    indexable: true,
                 },
                 Relation {
                     name: "users".into(),
-                    kind: RelationKind::Table
+                    kind: RelationKind::Table,
+                    indexable: true,
                 },
             ]
         );
@@ -403,6 +469,38 @@ mod tests {
         assert_eq!(
             session.columns("main", "odd \"name").await.unwrap().len(),
             1
+        );
+        let index = |name: &str, columns: &[&str]| Index {
+            name: name.into(),
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            unique: true,
+            primary_key: false,
+            constraint: true,
+            method: None,
+            partial: false,
+            predicate: None,
+        };
+        assert_eq!(
+            session.indexes("main", "tags").await.unwrap(),
+            vec![
+                Index {
+                    primary_key: true,
+                    ..index("sqlite_autoindex_tags_1", &["a", "b"])
+                },
+                index("sqlite_autoindex_tags_2", &["b"]),
+                Index {
+                    unique: false,
+                    constraint: false,
+                    partial: true,
+                    ..index("tags_lower", &["<expression>", "b"])
+                },
+            ]
+        );
+        // An INTEGER PRIMARY KEY is the rowid: no index.
+        assert_eq!(session.indexes("main", "users").await.unwrap(), vec![]);
+        assert_eq!(
+            session.indexes("main", "active_users").await.unwrap(),
+            vec![]
         );
         session.close().await;
     }

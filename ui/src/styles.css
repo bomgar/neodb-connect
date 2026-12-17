@@ -285,6 +285,11 @@ body,
   padding-left: 8px;
   color: var(--color-muted);
   font-size: 11px;
+  /* Long details (index columns and conditions) shrink before the label. */
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tree-status {

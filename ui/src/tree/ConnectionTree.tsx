@@ -328,7 +328,11 @@ export function ConnectionTree({
                 <StatusMark row={row} />
                 <RowIcon item={row.item} />
                 <span className="tree-label">{row.label}</span>
-                {row.detail && <span className="tree-detail">{row.detail}</span>}
+                {row.detail && (
+                  <span className="tree-detail" title={row.detail}>
+                    {row.detail}
+                  </span>
+                )}
               </div>
               {pseudoRow(row)}
             </div>

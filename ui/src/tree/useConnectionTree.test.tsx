@@ -141,6 +141,9 @@ describe("useConnectionTree", () => {
     await waitFor(() => expect(result.current.rows.map((r) => r.key)).toContain(key));
     expect(result.current.selected).toBe(key);
     expect(result.current.revealing).toBe(key);
+    // The relation itself stays collapsed: its folders are not loaded.
+    expect(row(result.current.rows, key).expanded).toBe(false);
+    expect(fake.calls.map((c) => c.kind)).not.toContain("relation");
     act(() => result.current.revealDone());
     expect(result.current.revealing).toBeNull();
     expect(revealKeys({ connectionId: "c", schema: "s", relation: "v", kind: "view" })).toEqual({

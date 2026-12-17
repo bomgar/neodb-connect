@@ -2,7 +2,7 @@
 //! metadata sessions, and create/update/delete/test of connections.
 
 use querymoon_db::config::{ConnectionConfig, ConnectionId, Engine, PasswordSource};
-use querymoon_db::driver::{ConnectTarget, RelationKind, Session};
+use querymoon_db::driver::{ConnectTarget, Index, RelationKind, Session};
 use querymoon_db::secrets::{self, SecretStore};
 use querymoon_db::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,25 @@ pub enum NodeRef {
         connection_id: String,
         schema: String,
         relation: String,
+        /// Whether to offer an Indexes folder (from [`TreeNode::Relation`]).
+        #[serde(default)]
+        indexable: bool,
     },
+    #[serde(rename_all = "camelCase")]
+    Folder {
+        connection_id: String,
+        schema: String,
+        relation: String,
+        folder: FolderKind,
+    },
+}
+
+/// A folder under a relation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderKind {
+    Columns,
+    Indexes,
 }
 
 /// A child node in the tree.
@@ -68,7 +86,10 @@ pub enum NodeRef {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum TreeNode {
     #[serde(rename_all = "camelCase")]
-    SqlFolder { connection_id: String, count: usize },
+    SqlFolder {
+        connection_id: String,
+        count: usize,
+    },
     #[serde(rename_all = "camelCase")]
     SqlFile {
         connection_id: String,
@@ -95,6 +116,16 @@ pub enum TreeNode {
         schema: String,
         name: String,
         relation_kind: RelationKind,
+        /// Tables and materialized views: shows an Indexes folder.
+        indexable: bool,
+    },
+    /// Columns or Indexes of a relation, loaded when expanded.
+    #[serde(rename_all = "camelCase")]
+    Folder {
+        connection_id: String,
+        schema: String,
+        relation: String,
+        folder: FolderKind,
     },
     #[serde(rename_all = "camelCase")]
     Column {
@@ -103,8 +134,12 @@ pub enum TreeNode {
         nullable: bool,
         primary_key: bool,
     },
+    Index(Index),
     /// Informational leaf, e.g. "no tables" or a connection error.
-    Message { text: String, error: bool },
+    Message {
+        text: String,
+        error: bool,
+    },
 }
 
 /// How the stored password changes when saving a connection.
@@ -511,26 +546,22 @@ impl Connections {
                         schema: schema.clone(),
                         name: r.name,
                         relation_kind: r.kind,
+                        indexable: r.indexable,
                     })
                     .collect())
             }
             NodeRef::Relation {
-                connection_id,
-                schema,
-                relation,
-            } => {
-                let session = self.session(connection_id).await?;
-                let columns = session.columns(schema, relation).await.map_err(|e| e.0)?;
-                Ok(columns
-                    .into_iter()
-                    .map(|c| TreeNode::Column {
-                        name: c.name,
-                        data_type: c.data_type,
-                        nullable: c.nullable,
-                        primary_key: c.primary_key,
-                    })
-                    .collect())
-            }
+                connection_id: id,
+                schema: s,
+                relation: r,
+                indexable,
+            } => Ok(relation_folders(id, s, r, *indexable)),
+            NodeRef::Folder {
+                connection_id: id,
+                schema: s,
+                relation: r,
+                folder,
+            } => folder_children(&*self.session(id).await?, s, r, *folder).await,
         }
     }
 
@@ -695,6 +726,60 @@ fn same_server(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
     }
 }
 
+/// The folders under a relation: Columns, and Indexes if it can have any.
+fn relation_folders(
+    connection_id: &str,
+    schema: &str,
+    relation: &str,
+    indexable: bool,
+) -> Vec<TreeNode> {
+    let folders: &[FolderKind] = if indexable {
+        &[FolderKind::Columns, FolderKind::Indexes]
+    } else {
+        &[FolderKind::Columns]
+    };
+    folders
+        .iter()
+        .map(|&folder| TreeNode::Folder {
+            connection_id: connection_id.to_owned(),
+            schema: schema.to_owned(),
+            relation: relation.to_owned(),
+            folder,
+        })
+        .collect()
+}
+
+/// The columns or indexes of a relation.
+async fn folder_children(
+    session: &Session,
+    schema: &str,
+    relation: &str,
+    folder: FolderKind,
+) -> Result<Vec<TreeNode>, String> {
+    match folder {
+        FolderKind::Columns => {
+            let columns = session.columns(schema, relation).await.map_err(|e| e.0)?;
+            Ok(columns
+                .into_iter()
+                .map(|c| TreeNode::Column {
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    primary_key: c.primary_key,
+                })
+                .collect())
+        }
+        FolderKind::Indexes => {
+            let indexes = session.indexes(schema, relation).await.map_err(|e| e.0)?;
+            Ok(if indexes.is_empty() {
+                vec![message("no indexes")]
+            } else {
+                indexes.into_iter().map(TreeNode::Index).collect()
+            })
+        }
+    }
+}
+
 fn message(text: &str) -> TreeNode {
     TreeNode::Message {
         text: text.to_owned(),
@@ -772,6 +857,7 @@ mod tests {
         let conn = rusqlite::Connection::open(path).unwrap();
         conn.execute_batch(
             "create table users (id integer primary key, name text not null);
+             create unique index users_name on users (name);
              create view names as select name from users;",
         )
         .unwrap();
@@ -921,15 +1007,94 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(matches!(&views[..], [TreeNode::Relation { name, .. }] if name == "names"));
+        assert!(matches!(
+            &views[..],
+            [TreeNode::Relation { name, indexable: false, .. }] if name == "names"
+        ));
+        f.connections.disconnect("local").await.unwrap();
+        assert_eq!(
+            f.connections.list().await.unwrap()[0].status,
+            ConnectionStatus::Disconnected
+        );
+    }
+
+    #[tokio::test]
+    async fn relations_have_column_and_index_folders() {
+        let f = fixture();
+        add_sqlite(&f, "local");
+        let tables = f
+            .connections
+            .children(&NodeRef::Group {
+                connection_id: "local".into(),
+                schema: "main".into(),
+                relation_kind: RelationKind::Table,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            &tables[..],
+            [TreeNode::Relation {
+                indexable: true,
+                ..
+            }]
+        ));
+
+        let folder = |relation: &str, folder| TreeNode::Folder {
+            connection_id: "local".into(),
+            schema: "main".into(),
+            relation: relation.into(),
+            folder,
+        };
+        let relation = |relation: &str, indexable| NodeRef::Relation {
+            connection_id: "local".into(),
+            schema: "main".into(),
+            relation: relation.into(),
+            indexable,
+        };
+        assert_eq!(
+            f.connections
+                .children(&relation("users", true))
+                .await
+                .unwrap(),
+            vec![
+                folder("users", FolderKind::Columns),
+                folder("users", FolderKind::Indexes)
+            ]
+        );
+        assert_eq!(
+            f.connections
+                .children(&relation("names", false))
+                .await
+                .unwrap(),
+            vec![folder("names", FolderKind::Columns)]
+        );
+
+        let folder_ref = |relation: &str, folder| NodeRef::Folder {
+            connection_id: "local".into(),
+            schema: "main".into(),
+            relation: relation.into(),
+            folder,
+        };
+        let indexes = f
+            .connections
+            .children(&folder_ref("users", FolderKind::Indexes))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&indexes[..], [TreeNode::Index(i)] if i.name == "users_name" && i.unique && i.columns == ["name"]),
+            "{indexes:?}"
+        );
+        assert_eq!(
+            f.connections
+                .children(&folder_ref("names", FolderKind::Indexes))
+                .await
+                .unwrap(),
+            vec![message("no indexes")]
+        );
 
         let columns = f
             .connections
-            .children(&NodeRef::Relation {
-                connection_id: "local".into(),
-                schema: "main".into(),
-                relation: "users".into(),
-            })
+            .children(&folder_ref("users", FolderKind::Columns))
             .await
             .unwrap();
         assert_eq!(
@@ -940,12 +1105,6 @@ mod tests {
                 nullable: true,
                 primary_key: true
             }
-        );
-
-        f.connections.disconnect("local").await.unwrap();
-        assert_eq!(
-            f.connections.list().await.unwrap()[0].status,
-            ConnectionStatus::Disconnected
         );
     }
 
@@ -1296,6 +1455,42 @@ mod tests {
                 relation_kind: RelationKind::View
             }
         );
+        let node: NodeRef = serde_json::from_str(
+            r#"{"kind":"relation","connectionId":"a","schema":"s","relation":"t"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            node,
+            NodeRef::Relation {
+                indexable: false,
+                ..
+            }
+        ));
+        let node: NodeRef = serde_json::from_str(
+            r#"{"kind":"folder","connectionId":"a","schema":"s","relation":"t","folder":"indexes"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            node,
+            NodeRef::Folder {
+                folder: FolderKind::Indexes,
+                ..
+            }
+        ));
+        let json = serde_json::to_value(TreeNode::Index(Index {
+            name: "i".into(),
+            columns: vec!["a".into()],
+            unique: true,
+            primary_key: false,
+            constraint: false,
+            method: Some("gin".into()),
+            partial: false,
+            predicate: None,
+        }))
+        .unwrap();
+        assert_eq!(json["kind"], "index");
+        assert_eq!(json["primaryKey"], false);
+        assert_eq!(json["method"], "gin");
         let json = serde_json::to_value(TreeNode::SqlFolder {
             connection_id: "a".into(),
             count: 2,

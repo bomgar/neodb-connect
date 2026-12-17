@@ -44,8 +44,10 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
 - PostgreSQL and SQLite connections, created and edited in a dialog or by hand
   (`connections/<id>/connection.toml`); passwords in the OS keychain or an
   environment variable.
-- Tree: connection → schemas → tables/views → columns, next to the connection's
-  SQL files. Changes on disk appear immediately.
+- Tree: connection → schemas → tables/views → Columns / Indexes folders, next to
+  the connection's SQL files. Indexes show their columns or expressions and
+  markers (primary key, unique, method, partial `WHERE`); views have only Columns
+  (PostgreSQL materialized views also Indexes). Changes on disk appear immediately.
 - Open SQL files from the tree; the tree follows the active buffer; new SQL files
   per connection.
 - Default schema per PostgreSQL connection, chosen in the tree.

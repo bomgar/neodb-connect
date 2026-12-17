@@ -65,6 +65,9 @@ pub enum RelationKind {
 pub struct Relation {
     pub name: String,
     pub kind: RelationKind,
+    /// Whether it can have indexes: tables (not foreign ones) and PostgreSQL
+    /// materialized views (which are listed as views).
+    pub indexable: bool,
 }
 
 /// A column of a table or view.
@@ -75,6 +78,28 @@ pub struct Column {
     pub data_type: String,
     pub nullable: bool,
     pub primary_key: bool,
+}
+
+/// An index of a table (or materialized view).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // One flag per marker shown in the tree.
+pub struct Index {
+    pub name: String,
+    /// Key columns in index order; expressions as text (PostgreSQL) or
+    /// `<expression>` (SQLite does not report them).
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary_key: bool,
+    /// Created by a constraint (`UNIQUE`, `PRIMARY KEY`, `EXCLUDE`) rather than
+    /// `CREATE INDEX`; SQLite's automatic indexes.
+    pub constraint: bool,
+    /// Access method (`btree`, `gin`, ...); `None` where there is no choice (SQLite).
+    pub method: Option<String>,
+    /// Partial index: it has a `WHERE` clause.
+    pub partial: bool,
+    /// The `WHERE` condition of a partial index, when the engine reports it.
+    pub predicate: Option<String>,
 }
 
 /// An open connection to a database.
@@ -147,6 +172,19 @@ impl Session {
         match self {
             Self::Postgres(s) => s.columns(schema, relation).await,
             Self::Sqlite(s) => s.columns(schema, relation).await,
+        }
+    }
+
+    /// Indexes of a table or materialized view: the primary key first, then by
+    /// name. Empty for relations without indexes (views).
+    ///
+    /// # Errors
+    ///
+    /// The query failed.
+    pub async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<Index>, DbError> {
+        match self {
+            Self::Postgres(s) => s.indexes(schema, relation).await,
+            Self::Sqlite(s) => s.indexes(schema, relation).await,
         }
     }
 
@@ -375,7 +413,21 @@ mod tests {
         let relation = Relation {
             name: "v".into(),
             kind: RelationKind::View,
+            indexable: true,
         };
-        assert_eq!(serde_json::to_value(&relation).unwrap()["kind"], "view");
+        let json = serde_json::to_value(&relation).unwrap();
+        assert_eq!(json["kind"], "view");
+        assert_eq!(json["indexable"], true);
+        let index = Index {
+            name: "i".into(),
+            columns: vec!["a".into()],
+            unique: true,
+            primary_key: false,
+            constraint: false,
+            method: None,
+            partial: false,
+            predicate: None,
+        };
+        assert_eq!(serde_json::to_value(&index).unwrap()["primaryKey"], false);
     }
 }

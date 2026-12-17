@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TreeNode } from "../backend";
+import type { IndexInfo, TreeNode } from "../backend";
 import { defaultChildren, summary } from "../test/treeBackend";
 import {
   type ChildState,
@@ -7,6 +7,7 @@ import {
   connectionKey,
   detailOf,
   flatten,
+  indexDetail,
   isWithin,
   labelOf,
   refOf,
@@ -17,10 +18,34 @@ const nodes: TreeNode[] = [
   { kind: "sqlFile", connectionId: "a", name: "q.sql", path: "/q.sql" },
   { kind: "schema", connectionId: "a", name: "public", isDefault: false },
   { kind: "group", connectionId: "a", schema: "public", relationKind: "view", count: 3 },
-  { kind: "relation", connectionId: "a", schema: "public", name: "users", relationKind: "table" },
+  {
+    kind: "relation",
+    connectionId: "a",
+    schema: "public",
+    name: "users",
+    relationKind: "table",
+    indexable: true,
+  },
+  { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "columns" },
+  { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "indexes" },
   { kind: "column", name: "id", dataType: "int", nullable: false, primaryKey: true },
+  { kind: "index", ...index() },
   { kind: "message", text: "nothing here", error: false },
 ];
+
+function index(overrides: Partial<IndexInfo> = {}): IndexInfo {
+  return {
+    name: "users_pkey",
+    columns: ["id"],
+    unique: true,
+    primaryKey: true,
+    constraint: true,
+    method: "btree",
+    partial: false,
+    predicate: null,
+    ...overrides,
+  };
+}
 
 describe("tree model", () => {
   it("builds unique keys per node kind", () => {
@@ -31,8 +56,11 @@ describe("tree model", () => {
       "c:a/s:public",
       "c:a/g:view",
       "c:a/r:users",
+      "c:a/d:columns",
+      "c:a/d:indexes",
       "c:a/col:id",
-      "c:a/m:6",
+      "c:a/i:users_pkey",
+      "c:a/m:9",
     ]);
     expect(connectionKey("a")).toBe("c:a");
   });
@@ -43,7 +71,10 @@ describe("tree model", () => {
       null,
       { kind: "schema", connectionId: "a", schema: "public" },
       { kind: "group", connectionId: "a", schema: "public", relationKind: "view" },
-      { kind: "relation", connectionId: "a", schema: "public", relation: "users" },
+      { kind: "relation", connectionId: "a", schema: "public", relation: "users", indexable: true },
+      { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "columns" },
+      { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "indexes" },
+      null,
       null,
       null,
     ]);
@@ -56,16 +87,47 @@ describe("tree model", () => {
       "public",
       "Views",
       "users",
+      "Columns",
+      "Indexes",
       "id",
+      "users_pkey",
       "nothing here",
     ]);
     expect(
       labelOf({ kind: "group", connectionId: "a", schema: "s", relationKind: "table", count: 1 }),
     ).toBe("Tables");
-    expect(nodes.map(detailOf)).toEqual(["2", null, null, "3", null, "int not null", null]);
+    expect(nodes.map(detailOf)).toEqual([
+      "2",
+      null,
+      null,
+      "3",
+      null,
+      null,
+      null,
+      "int not null",
+      "id · primary key",
+      null,
+    ]);
     expect(
       detailOf({ kind: "column", name: "x", dataType: "text", nullable: true, primaryKey: false }),
     ).toBe("text");
+  });
+
+  it("describes indexes by columns and markers", () => {
+    const plain = { primaryKey: false, unique: false, constraint: false };
+    expect(indexDetail(index({ ...plain, columns: ["a", "b"] }))).toBe("a, b");
+    expect(indexDetail(index({ ...plain, unique: true }))).toBe("id · unique");
+    expect(indexDetail(index({ ...plain, unique: true, constraint: true }))).toBe(
+      "id · unique constraint",
+    );
+    expect(
+      indexDetail(
+        index({ ...plain, method: "gin", partial: true, predicate: "deleted_at IS NULL" }),
+      ),
+    ).toBe("id · gin · where deleted_at IS NULL");
+    expect(indexDetail(index({ ...plain, method: null, partial: true, columns: [] }))).toBe(
+      "partial",
+    );
   });
 
   it("checks key ancestry", () => {

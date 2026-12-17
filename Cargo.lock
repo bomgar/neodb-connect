@@ -3196,6 +3196,7 @@ dependencies = [
  "querymoon-lsp",
  "querymoon-nvim",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tauri",

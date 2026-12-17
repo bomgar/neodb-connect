@@ -24,6 +24,10 @@ their config, plugins and muscle memory.
 - On startup the app plugin replaces start screens (snacks dashboard, alpha,
   dashboard-nvim, mini.starter) with an empty buffer: files are opened from the
   tree (added 2026-12-17).
+- Neovim's `PATH` is the inherited one plus nvim's own directory and the
+  well-known install locations (Homebrew, MacPorts, Nix, `~/.local/bin`,
+  `~/.cargo/bin`, ...), de-duplicated, so plugins find user tools when the app is
+  started from Finder (added 2026-12-17, #49).
 
 ## Consequences
 

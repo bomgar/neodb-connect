@@ -34,10 +34,14 @@ result panel").
 
 1. Read `config.toml` once (missing → defaults, invalid → defaults plus a visible
    problem) and resolve the working directory.
-2. Create a private runtime directory (`$XDG_RUNTIME_DIR/querymoon-<pid>/`, mode
-   0700), write the embedded Lua runtime into it and start the language server on
-   a Unix socket there. Stale directories of dead processes are removed.
-3. Spawn Neovim with the working directory as cwd. `--cmd` sets
+2. Create a private runtime directory (`$XDG_RUNTIME_DIR/querymoon-<random>/`, else
+   the temp dir; created exclusively with an unpredictable name, mode 0700, owner
+   and mode verified), write the embedded Lua runtime into it and start the
+   language server on a Unix socket there. Stale directories of our own dead
+   processes are removed; other users' entries are never touched.
+3. Spawn Neovim with the working directory as cwd and a `PATH` that extends the
+   inherited one with nvim's directory and well-known install locations (macOS GUI
+   apps inherit a minimal `PATH`). `--cmd` sets
    `vim.g.querymoon = true` and prepends the runtime to `runtimepath` before the
    user config runs; socket and runtime paths are passed as environment variables,
    never spliced into commands.
@@ -148,7 +152,7 @@ The plugin reads Neovim highlight groups (`Normal`, `NormalFloat`, `Comment`,
 | Config (read once at startup) | `$XDG_CONFIG_HOME/querymoon/config.toml` |
 | Working directory (connections, SQL files) | `working_dir`, default `$XDG_DATA_HOME/querymoon`; `QUERYMOON_WORKING_DIR` overrides it for one run |
 | Remembered UI settings (copy format, header) | `$XDG_STATE_HOME/querymoon/state.toml` |
-| Runtime (LSP socket, Lua runtime) | `$XDG_RUNTIME_DIR/querymoon-<pid>/` |
+| Runtime (LSP socket, Lua runtime) | `$XDG_RUNTIME_DIR/querymoon-<random>/` |
 | Secrets | OS keychain (service `querymoon`, account = connection directory) or an env var |
 | Webview data | `$XDG_DATA_HOME/dev.querymoon.app` |
 

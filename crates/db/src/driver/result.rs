@@ -28,37 +28,64 @@ pub struct ResultColumn {
 /// no precision is lost on the way to the UI.
 pub type Cell = Option<String>;
 
-/// Cells longer than this many characters are cut (the grid is for looking, not
-/// for transferring huge values).
+/// Cells longer than this many characters are cut when values are
+/// [`CellValues::Clipped`] (the grid is for looking, not for transferring huge
+/// values).
 pub const MAX_CELL_CHARS: usize = 10_000;
 
 /// Largest allowed page size.
 pub const MAX_PAGE_SIZE: usize = 10_000;
 
-/// Cuts `text` to [`MAX_CELL_CHARS`] characters, marking the cut with `…`.
-#[must_use]
-pub fn clip(mut text: String) -> String {
-    if let Some((index, _)) = text.char_indices().nth(MAX_CELL_CHARS) {
-        text.truncate(index);
-        text.push('…');
-    }
-    text
+/// At most this many rows of a data-modifying statement's result (`INSERT ...
+/// RETURNING`) are kept. The statement always runs to completion (so autocommit
+/// commits it and its locks are released); further rows are counted in
+/// [`Page::rows_dropped`].
+pub const MAX_MODIFYING_ROWS: usize = MAX_PAGE_SIZE;
+
+/// Whether long cell values are cut. The grid shows clipped values; export
+/// writes them in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CellValues {
+    /// Text is cut to [`MAX_CELL_CHARS`] characters, bytes to half as many, the
+    /// cut marked with `…`.
+    #[default]
+    Clipped,
+    /// Values as the database delivers them.
+    Full,
 }
 
-/// Formats bytes like PostgreSQL's `bytea` hex output (`\x0aff`), clipped.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let shown = &bytes[..bytes.len().min(MAX_CELL_CHARS / 2)];
-    let mut text = String::with_capacity(2 + shown.len() * 2);
-    text.push_str("\\x");
-    for b in shown {
-        let _ = write!(text, "{b:02x}");
+impl CellValues {
+    /// `text`, cut to [`MAX_CELL_CHARS`] characters (marked with `…`) when clipped.
+    #[must_use]
+    pub fn text(self, mut text: String) -> String {
+        if self == Self::Clipped
+            && let Some((index, _)) = text.char_indices().nth(MAX_CELL_CHARS)
+        {
+            text.truncate(index);
+            text.push('…');
+        }
+        text
     }
-    if shown.len() < bytes.len() {
-        text.push('…');
+
+    /// Formats bytes like PostgreSQL's `bytea` hex output (`\x0aff`), cut when
+    /// clipped.
+    #[must_use]
+    pub fn hex(self, bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        let shown = match self {
+            Self::Clipped => &bytes[..bytes.len().min(MAX_CELL_CHARS / 2)],
+            Self::Full => bytes,
+        };
+        let mut text = String::with_capacity(2 + shown.len() * 2);
+        text.push_str("\\x");
+        for b in shown {
+            let _ = write!(text, "{b:02x}");
+        }
+        if shown.len() < bytes.len() {
+            text.push('…');
+        }
+        text
     }
-    text
 }
 
 /// A page of rows; `more` says whether further rows can be fetched.
@@ -67,6 +94,23 @@ pub fn hex(bytes: &[u8]) -> String {
 pub struct Page {
     pub rows: Vec<Vec<Cell>>,
     pub more: bool,
+    /// Rows the statement returned beyond the kept ones, which were read and
+    /// dropped. Only data-modifying statements have them (they always run to
+    /// completion, see [`MAX_MODIFYING_ROWS`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows_dropped: Option<u64>,
+}
+
+impl Page {
+    /// A page without dropped rows.
+    #[must_use]
+    pub fn new(rows: Vec<Vec<Cell>>, more: bool) -> Self {
+        Self {
+            rows,
+            more,
+            rows_dropped: None,
+        }
+    }
 }
 
 /// What executing one statement produced.
@@ -172,23 +216,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clip_keeps_short_and_cuts_long_text() {
-        assert_eq!(clip("abc".into()), "abc");
+    fn clipped_text_is_cut_full_text_is_not() {
+        let clipped = CellValues::Clipped;
+        assert_eq!(clipped.text("abc".into()), "abc");
         let long = "ä".repeat(MAX_CELL_CHARS + 5);
-        let clipped = clip(long);
-        assert_eq!(clipped.chars().count(), MAX_CELL_CHARS + 1);
-        assert!(clipped.ends_with('…'));
-        assert_eq!(clip("x".repeat(MAX_CELL_CHARS)).len(), MAX_CELL_CHARS);
+        let cut = clipped.text(long.clone());
+        assert_eq!(cut.chars().count(), MAX_CELL_CHARS + 1);
+        assert!(cut.ends_with('…'));
+        assert_eq!(
+            clipped.text("x".repeat(MAX_CELL_CHARS)).len(),
+            MAX_CELL_CHARS
+        );
+        assert_eq!(CellValues::Full.text(long.clone()), long);
+        assert_eq!(CellValues::default(), CellValues::Clipped);
     }
 
     #[test]
     fn hex_formats_and_clips() {
-        assert_eq!(hex(&[0x0a, 0xff]), "\\x0aff");
-        assert_eq!(hex(&[]), "\\x");
+        assert_eq!(CellValues::Clipped.hex(&[0x0a, 0xff]), "\\x0aff");
+        assert_eq!(CellValues::Full.hex(&[]), "\\x");
         let big = vec![1u8; MAX_CELL_CHARS];
-        let text = hex(&big);
+        let text = CellValues::Clipped.hex(&big);
         assert!(text.ends_with('…'));
         assert_eq!(text.len(), 2 + MAX_CELL_CHARS + '…'.len_utf8());
+        let full = CellValues::Full.hex(&big);
+        assert_eq!(full.len(), 2 + 2 * MAX_CELL_CHARS);
+        assert!(!full.ends_with('…'));
     }
 
     #[test]
@@ -222,13 +275,16 @@ mod tests {
                 data_type: "int4".into(),
                 kind: ColumnKind::Number,
             }],
-            page: Page {
-                rows: vec![vec![Some("1".into()), None]],
-                more: true,
-            },
+            page: Page::new(vec![vec![Some("1".into()), None]], true),
         };
         let json = serde_json::to_value(&rows).unwrap();
         assert_eq!(json["type"], "rows");
+        assert!(json["page"].get("rowsDropped").is_none());
+        let dropped = Page {
+            rows_dropped: Some(3),
+            ..Page::new(vec![], false)
+        };
+        assert_eq!(serde_json::to_value(&dropped).unwrap()["rowsDropped"], 3);
         assert_eq!(json["columns"][0]["dataType"], "int4");
         assert_eq!(json["page"]["rows"][0][1], serde_json::Value::Null);
     }

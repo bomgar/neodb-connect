@@ -279,10 +279,13 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   then `y`, `Ctrl+C` or the toolbar's Copy. Rows and columns are copied in the
   toolbar's format (TSV pastes into spreadsheets; CSV; JSON Lines) with or without a
   header row; a single cell copies just its value. The choice is remembered
-  (`~/.local/state/querymoon/state.toml`); the defaults are in `[results]`.
+  (`~/.local/state/querymoon/state.toml`); the defaults are in `[results]`. Copy
+  uses the values the grid shows, which are cut after 10 000 characters (binary
+  after 5 000 bytes) and end in `…`; export them to get them in full.
 - **Export:** the toolbar's CSV / TSV / JSON buttons ask for a file, run the
-  statement again and stream all rows into it (results of any size; progress and
-  Cancel in the toolbar). JSON is JSON Lines: one compact object per row.
+  statement again and stream all rows into it (results of any size, values never
+  cut; progress and Cancel in the toolbar). JSON is JSON Lines: one compact object
+  per row.
 - **Errors** are shown in the panel and as a diagnostic on the failing statement,
   at the position the database reports. It stays until you edit that statement or
   run again.
@@ -295,7 +298,10 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   and pages never overlap or skip rows. A partly read result keeps its query open
   (in PostgreSQL: its snapshot and read locks) until you scroll to the end, run
   another statement on that connection, or leave it for a minute
-  (`idle_close_secs`). The loaded rows stay visible after that.
+  (`idle_close_secs`). The loaded rows stay visible after that. Statements that
+  change data (`INSERT`/`UPDATE`/`DELETE`/`MERGE` … `RETURNING`) are never left
+  open: they run to the end and commit at once; at most 10 000 of their returned
+  rows are kept, the status line says how many more there were.
 
 ## License
 

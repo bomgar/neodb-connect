@@ -82,7 +82,10 @@ separate session.
 4. The first page of a result arrives at once; more pages are fetched on scroll.
    PostgreSQL uses the simple query protocol with client backpressure (values
    arrive as text), SQLite keeps the open statement on a worker thread. Results
-   left idle are closed after a minute.
+   left idle are closed after a minute. Data-modifying statements (`... RETURNING`)
+   are read to the end at once (at most 10 000 rows kept, the rest counted), so
+   they commit and release their locks. Cells are cut for the grid; export asks
+   for full values.
 5. Progress is reported with `$/progress`; failures become diagnostics on the
    failed statement and are shown in the panel. Cancel is repeated until the run
    stops.
@@ -108,8 +111,8 @@ virtualized table. Sorting, copy and export are backend operations:
 
 - **Sort** re-runs the statement wrapped as
   `select * from (<sql>) as querymoon_sorted order by <n>`.
-- **Copy** formats the selection with the same Rust writers as export and puts it
-  on the clipboard.
+- **Copy** formats the selection (the loaded rows, with the grid's clipped values)
+  with the same Rust writers as export and puts it on the clipboard.
 - **Export** asks for a file (backend dialog), re-runs the statement on its own
   session and streams pages into `<file>.partial`, renamed when complete.
 

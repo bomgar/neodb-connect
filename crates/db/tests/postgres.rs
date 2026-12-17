@@ -6,8 +6,8 @@
 
 use querymoon_db::config::{PasswordSource, PostgresConfig, SslMode};
 use querymoon_db::driver::{
-    Column, ColumnKind, ConnectTarget, Outcome, Page, Relation, RelationKind, ResultColumn,
-    Session, test_connection,
+    CellValues, Column, ColumnKind, ConnectTarget, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, Outcome,
+    Page, Relation, RelationKind, ResultColumn, Session, test_connection,
 };
 use std::str::FromStr;
 use std::time::Duration;
@@ -281,6 +281,118 @@ async fn pages_through_large_results() {
     assert_eq!(third.rows.len(), 200);
     assert!(!third.more);
     assert!(session.fetch(500).await.is_err());
+}
+
+#[tokio::test]
+async fn long_values_are_clipped_for_the_grid_and_full_on_request() {
+    let session = require_session!();
+    let sql = "select repeat('x', 20000), decode(repeat('ab', 8000), 'hex')";
+    let (_, page) = rows(session.execute(sql, 10).await.unwrap());
+    let text = page.rows[0][0].as_deref().unwrap();
+    assert_eq!(text.chars().count(), MAX_CELL_CHARS + 1);
+    assert!(text.ends_with('…'));
+    let bytes = page.rows[0][1].as_deref().unwrap();
+    assert!(bytes.ends_with('…'));
+
+    let (_, page) = rows(
+        session
+            .execute_with(sql, 10, CellValues::Full)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        page.rows[0][0].as_deref(),
+        Some("x".repeat(20_000).as_str())
+    );
+    let full = format!("\\x{}", "ab".repeat(8000));
+    assert_eq!(page.rows[0][1].as_deref(), Some(full.as_str()));
+
+    // Later pages follow the choice made at execution.
+    let (_, first) = rows(
+        session
+            .execute_with(
+                "select repeat('y', 12000) from generate_series(1, 3)",
+                1,
+                CellValues::Full,
+            )
+            .await
+            .unwrap(),
+    );
+    assert!(first.more);
+    let next = session.fetch(5).await.unwrap();
+    assert_eq!(next.rows.len(), 2);
+    assert!(
+        next.rows
+            .iter()
+            .all(|r| r[0].as_deref().unwrap().len() == 12_000)
+    );
+}
+
+#[tokio::test]
+async fn data_modifying_statements_run_to_completion() {
+    let session = require_session!();
+    let schema = format!("querymoon_dml_{}", std::process::id());
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.t (n int)"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    let rows_total = MAX_MODIFYING_ROWS + 5;
+    // More rows than one page: the statement still ends (and commits) at once.
+    let (_, page) = rows(
+        session
+            .execute(
+                &format!(
+                    "insert into {schema}.t select generate_series(1, {rows_total}) returning n"
+                ),
+                10,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(page.rows.len(), MAX_MODIFYING_ROWS);
+    assert!(!page.more);
+    assert_eq!(page.rows_dropped, Some(5));
+    assert!(session.fetch(10).await.is_err(), "no result stays open");
+    // Visible to another connection, so committed and not locked.
+    let other = connect().await.unwrap();
+    let (_, count) = rows(
+        other
+            .execute(&format!("select count(*) from {schema}.t"), 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        cells(&count.rows[0]),
+        [Some(rows_total.to_string().as_str())]
+    );
+
+    // A data-modifying CTE as well; a small result keeps all rows.
+    let (_, page) = rows(
+        session
+            .execute(
+                &format!(
+                    "with d as (delete from {schema}.t where n <= 20 returning n) select n from d"
+                ),
+                10,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(page.rows.len(), 20);
+    assert_eq!(page.rows_dropped, None);
+    assert!(!page.more);
+    other
+        .execute(&format!("update {schema}.t set n = n where n = 21"), 10)
+        .await
+        .unwrap();
+    other.close().await;
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

@@ -11,8 +11,8 @@ mod sqlite;
 mod sqlite_exec;
 
 pub use result::{
-    Cell, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_PAGE_SIZE, Outcome, Page, Problem,
-    ResultColumn, Severity, command_of, page_size,
+    Cell, CellValues, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, MAX_PAGE_SIZE,
+    Outcome, Page, Problem, ResultColumn, Severity, command_of, page_size,
 };
 
 use crate::config::PostgresConfig;
@@ -165,14 +165,36 @@ impl Session {
     /// open result. Statements autocommit unless the SQL itself opens a
     /// transaction.
     ///
+    /// Values are [`CellValues::Clipped`] (for the grid); see
+    /// [`execute_with`](Self::execute_with).
+    ///
     /// # Errors
     ///
     /// The statement failed; the error may point at a position in `sql`.
     pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+        self.execute_with(sql, page_size, CellValues::Clipped).await
+    }
+
+    /// Like [`execute`](Self::execute), with a choice of whether long values are
+    /// cut; pages fetched from the result follow the same choice.
+    ///
+    /// A data-modifying statement (`INSERT ... RETURNING` and the like) is never
+    /// left open: it runs to completion, at most [`MAX_MODIFYING_ROWS`] of its rows
+    /// are kept and the rest are counted in [`Page::rows_dropped`].
+    ///
+    /// # Errors
+    ///
+    /// The statement failed; the error may point at a position in `sql`.
+    pub async fn execute_with(
+        &self,
+        sql: &str,
+        page_size: usize,
+        values: CellValues,
+    ) -> Result<Outcome, ExecError> {
         let page_size = result::page_size(page_size);
         match self {
-            Self::Postgres(s) => s.execute(sql, page_size).await,
-            Self::Sqlite(s) => s.execute(sql, page_size).await,
+            Self::Postgres(s) => s.execute(sql, page_size, values).await,
+            Self::Sqlite(s) => s.execute(sql, page_size, values).await,
         }
     }
 

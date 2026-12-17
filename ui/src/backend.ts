@@ -337,8 +337,11 @@ export type ResultColumn = { name: string; dataType: string; kind: ColumnKind };
 /** A cell as the database formats it; `null` is SQL NULL. */
 export type Cell = string | null;
 
-/** Mirrors `driver::Page`. */
-export type Page = { rows: Cell[][]; more: boolean };
+/**
+ * Mirrors `driver::Page`. `rowsDropped`: rows a data-modifying statement
+ * returned beyond the kept ones (it ran to completion; they were not kept).
+ */
+export type Page = { rows: Cell[][]; more: boolean; rowsDropped?: number };
 
 /** Mirrors `driver::Outcome`. */
 export type Outcome =

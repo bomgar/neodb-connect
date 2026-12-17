@@ -89,10 +89,28 @@ describe("results reducer", () => {
       columns: [NUMBER_COLUMN],
       rows: numberRows(1, 3),
       more: true,
+      rowsDropped: null,
       resultId: 9,
       elapsedMs: 12,
     });
     expect(done.statements[1]).toMatchObject({ command: "UPDATE", rowsAffected: 2 });
+  });
+
+  it("keeps the count of rows a data-modifying statement did not keep", () => {
+    const returning: QueryEvent = {
+      ...rowsFinished,
+      result: {
+        type: "ok",
+        outcome: {
+          type: "rows",
+          columns: [NUMBER_COLUMN],
+          page: { rows: numberRows(1, 3), more: false, rowsDropped: 7 },
+        },
+        resultId: null,
+      },
+    };
+    const state = apply(started, returning);
+    expect(run(state).statements[0]).toMatchObject({ rowsDropped: 7, more: false });
   });
 
   it("keeps the failed statement in view", () => {
@@ -316,6 +334,7 @@ function statement(overrides: Partial<StatementState>): StatementState {
     columns: null,
     rows: [],
     more: false,
+    rowsDropped: null,
     resultId: null,
     loadingMore: false,
     message: null,
@@ -345,6 +364,9 @@ describe("formatting", () => {
     expect(
       summarize(statement({ columns: [NUMBER_COLUMN], rows: numberRows(1, 1500), more: true })),
     ).toBe("1,500 rows loaded, more available · 5 ms");
+    expect(
+      summarize(statement({ columns: [NUMBER_COLUMN], rows: numberRows(1, 2), rowsDropped: 1500 })),
+    ).toBe("2 rows shown, 1,500 more returned but not kept · 5 ms");
     expect(summarize(statement({ command: "DELETE", rowsAffected: 3 }))).toBe(
       "DELETE: 3 rows affected · 5 ms",
     );

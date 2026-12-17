@@ -1,6 +1,6 @@
 //! SQLite sessions via `rusqlite` (bundled SQLite), run on blocking threads.
 
-use super::result::{ExecError, Outcome, Page, Problem, Severity};
+use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
 use super::sqlite_exec::SqliteExec;
 use super::{Column, DbError, Relation, RelationKind};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
@@ -288,11 +288,16 @@ impl SqliteSession {
         self.ensure_exec(&mut *self.exec.lock().await).await
     }
 
-    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+    pub async fn execute(
+        &self,
+        sql: &str,
+        page_size: usize,
+        values: CellValues,
+    ) -> Result<Outcome, ExecError> {
         let mut exec = self.exec.lock().await;
         self.ensure_exec(&mut exec).await?;
         match exec.as_ref() {
-            Some(exec) => exec.execute(sql, page_size).await,
+            Some(exec) => exec.execute(sql, page_size, values).await,
             None => Err(ExecError::new("no execution connection")),
         }
     }

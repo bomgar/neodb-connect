@@ -19,3 +19,7 @@ A query tool needs predictable transaction behaviour and reliable cancellation.
 ## Consequences
 
 - No transaction UI yet (#16).
+
+2026-12-17 (#42): a data-modifying statement with a result (`... RETURNING`) runs
+to completion before it returns, so autocommit commits it at once and no locks
+stay held by an open result; rows beyond 10 000 are dropped and counted (ADR 0011).

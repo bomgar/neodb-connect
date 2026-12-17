@@ -4,7 +4,7 @@
 
 use crate::execution::Sessions;
 use querymoon_db::config::ConnectionId;
-use querymoon_db::driver::{Canceller, MAX_PAGE_SIZE, Outcome};
+use querymoon_db::driver::{Canceller, CellValues, MAX_PAGE_SIZE, Outcome};
 use querymoon_db::export::{Format, RowWriter};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -157,7 +157,7 @@ impl Exports {
                 return Err("cancelled".to_owned());
             }
             let Outcome::Rows { columns, page } = session
-                .execute(&request.sql, MAX_PAGE_SIZE)
+                .execute_with(&request.sql, MAX_PAGE_SIZE, CellValues::Full)
                 .await
                 .map_err(|e| e.message)?
             else {
@@ -310,6 +310,22 @@ mod tests {
         req.path = dir.path().join("out.tsv");
         exports.export(2, &req, |_| {}).await.unwrap();
         assert_eq!(std::fs::read_to_string(&req.path).unwrap(), "1\n2\n");
+    }
+
+    #[tokio::test]
+    async fn exports_long_values_in_full() {
+        let (dir, exports) = setup();
+        let mut req = request(
+            dir.path(),
+            "db",
+            "select printf('%.*c', 20000, 'x'), zeroblob(8000)",
+            Format::Tsv,
+        );
+        req.header = false;
+        exports.export(1, &req, |_| {}).await.unwrap();
+        let text = std::fs::read_to_string(&req.path).unwrap();
+        let expected = format!("{}\t\\x{}\n", "x".repeat(20_000), "00".repeat(8000));
+        assert!(text == expected, "exported {} bytes", text.len());
     }
 
     #[tokio::test]

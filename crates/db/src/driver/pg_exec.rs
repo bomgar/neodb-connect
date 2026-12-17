@@ -10,8 +10,10 @@
 use super::DbError;
 use super::postgres::describe;
 use super::result::{
-    Cell, ColumnKind, ExecError, Outcome, Page, ResultColumn, clip, command_of, counts_rows,
+    Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
+    command_of, counts_rows,
 };
+use crate::split::{Dialect, modifies_data};
 use futures_util::StreamExt;
 use std::pin::Pin;
 use tokio_postgres::error::ErrorPosition;
@@ -73,6 +75,7 @@ pub(super) async fn cancel(token: &CancelToken) {
 struct OpenResult {
     stream: Pin<Box<SimpleQueryStream>>,
     kinds: Vec<ColumnKind>,
+    values: CellValues,
     /// A row read ahead to learn whether there are more.
     pending: Option<Vec<Cell>>,
 }
@@ -84,7 +87,7 @@ pub struct PgExec {
     open: Option<OpenResult>,
 }
 
-fn cells(row: &SimpleQueryRow, kinds: &[ColumnKind]) -> Vec<Cell> {
+fn cells(row: &SimpleQueryRow, kinds: &[ColumnKind], values: CellValues) -> Vec<Cell> {
     (0..row.len())
         .map(|i| {
             row.get(i).map(|value| match kinds.get(i) {
@@ -93,7 +96,7 @@ fn cells(row: &SimpleQueryRow, kinds: &[ColumnKind]) -> Vec<Cell> {
                     "f" => "false".to_owned(),
                     other => other.to_owned(),
                 },
-                _ => clip(value.to_owned()),
+                _ => values.text(value.to_owned()),
             })
         })
         .collect()
@@ -127,7 +130,12 @@ impl PgExec {
     }
 
     /// Executes one statement and returns its outcome with the first page.
-    pub async fn execute(&mut self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+    pub async fn execute(
+        &mut self,
+        sql: &str,
+        page_size: usize,
+        values: CellValues,
+    ) -> Result<Outcome, ExecError> {
         self.close_open().await;
         // Preparing gives the column types (the simple protocol only has names)
         // and reports syntax errors before anything runs.
@@ -163,11 +171,18 @@ impl PgExec {
                     let mut open = OpenResult {
                         stream,
                         kinds: described.iter().map(|c| c.kind).collect(),
+                        values,
                         pending: None,
                     };
-                    let page = Self::read_page(&mut open, page_size)
-                        .await
-                        .map_err(|e| ExecError::new(e.0))?;
+                    // A data-modifying statement is not left open: until it ends,
+                    // autocommit would not commit it and its locks would stay held.
+                    let page = if modifies_data(sql, Dialect::Postgres) {
+                        Self::read_to_end(&mut open, sql).await?
+                    } else {
+                        Self::read_page(&mut open, page_size)
+                            .await
+                            .map_err(|e| ExecError::new(e.0))?
+                    };
                     if page.more {
                         self.open = Some(open);
                     }
@@ -205,18 +220,40 @@ impl PgExec {
         loop {
             match open.stream.next().await {
                 Some(Ok(SimpleQueryMessage::Row(row))) => {
-                    let cells = cells(&row, &open.kinds);
+                    let cells = cells(&row, &open.kinds, open.values);
                     if rows.len() == page_size {
                         open.pending = Some(cells);
-                        return Ok(Page { rows, more: true });
+                        return Ok(Page::new(rows, true));
                     }
                     rows.push(cells);
                 }
                 Some(Ok(_)) => {}
                 Some(Err(err)) => return Err(describe(&err)),
-                None => return Ok(Page { rows, more: false }),
+                None => return Ok(Page::new(rows, false)),
             }
         }
+    }
+
+    /// Runs the statement to completion: keeps up to [`MAX_MODIFYING_ROWS`] rows
+    /// and counts the rest as dropped.
+    async fn read_to_end(open: &mut OpenResult, sql: &str) -> Result<Page, ExecError> {
+        let mut page = Self::read_page(open, MAX_MODIFYING_ROWS)
+            .await
+            .map_err(|e| ExecError::new(e.0))?;
+        if !page.more {
+            return Ok(page);
+        }
+        let mut dropped = u64::from(open.pending.take().is_some());
+        while let Some(message) = open.stream.next().await {
+            match message {
+                Ok(SimpleQueryMessage::Row(_)) => dropped += 1,
+                Ok(_) => {}
+                Err(err) => return Err(exec_error(&err, sql)),
+            }
+        }
+        page.more = false;
+        page.rows_dropped = Some(dropped);
+        Ok(page)
     }
 
     /// Fetches the next page of the open result.

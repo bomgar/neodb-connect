@@ -63,8 +63,8 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
   row detail view with formatted JSON.
 - Sorting re-runs the statement with `ORDER BY` (correct for the whole result).
 - Vim-like keys inside the grid; cell, row and column selection.
-- Copy as TSV (default), CSV or JSON Lines; export of the full result to a file,
-  streamed.
+- Copy as TSV (default), CSV or JSON Lines (values as the grid shows them, long
+  ones cut); export of the full result to a file, streamed, values in full.
 
 ### Theme
 - Colors derived from Neovim highlight groups, live on `:colorscheme`;

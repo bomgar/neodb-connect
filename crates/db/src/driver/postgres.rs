@@ -1,7 +1,7 @@
 //! PostgreSQL sessions via `tokio-postgres`.
 
 use super::pg_exec::PgExec;
-use super::result::{ExecError, Outcome, Page, Problem, Severity};
+use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
 use super::{Column, DbError, Relation, RelationKind};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
@@ -211,7 +211,12 @@ impl PgSession {
         self.ensure_exec(&mut *self.exec.lock().await).await
     }
 
-    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+    pub async fn execute(
+        &self,
+        sql: &str,
+        page_size: usize,
+        values: CellValues,
+    ) -> Result<Outcome, ExecError> {
         let mut exec = self.exec.lock().await;
         self.ensure_exec(&mut exec).await?;
         if self
@@ -224,7 +229,7 @@ impl PgSession {
                 .map_err(ExecError::from)?;
         }
         match exec.as_mut() {
-            Some(exec) => exec.execute(sql, page_size).await,
+            Some(exec) => exec.execute(sql, page_size, values).await,
             None => Err(ExecError::new("no execution connection")),
         }
     }

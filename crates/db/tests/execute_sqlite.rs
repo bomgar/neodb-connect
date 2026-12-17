@@ -1,6 +1,9 @@
 //! Executing SQL on a real SQLite database.
 
-use querymoon_db::driver::{ColumnKind, ConnectTarget, Outcome, Page, ResultColumn, Session};
+use querymoon_db::driver::{
+    CellValues, ColumnKind, ConnectTarget, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, Outcome, Page,
+    ResultColumn, Session,
+};
 use std::time::Duration;
 
 async fn session(dir: &tempfile::TempDir) -> Session {
@@ -260,6 +263,98 @@ async fn closing_the_open_result_frees_the_table() {
     let other = rusqlite::Connection::open(dir.path().join("exec.db")).unwrap();
     other.execute("delete from numbers", []).unwrap();
     session.close_result().await; // Again: no-op.
+}
+
+#[tokio::test]
+async fn long_values_are_clipped_for_the_grid_and_full_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let sql = "select printf('%.*c', 20000, 'x'), zeroblob(8000)";
+    let (_, page) = rows(session.execute(sql, 10).await.unwrap());
+    let text = page.rows[0][0].as_deref().unwrap();
+    assert_eq!(text.chars().count(), MAX_CELL_CHARS + 1);
+    assert!(text.ends_with('…'));
+    assert!(page.rows[0][1].as_deref().unwrap().ends_with('…'));
+
+    let (_, page) = rows(
+        session
+            .execute_with(sql, 10, CellValues::Full)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        page.rows[0][0].as_deref(),
+        Some("x".repeat(20_000).as_str())
+    );
+    let full = format!("\\x{}", "00".repeat(8000));
+    assert_eq!(page.rows[0][1].as_deref(), Some(full.as_str()));
+
+    // Later pages follow the choice made at execution.
+    let (_, first) = rows(
+        session
+            .execute_with(
+                "select printf('%.*c', 12000, 'y') from numbers where n <= 3",
+                1,
+                CellValues::Full,
+            )
+            .await
+            .unwrap(),
+    );
+    assert!(first.more);
+    let next = session.fetch(5).await.unwrap();
+    assert_eq!(next.rows.len(), 2);
+    assert!(
+        next.rows
+            .iter()
+            .all(|r| r[0].as_deref().unwrap().len() == 12_000)
+    );
+    session.close().await;
+}
+
+#[tokio::test]
+async fn data_modifying_statements_run_to_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let total = MAX_MODIFYING_ROWS + 5;
+    let (_, page) = rows(
+        session
+            .execute(
+                &format!(
+                    "with recursive s(n) as (select 1 union all select n + 1 from s where n < {total})
+                     insert into numbers select n from s returning n"
+                ),
+                10,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(page.rows.len(), MAX_MODIFYING_ROWS);
+    assert!(!page.more);
+    assert_eq!(page.rows_dropped, Some(5));
+    assert!(session.fetch(10).await.is_err(), "no result stays open");
+    // Committed and unlocked: another connection sees the rows and can write.
+    let other = rusqlite::Connection::open(dir.path().join("exec.db")).unwrap();
+    let count: i64 = other
+        .query_row("select count(*) from numbers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1200 + i64::try_from(total).unwrap());
+    other
+        .execute("delete from numbers where rowid > 1200", [])
+        .unwrap();
+
+    // A small result keeps all its rows.
+    let (_, page) = rows(
+        session
+            .execute("delete from numbers where n <= 20 returning n", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(page.rows.len(), 20);
+    assert_eq!(page.rows_dropped, None);
+    other
+        .execute("delete from numbers where n = 21", [])
+        .unwrap();
+    session.close().await;
 }
 
 #[tokio::test]

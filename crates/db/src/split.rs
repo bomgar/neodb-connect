@@ -273,6 +273,45 @@ pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
     statements
 }
 
+/// Whether a statement changes data, judged from its words (outside strings and
+/// comments): it starts with `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE` or
+/// `UPSERT`, or it is a `WITH` query containing one of `INSERT`, `UPDATE`,
+/// `DELETE`, `MERGE` (a data-modifying CTE; `FOR UPDATE` / `FOR NO KEY UPDATE`
+/// row locks do not count). A false positive only means the result is read to
+/// completion instead of page by page.
+#[must_use]
+pub fn modifies_data(sql: &str, dialect: Dialect) -> bool {
+    let scanner = Scanner {
+        s: sql.as_bytes(),
+        dialect,
+    };
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < sql.len() {
+        let (token, next) = scanner.token(i);
+        if let Token::Word(range) = token {
+            words.push(sql[range].to_ascii_uppercase());
+        }
+        i = next;
+    }
+    let Some(first) = words.first() else {
+        return false;
+    };
+    match first.as_str() {
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "REPLACE" | "UPSERT" => true,
+        "WITH" => words.iter().enumerate().any(|(i, w)| match w.as_str() {
+            "INSERT" | "DELETE" | "MERGE" => true,
+            // `FOR UPDATE` and `FOR NO KEY UPDATE` lock rows, they do not change them.
+            "UPDATE" => !matches!(
+                words.get(i.wrapping_sub(1)).map(String::as_str),
+                Some("FOR" | "KEY")
+            ),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 #[allow(clippy::naive_bytecount)] // Statements are short; not worth a dependency.
 fn line_of(sql: &str, offset: usize) -> usize {
     sql.as_bytes()[..offset.min(sql.len())]
@@ -498,5 +537,29 @@ mod tests {
             Some(0),
             "before it on the line"
         );
+    }
+
+    #[test]
+    fn recognises_data_modifying_statements() {
+        let pg = |sql| modifies_data(sql, Dialect::Postgres);
+        assert!(pg("insert into t values (1) returning *"));
+        assert!(pg("  -- note\n/* x */ Update t set x = 1 returning x"));
+        assert!(pg("delete from t returning *"));
+        assert!(pg("merge into t using s on true when matched then delete"));
+        assert!(pg("with d as (delete from t returning *) select * from d"));
+        assert!(pg(
+            "with u as (update t set x = 1 returning *) select * from u"
+        ));
+        assert!(modifies_data("replace into t values (1)", Dialect::Sqlite));
+        assert!(!pg("select 'insert' from t"));
+        assert!(!pg("select * from t for update"));
+        assert!(!pg("with a as (select 1) select * from a for update"));
+        assert!(!pg(
+            "with a as (select 1) select * from a for no key update"
+        ));
+        assert!(!pg("with a as (select $$delete$$) select * from a"));
+        assert!(!pg("select 1"));
+        assert!(!pg(""));
+        assert!(!pg("-- only a comment"));
     }
 }

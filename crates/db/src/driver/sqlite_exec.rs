@@ -5,7 +5,8 @@
 
 use super::DbError;
 use super::result::{
-    Cell, ColumnKind, ExecError, Outcome, Page, ResultColumn, clip, command_of, counts_rows, hex,
+    Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
+    command_of, counts_rows,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
@@ -19,6 +20,7 @@ enum Request {
     Execute {
         sql: String,
         page_size: usize,
+        values: CellValues,
         reply: Reply<Result<Outcome, ExecError>>,
     },
     Fetch {
@@ -66,13 +68,13 @@ fn kind_of_value(value: ValueRef<'_>) -> Option<ColumnKind> {
     }
 }
 
-fn cell(value: ValueRef<'_>) -> Cell {
+fn cell(value: ValueRef<'_>, values: CellValues) -> Cell {
     match value {
         ValueRef::Null => None,
         ValueRef::Integer(i) => Some(i.to_string()),
         ValueRef::Real(f) => Some(format!("{f:?}")),
-        ValueRef::Text(t) => Some(clip(String::from_utf8_lossy(t).into_owned())),
-        ValueRef::Blob(b) => Some(hex(b)),
+        ValueRef::Text(t) => Some(values.text(String::from_utf8_lossy(t).into_owned())),
+        ValueRef::Blob(b) => Some(values.hex(b)),
     }
 }
 
@@ -92,6 +94,7 @@ fn read_page(
     rows: &mut rusqlite::Rows<'_>,
     width: usize,
     page_size: usize,
+    values: CellValues,
     pending: &mut Option<Vec<Cell>>,
     mut observe: impl FnMut(&rusqlite::Row<'_>),
 ) -> rusqlite::Result<Page> {
@@ -100,21 +103,25 @@ fn read_page(
     while let Some(row) = rows.next()? {
         observe(row);
         let cells = (0..width)
-            .map(|i| row.get_ref(i).map(cell))
+            .map(|i| row.get_ref(i).map(|v| cell(v, values)))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if page.len() == page_size {
             *pending = Some(cells);
-            return Ok(Page {
-                rows: page,
-                more: true,
-            });
+            return Ok(Page::new(page, true));
         }
         page.push(cells);
     }
-    Ok(Page {
-        rows: page,
-        more: false,
-    })
+    Ok(Page::new(page, false))
+}
+
+/// Steps the rest of a result without converting its rows; returns how many
+/// there were (including the one read ahead into `pending`).
+fn drain(rows: &mut rusqlite::Rows<'_>, pending: &mut Option<Vec<Cell>>) -> rusqlite::Result<u64> {
+    let mut count = u64::from(pending.take().is_some());
+    while rows.next()?.is_some() {
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Runs one statement; while its result stays open, serves `Fetch` requests.
@@ -123,6 +130,7 @@ fn execute(
     conn: &Connection,
     sql: &str,
     page_size: usize,
+    values: CellValues,
     reply: Reply<Result<Outcome, ExecError>>,
     requests: &mpsc::Receiver<Request>,
 ) -> Option<Request> {
@@ -154,15 +162,31 @@ fn execute(
         .iter()
         .map(|(_, decl)| decl.as_deref().and_then(kind_of_decl))
         .collect();
+    // A data-modifying statement (`INSERT ... RETURNING`, also inside a CTE) is
+    // not left open: until it is stepped to the end, autocommit does not commit it
+    // and the database stays locked for everyone else.
+    let modifies = !stmt.readonly();
     let mut rows = stmt.raw_query();
     let mut pending = None;
-    let first = read_page(&mut rows, width, page_size, &mut pending, |row| {
+    let keep = if modifies {
+        MAX_MODIFYING_ROWS
+    } else {
+        page_size
+    };
+    let first = read_page(&mut rows, width, keep, values, &mut pending, |row| {
         // Columns without a declared type take the kind of their first value.
         for (i, kind) in kinds.iter_mut().enumerate() {
             if kind.is_none() {
                 *kind = row.get_ref(i).ok().and_then(kind_of_value);
             }
         }
+    })
+    .and_then(|mut page| {
+        if modifies && page.more {
+            page.rows_dropped = Some(drain(&mut rows, &mut pending)?);
+            page.more = false;
+        }
+        Ok(page)
     });
     let page = match first {
         Ok(page) => page,
@@ -188,7 +212,7 @@ fn execute(
     loop {
         match requests.recv() {
             Ok(Request::Fetch { page_size, reply }) => {
-                let page = read_page(&mut rows, width, page_size, &mut pending, |_| {})
+                let page = read_page(&mut rows, width, page_size, values, &mut pending, |_| {})
                     .map_err(|e| DbError(e.to_string()));
                 let done = !page.as_ref().is_ok_and(|p| p.more);
                 let _ = reply.send(page);
@@ -220,8 +244,9 @@ fn serve(conn: &Connection, requests: &mpsc::Receiver<Request>) {
             Request::Execute {
                 sql,
                 page_size,
+                values,
                 reply,
-            } => next = execute(conn, &sql, page_size, reply, requests),
+            } => next = execute(conn, &sql, page_size, values, reply, requests),
             Request::Fetch { reply, .. } => {
                 let _ = reply.send(Err(closed()));
             }
@@ -264,12 +289,18 @@ impl SqliteExec {
         Ok((Self { requests }, interrupt))
     }
 
-    pub async fn execute(&self, sql: &str, page_size: usize) -> Result<Outcome, ExecError> {
+    pub async fn execute(
+        &self,
+        sql: &str,
+        page_size: usize,
+        values: CellValues,
+    ) -> Result<Outcome, ExecError> {
         let (reply, response) = oneshot::channel();
         self.requests
             .send(Request::Execute {
                 sql: sql.to_owned(),
                 page_size,
+                values,
                 reply,
             })
             .map_err(|_| ExecError::from(gone()))?;
@@ -317,9 +348,13 @@ mod tests {
             kind_of_value(ValueRef::Blob(b"x")),
             Some(ColumnKind::Binary)
         );
-        assert_eq!(cell(ValueRef::Null), None);
-        assert_eq!(cell(ValueRef::Integer(-3)).as_deref(), Some("-3"));
-        assert_eq!(cell(ValueRef::Real(1.0)).as_deref(), Some("1.0"));
-        assert_eq!(cell(ValueRef::Blob(&[1, 2])).as_deref(), Some("\\x0102"));
+        let clipped = CellValues::Clipped;
+        assert_eq!(cell(ValueRef::Null, clipped), None);
+        assert_eq!(cell(ValueRef::Integer(-3), clipped).as_deref(), Some("-3"));
+        assert_eq!(cell(ValueRef::Real(1.0), clipped).as_deref(), Some("1.0"));
+        assert_eq!(
+            cell(ValueRef::Blob(&[1, 2]), CellValues::Full).as_deref(),
+            Some("\\x0102")
+        );
     }
 }

@@ -29,3 +29,10 @@ can be larger than what is loaded.
 ## Consequences
 
 - Exporting runs the query a second time.
+
+2026-12-17 (#39): **export writes values in full.** Cutting long values (10 000
+characters, 5 000 bytes) is an option of execution (`CellValues::Clipped` for the
+grid, `CellValues::Full` for export; fetched pages follow the choice made at
+execution). **Copy works on the rows the panel holds, which are the grid's clipped
+values**: a value longer than 10 000 characters is copied with its `…` cut. Use
+export for such values.

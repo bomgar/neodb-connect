@@ -29,6 +29,8 @@ export type StatementState = {
   rows: Cell[][];
   /** More rows can be fetched with `resultId`. */
   more: boolean;
+  /** Rows a data-modifying statement returned beyond the kept ones. */
+  rowsDropped: number | null;
   resultId: number | null;
   loadingMore: boolean;
   /** Error message (status `error`) or why loading more failed. */
@@ -76,6 +78,7 @@ function pending(sql: string): StatementState {
     columns: null,
     rows: [],
     more: false,
+    rowsDropped: null,
     resultId: null,
     loadingMore: false,
     message: null,
@@ -106,6 +109,7 @@ function finished(
           columns: outcome.columns,
           rows: outcome.page.rows,
           more: outcome.page.more && result.resultId !== null,
+          rowsDropped: outcome.page.rowsDropped ?? null,
           resultId: result.resultId,
         };
       }
@@ -365,6 +369,10 @@ export function summarize(statement: StatementState): string {
     case "done":
       if (statement.columns !== null) {
         const rows = plural(statement.rows.length, "row");
+        if (statement.rowsDropped !== null) {
+          const dropped = statement.rowsDropped.toLocaleString("en-US");
+          return `${rows} shown, ${dropped} more returned but not kept${time}`;
+        }
         return `${statement.more ? `${rows} loaded, more available` : rows}${time}`;
       }
       if (statement.rowsAffected !== null) {

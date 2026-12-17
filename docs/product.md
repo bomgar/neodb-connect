@@ -33,6 +33,9 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
 - Fonts from `guifont`, Nerd Font icons found automatically, mouse, IME and dead
   keys, restart after `:qa` or a crash.
 - Starts on an empty buffer (start screens of popular plugins are closed).
+- Closing the app (or restarting the editor) saves modified files first and quits
+  Neovim cleanly; if something cannot be saved, the app stays open and Neovim
+  shows why. Nothing is discarded silently.
 
 ### Connections and tree
 - PostgreSQL and SQLite connections, created and edited in a dialog or by hand

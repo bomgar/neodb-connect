@@ -233,6 +233,184 @@ pub async fn open_file(nvim: &Nvim, path: &std::path::Path) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+/// How long saving and quitting may take before the app gives up on Neovim.
+pub const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the quick "is Neovim waiting at a prompt?" check may take.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Source of the `querymoon.save` module, run over RPC so saving also works
+/// when the plugin's runtime directory is missing.
+pub const SAVE_LUA: &str = include_str!("../runtime/lua/querymoon/save.lua");
+
+const SAVE_AND_QUIT_LUA: &str = r#"
+local source = ...
+local save = assert(load(source, "=querymoon/save.lua"))()
+return save.save_and_quit()
+"#;
+
+/// A buffer Neovim could not save before quitting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsavedBuffer {
+    /// File name relative to Neovim's cwd, or `[No Name] (buffer N)`.
+    pub name: String,
+    pub reason: String,
+}
+
+/// What happened when the app asked Neovim to save everything and quit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuitOutcome {
+    /// There was no running Neovim.
+    NotRunning,
+    /// Everything was saved and Neovim exited.
+    Quit(ExitInfo),
+    /// Neovim answered that some buffers could not be saved; it keeps running
+    /// and shows why.
+    Unsaved(Vec<UnsavedBuffer>),
+    /// Neovim answered with an error (e.g. a broken plugin); it keeps running.
+    Refused(String),
+    /// Neovim is waiting for the user at a prompt (e.g. "Press ENTER").
+    Prompt,
+    /// Neovim did not answer in time or the connection failed.
+    NoAnswer(String),
+}
+
+impl QuitOutcome {
+    /// Whether the app may close now. Never when Neovim answered that changes
+    /// would be lost or is waiting for the user; a Neovim that does not answer at
+    /// all must not keep the app open forever (its swap files keep the changes).
+    #[must_use]
+    pub fn may_close(&self) -> bool {
+        match self {
+            Self::NotRunning | Self::Quit(_) | Self::NoAnswer(_) => true,
+            Self::Unsaved(_) | Self::Refused(_) | Self::Prompt => false,
+        }
+    }
+
+    /// One line for the log.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::NotRunning => "neovim was not running".to_owned(),
+            Self::Quit(info) => format!("all buffers saved, neovim {}", info.describe()),
+            Self::Unsaved(buffers) => {
+                let list: Vec<_> = buffers
+                    .iter()
+                    .map(|b| format!("{} ({})", b.name, b.reason))
+                    .collect();
+                format!("unsaved changes: {}", list.join(", "))
+            }
+            Self::Refused(message) => format!("neovim could not save: {message}"),
+            Self::Prompt => "neovim is waiting at a prompt".to_owned(),
+            Self::NoAnswer(reason) => format!("neovim did not answer: {reason}"),
+        }
+    }
+}
+
+/// Interprets the answer of `save_and_quit()`: a list of `{ name, reason }`.
+///
+/// # Errors
+///
+/// Describes the unexpected shape of `value`.
+pub fn parse_unsaved(value: &Value) -> Result<Vec<UnsavedBuffer>, String> {
+    let unexpected = || format!("unexpected save answer from nvim: {value}");
+    // An empty Lua table arrives as an empty map or array.
+    if value.as_map().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let field = |entry: &Value, key: &str| {
+        entry
+            .as_map()
+            .and_then(|map| map.iter().find(|(k, _)| k.as_str() == Some(key)))
+            .and_then(|(_, v)| v.as_str())
+            .map(str::to_owned)
+    };
+    value
+        .as_array()
+        .ok_or_else(unexpected)?
+        .iter()
+        .map(|entry| {
+            Ok(UnsavedBuffer {
+                name: field(entry, "name").ok_or_else(unexpected)?,
+                reason: field(entry, "reason").ok_or_else(unexpected)?,
+            })
+        })
+        .collect()
+}
+
+/// Whether an `nvim_get_mode()` answer says Neovim waits for the user at a
+/// prompt: a blocking one, or a "Press ENTER" / "-- More --" / confirm prompt
+/// (modes `r`, `rm`, `r?`).
+#[must_use]
+pub fn is_at_prompt(mode: &[(Value, Value)]) -> bool {
+    mode.iter().any(|(k, v)| match k.as_str() {
+        Some("blocking") => v.as_bool() == Some(true),
+        Some("mode") => v.as_str().is_some_and(|m| m.starts_with('r')),
+        _ => false,
+    })
+}
+
+/// Asks Neovim to write all modified file buffers and quit (see `save.lua`).
+/// `exited` resolves when the process has ended ([`Session::exited`]).
+/// Gives up after `timeout`, unless Neovim is then waiting at a prompt.
+pub async fn save_and_quit(
+    nvim: &Nvim,
+    exited: impl Future<Output = ExitInfo>,
+    timeout: Duration,
+) -> QuitOutcome {
+    let mut exited = std::pin::pin!(exited);
+    // A request would wait behind a visible prompt; let the user answer it first.
+    match tokio::time::timeout(PROBE_TIMEOUT, nvim.get_mode()).await {
+        Ok(Ok(mode)) if is_at_prompt(&mode) => return QuitOutcome::Prompt,
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            return tokio::time::timeout(timeout, &mut exited)
+                .await
+                .map_or_else(
+                    |_| QuitOutcome::NoAnswer(err.to_string()),
+                    QuitOutcome::Quit,
+                );
+        }
+        Err(_) => return QuitOutcome::NoAnswer(format!("no answer within {PROBE_TIMEOUT:?}")),
+    }
+    let save = async {
+        match nvim
+            .exec_lua(SAVE_AND_QUIT_LUA, vec![Value::from(SAVE_LUA)])
+            .await
+        {
+            Ok(value) => match parse_unsaved(&value) {
+                // Quitting did not end the process right away; wait for it.
+                Ok(unsaved) if unsaved.is_empty() => QuitOutcome::Quit((&mut exited).await),
+                Ok(unsaved) => QuitOutcome::Unsaved(unsaved),
+                Err(err) => QuitOutcome::Refused(err),
+            },
+            Err(err) => match *err {
+                nvim_rs::error::CallError::NeovimError(_, message) => QuitOutcome::Refused(message),
+                // The connection closed: Neovim is quitting.
+                _ => QuitOutcome::Quit((&mut exited).await),
+            },
+        }
+    };
+    match tokio::time::timeout(timeout, save).await {
+        Ok(QuitOutcome::Refused(message)) => {
+            // save.lua reports its own problems; this one it could not.
+            let show =
+                "local m = ... vim.schedule(function() vim.notify(m, vim.log.levels.ERROR) end)";
+            let text = format!("querymoon: not closing, saving failed: {message}");
+            let _ =
+                tokio::time::timeout(PROBE_TIMEOUT, nvim.exec_lua(show, vec![Value::from(text)]))
+                    .await;
+            QuitOutcome::Refused(message)
+        }
+        Ok(outcome) => outcome,
+        // Saving may have opened a prompt (e.g. "file changed since reading").
+        Err(_) => match tokio::time::timeout(PROBE_TIMEOUT, nvim.get_mode()).await {
+            Ok(Ok(mode)) if is_at_prompt(&mode) => QuitOutcome::Prompt,
+            _ => QuitOutcome::NoAnswer(format!("no answer within {timeout:?}")),
+        },
+    }
+}
+
 impl Session {
     /// Spawns Neovim and attaches as a UI. User config runs after the attach.
     ///
@@ -454,6 +632,103 @@ mod tests {
         assert_eq!(info(Some(1), None).describe(), "exited with code 1");
         assert_eq!(info(None, Some(9)).describe(), "was killed by signal 9");
         assert_eq!(info(None, None).describe(), "ended for an unknown reason");
+    }
+
+    fn entry(name: &str, reason: &str) -> Value {
+        Value::Map(vec![
+            (Value::from("name"), Value::from(name)),
+            (Value::from("reason"), Value::from(reason)),
+        ])
+    }
+
+    #[test]
+    fn parses_unsaved_buffers() {
+        assert_eq!(parse_unsaved(&Value::Map(vec![])), Ok(vec![]));
+        assert_eq!(parse_unsaved(&Value::Array(vec![])), Ok(vec![]));
+        assert_eq!(
+            parse_unsaved(&Value::Array(vec![
+                entry("a.sql", "is read-only"),
+                entry("[No Name] (buffer 3)", "has no file name"),
+            ])),
+            Ok(vec![
+                UnsavedBuffer {
+                    name: "a.sql".into(),
+                    reason: "is read-only".into()
+                },
+                UnsavedBuffer {
+                    name: "[No Name] (buffer 3)".into(),
+                    reason: "has no file name".into()
+                },
+            ])
+        );
+        for value in [
+            Value::from("nope"),
+            Value::Array(vec![Value::from(1)]),
+            Value::Array(vec![Value::Map(vec![(
+                Value::from("name"),
+                Value::from("x"),
+            )])]),
+        ] {
+            let err = parse_unsaved(&value).unwrap_err();
+            assert!(err.starts_with("unexpected save answer"), "{err}");
+        }
+    }
+
+    #[test]
+    fn detects_prompts_from_the_mode() {
+        let mode = |mode: &str, blocking: bool| {
+            vec![
+                (Value::from("mode"), Value::from(mode)),
+                (Value::from("blocking"), Value::from(blocking)),
+            ]
+        };
+        assert!(!is_at_prompt(&mode("n", false)));
+        assert!(!is_at_prompt(&mode("i", false)));
+        assert!(is_at_prompt(&mode("n", true)));
+        assert!(is_at_prompt(&mode("r", false)));
+        assert!(is_at_prompt(&mode("rm", false)));
+        assert!(is_at_prompt(&mode("r?", false)));
+        assert!(!is_at_prompt(&[]));
+    }
+
+    #[test]
+    fn closes_only_when_nothing_is_lost_or_neovim_does_not_answer() {
+        let clean = ExitInfo {
+            code: Some(0),
+            signal: None,
+        };
+        let unsaved = UnsavedBuffer {
+            name: "a.sql".into(),
+            reason: "is read-only".into(),
+        };
+        let cases = [
+            (QuitOutcome::NotRunning, true, "neovim was not running"),
+            (
+                QuitOutcome::Quit(clean),
+                true,
+                "all buffers saved, neovim exited normally",
+            ),
+            (
+                QuitOutcome::NoAnswer("no answer within 5s".into()),
+                true,
+                "neovim did not answer: no answer within 5s",
+            ),
+            (
+                QuitOutcome::Unsaved(vec![unsaved.clone(), unsaved]),
+                false,
+                "unsaved changes: a.sql (is read-only), a.sql (is read-only)",
+            ),
+            (
+                QuitOutcome::Refused("boom".into()),
+                false,
+                "neovim could not save: boom",
+            ),
+            (QuitOutcome::Prompt, false, "neovim is waiting at a prompt"),
+        ];
+        for (outcome, may_close, description) in cases {
+            assert_eq!(outcome.may_close(), may_close, "{outcome:?}");
+            assert_eq!(outcome.describe(), description);
+        }
     }
 
     #[test]

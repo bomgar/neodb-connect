@@ -46,6 +46,18 @@ result panel").
    `config.toml`, reports the active buffer and the theme, and closes start
    screens.
 
+## Closing
+
+A window close (`CloseRequested`) or app exit request (`ExitRequested`, e.g.
+Cmd+Q) is prevented first (`closing.rs`). The app runs `querymoon/save.lua` over
+RPC: it writes every loaded, modified buffer of type `""`/`acwrite`, then
+`:qall`, so no swap files remain, and the app exits. If a buffer cannot be written
+(no name, read-only, write error, failing write hook), Neovim keeps running, shows
+the first such buffer and an error, and the app stays open. Neovim at a prompt
+also keeps the app open; a Neovim that does not answer within 5 s is killed and
+the app closes (logged). Restarting the editor saves the same way first. See
+decision 0024.
+
 ## Editor rendering
 
 `redraw` notifications are parsed in Rust into a grid model (cells, highlights,

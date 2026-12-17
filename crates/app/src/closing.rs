@@ -1,0 +1,193 @@
+//! Closing the app without losing edits: a close or quit request first lets
+//! Neovim save its modified buffers and quit (decision record 0024).
+
+use querymoon_nvim::session::QuitOutcome;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Where the app is on its way to closing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    Open,
+    /// Neovim is saving; further requests wait for the outcome.
+    Saving,
+    /// Saved (or given up on Neovim): close and exit requests go through.
+    Closing,
+}
+
+/// What to do with one close or exit request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseStep {
+    /// Let it happen.
+    Allow,
+    /// Prevent it and start saving.
+    Save,
+    /// Prevent it; saving is already in progress.
+    Wait,
+}
+
+/// Turns window close and app exit requests into "save, then close".
+#[derive(Debug, Default)]
+pub struct CloseGuard {
+    phase: Mutex<Phase>,
+}
+
+impl CloseGuard {
+    /// Decides about a close or exit request.
+    pub fn request(&self) -> CloseStep {
+        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
+        match *phase {
+            Phase::Open => {
+                *phase = Phase::Saving;
+                CloseStep::Save
+            }
+            Phase::Saving => CloseStep::Wait,
+            Phase::Closing => CloseStep::Allow,
+        }
+    }
+
+    /// Records how saving ended; returns whether the app may close now.
+    pub fn finish(&self, outcome: &QuitOutcome) -> bool {
+        let may_close = outcome.may_close();
+        if may_close {
+            tracing::info!("closing: {}", outcome.describe());
+        } else {
+            tracing::warn!("not closing: {}", outcome.describe());
+        }
+        if matches!(outcome, QuitOutcome::NoAnswer(_)) {
+            tracing::warn!("closing without saving; unsaved changes remain in Neovim's swap files");
+        }
+        *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = if may_close {
+            Phase::Closing
+        } else {
+            Phase::Open
+        };
+        may_close
+    }
+
+    /// Handles a close or exit request: returns true if it may proceed now.
+    /// Otherwise the caller prevents it; if saving starts, `save` runs in the
+    /// background and then `close` (when the app may close) or `stay`.
+    pub fn on_request<F>(
+        self: &Arc<Self>,
+        save: F,
+        close: impl FnOnce() + Send + 'static,
+        stay: impl FnOnce() + Send + 'static,
+    ) -> bool
+    where
+        F: Future<Output = QuitOutcome> + Send + 'static,
+    {
+        match self.request() {
+            CloseStep::Allow => true,
+            CloseStep::Wait => false,
+            CloseStep::Save => {
+                let guard = Arc::clone(self);
+                tauri::async_runtime::spawn(async move {
+                    let outcome = save.await;
+                    if guard.finish(&outcome) {
+                        close();
+                    } else {
+                        stay();
+                    }
+                });
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use querymoon_nvim::session::{ExitInfo, UnsavedBuffer};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::oneshot;
+
+    fn unsaved() -> QuitOutcome {
+        QuitOutcome::Unsaved(vec![UnsavedBuffer {
+            name: "[No Name] (buffer 1)".into(),
+            reason: "has no file name".into(),
+        }])
+    }
+
+    #[test]
+    fn requests_wait_while_saving_and_pass_once_closing() {
+        let guard = CloseGuard::default();
+        assert_eq!(guard.request(), CloseStep::Save);
+        assert_eq!(guard.request(), CloseStep::Wait);
+        assert!(guard.finish(&QuitOutcome::Quit(ExitInfo {
+            code: Some(0),
+            signal: None
+        })));
+        assert_eq!(guard.request(), CloseStep::Allow);
+        assert_eq!(guard.request(), CloseStep::Allow);
+    }
+
+    #[test]
+    fn a_refused_save_keeps_the_app_open_and_allows_trying_again() {
+        let guard = CloseGuard::default();
+        assert_eq!(guard.request(), CloseStep::Save);
+        assert!(!guard.finish(&unsaved()));
+        assert_eq!(guard.request(), CloseStep::Save);
+        assert!(!guard.finish(&QuitOutcome::Prompt));
+        assert_eq!(guard.request(), CloseStep::Save);
+        assert!(guard.finish(&QuitOutcome::NoAnswer("timeout".into())));
+        assert_eq!(guard.request(), CloseStep::Allow);
+    }
+
+    async fn run(outcome: QuitOutcome) -> (bool, &'static str) {
+        let guard = Arc::new(CloseGuard::default());
+        let (done, result) = oneshot::channel();
+        let done = Arc::new(Mutex::new(Some(done)));
+        let on_close = Arc::clone(&done);
+        let saves = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&saves);
+        let allowed = guard.on_request(
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                outcome
+            },
+            move || {
+                let _ = on_close.lock().unwrap().take().unwrap().send("close");
+            },
+            move || {
+                let _ = done.lock().unwrap().take().unwrap().send("stay");
+            },
+        );
+        let what = result.await.unwrap();
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+        (allowed, what)
+    }
+
+    #[tokio::test]
+    async fn closes_after_saving() {
+        assert_eq!(run(QuitOutcome::NotRunning).await, (false, "close"));
+    }
+
+    #[tokio::test]
+    async fn stays_when_changes_would_be_lost() {
+        assert_eq!(run(unsaved()).await, (false, "stay"));
+    }
+
+    #[tokio::test]
+    async fn the_request_after_saving_goes_through() {
+        let guard = Arc::new(CloseGuard::default());
+        let (tx, rx) = oneshot::channel();
+        let (release, gate) = oneshot::channel::<()>();
+        assert!(!guard.on_request(
+            async {
+                let _ = gate.await;
+                QuitOutcome::NotRunning
+            },
+            move || {
+                let _ = tx.send(());
+            },
+            || {}
+        ));
+        // A second request while saving is prevented without saving again.
+        assert!(!guard.on_request(async { panic!("saved twice") }, || {}, || {}));
+        release.send(()).unwrap();
+        rx.await.unwrap();
+        assert!(guard.on_request(async { panic!("saved again") }, || {}, || {}));
+    }
+}

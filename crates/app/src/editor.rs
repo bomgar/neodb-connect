@@ -3,7 +3,7 @@
 use crate::paths;
 use querymoon_nvim::discovery::{self, SearchContext};
 use querymoon_nvim::grid::{Frame, Grid};
-use querymoon_nvim::session::{LaunchOptions, Session};
+use querymoon_nvim::session::{LaunchOptions, QuitOutcome, SAVE_TIMEOUT, Session};
 use querymoon_nvim::ui::{PluginEvent, RedrawHandler};
 use querymoon_nvim::version;
 use serde::{Deserialize, Serialize};
@@ -535,6 +535,35 @@ impl Editor {
         tracing::info!("neovim {}", info.describe());
         self.set_session(None).await;
         self.publish(EditorStatus::exited(info));
+    }
+
+    /// Asks Neovim to save its modified buffers and quit (before the app closes
+    /// or the editor restarts). The session lock is held only to get the handle.
+    pub async fn save_and_quit(&self) -> QuitOutcome {
+        let handle = self
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| (s.nvim.clone(), s.exited()));
+        let Some((nvim, exited)) = handle else {
+            return QuitOutcome::NotRunning;
+        };
+        querymoon_nvim::session::save_and_quit(&nvim, exited, SAVE_TIMEOUT).await
+    }
+
+    /// Restarts Neovim, saving a running one's buffers first.
+    ///
+    /// # Errors
+    ///
+    /// Neovim could not save everything (and keeps running), or [`Editor::start`]
+    /// failed.
+    pub async fn restart(self: &Arc<Self>) -> Result<(), String> {
+        let outcome = self.save_and_quit().await;
+        if !outcome.may_close() {
+            return Err(format!("Neovim keeps running: {}", outcome.describe()));
+        }
+        self.start().await
     }
 
     /// Whether a session is currently held.
@@ -1082,6 +1111,45 @@ mod tests {
             "{seen:?}"
         );
         assert!(is_ready(&editor.status()));
+        editor.set_session(None).await;
+    }
+
+    #[tokio::test]
+    async fn save_and_quit_without_neovim_allows_closing() {
+        let editor = Editor::default();
+        assert_eq!(editor.save_and_quit().await, QuitOutcome::NotRunning);
+    }
+
+    #[tokio::test]
+    async fn restart_saves_first_and_refuses_to_discard_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let (editor, _) = configured(home.path());
+        editor.start().await.unwrap();
+        let file = home.path().join("saved.sql");
+        let nvim = editor.nvim().await.unwrap();
+        let edit = format!(
+            "vim.cmd.edit('{}') vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'select 1;' }})",
+            file.display()
+        );
+        nvim.exec_lua(&edit, vec![]).await.unwrap();
+        nvim.exec_lua(
+            "vim.cmd('enew') vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'x' })",
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        let err = editor.restart().await.unwrap_err();
+        assert!(err.contains("has no file name"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "select 1;\n");
+        assert!(is_ready(&editor.status()), "still running");
+
+        nvim.command("bdelete!").await.unwrap();
+        // Dismiss a "Press ENTER" prompt, should the message have needed one.
+        nvim.input("<CR>").await.unwrap();
+        editor.restart().await.unwrap();
+        assert!(is_ready(&editor.status()));
+        assert!(editor.has_session().await);
         editor.set_session(None).await;
     }
 

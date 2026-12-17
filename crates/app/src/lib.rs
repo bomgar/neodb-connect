@@ -2,6 +2,7 @@
 //!
 //! Keep this file thin glue: logic belongs in modules with their own tests.
 
+pub mod closing;
 pub mod commands;
 pub mod config;
 pub mod connections;
@@ -20,7 +21,7 @@ pub mod workspace;
 
 use querymoon_db::secrets::{KeyringSecrets, MemorySecrets, SecretStore};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 /// Starts the Tauri application. Blocks until the app exits.
 ///
@@ -64,6 +65,11 @@ pub fn run() {
     let editor = Arc::new(editor::Editor::default());
     let theme = Arc::new(theme::ThemeState::new(loaded.config.theme.clone()));
     let events: Arc<Mutex<Option<AppHandle>>> = Arc::default();
+    let closer = (
+        Arc::new(closing::CloseGuard::default()),
+        Arc::clone(&editor),
+    );
+    let window_closer = closer.clone();
     let (execution, language) = language_context(
         &connections,
         &documents,
@@ -92,6 +98,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(handlers())
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && !request_close(window.app_handle(), &window_closer)
+            {
+                api.prevent_close();
+            }
+        })
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_title(&title)?;
@@ -110,14 +123,52 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building querymoon")
-        .run(move |_, event| {
-            if let RunEvent::Exit = event
-                && let Some(path) = &runtime_path
-            {
+        .run(move |handle, event| on_run_event(handle, &event, &closer, runtime_path.as_deref()));
+}
+
+/// The close guard and the editor that saves before closing.
+type Closer = (Arc<closing::CloseGuard>, Arc<editor::Editor>);
+
+/// App lifecycle events: exit requests save first, exit removes the runtime dir.
+fn on_run_event(
+    handle: &AppHandle,
+    event: &RunEvent,
+    closer: &Closer,
+    runtime_path: Option<&std::path::Path>,
+) {
+    match event {
+        // E.g. Cmd+Q on macOS; also our own exit after saving (then allowed).
+        RunEvent::ExitRequested { api, .. } => {
+            if !request_close(handle, closer) {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
+            if let Some(path) = runtime_path {
                 // The process exits without dropping managed state.
                 let _ = std::fs::remove_dir_all(path);
             }
-        });
+        }
+        _ => {}
+    }
+}
+
+/// A window close or app exit request: true if it may proceed now; otherwise
+/// Neovim saves first and the app exits afterwards (or stays open, showing in
+/// the editor what could not be saved).
+fn request_close(handle: &AppHandle, (guard, editor): &Closer) -> bool {
+    let editor = Arc::clone(editor);
+    let exit = handle.clone();
+    let focus = handle.clone();
+    guard.on_request(
+        async move { editor.save_and_quit().await },
+        move || exit.exit(0),
+        move || {
+            if let Some(window) = focus.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
+        },
+    )
 }
 
 /// The Tauri commands the frontend can call.

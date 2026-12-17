@@ -33,3 +33,4 @@ decision, add a new record and mark the old one `Superseded by NNNN`.
 | 0021 | [Tests with a 70% coverage gate, against real engines](0021-quality-gates.md) | Accepted |
 | 0022 | [Packaging and distribution](0022-packaging-and-distribution.md) | Accepted |
 | 0023 | [Plan in GitHub issues, decisions as records](0023-github-issues-and-decision-records.md) | Accepted |
+| 0024 | [Save modified buffers when closing](0024-save-on-close.md) | Accepted |

@@ -153,6 +153,13 @@ end
   are closed on startup; the app starts on an empty buffer and you open files from
   the tree.
 - **Quitting Neovim** (`:qa`) or a crash keeps the app open and offers a restart.
+- **Closing the app** (window close, Cmd+Q) saves all modified files first (like
+  `:wall`) and quits Neovim cleanly, so no swap files are left. If a buffer cannot
+  be saved (no file name, read-only, write error), the app stays open, Neovim shows
+  that buffer and the reason; save it (`:w {file}`) or discard it (`:bdelete!`,
+  or `:qa!` for all) and close again. If Neovim waits at a prompt ("Press
+  ENTER"), answer it first. A Neovim that does not answer within 5 seconds does
+  not block closing; its unsaved changes stay in its swap files.
 - **Colors** of the whole app follow your colorscheme (`Normal`, `NormalFloat`,
   `Comment`, `WinSeparator`, `Title`, `Visual`, `Pmenu`, `PmenuSel`,
   `DiagnosticError`, `DiagnosticWarn`, `'background'`) and change with

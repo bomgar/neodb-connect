@@ -119,7 +119,7 @@ pub fn editor_mouse(
 #[tauri::command]
 pub async fn editor_restart(editor: tauri::State<'_, Arc<Editor>>) -> Result<(), String> {
     let editor = Arc::clone(&editor);
-    editor.start().await
+    editor.restart().await
 }
 
 /// Installed fonts with Nerd Font icons, to append to the editor's font list.

@@ -1692,26 +1692,32 @@ mod tests {
         std::fs::write(&file, "select 1;").unwrap();
         let launch_input = input(&wd, home.path());
 
-        // A crashed Neovim leaves a swap file with unsaved changes behind.
+        // A crashed Neovim leaves a swap file with unsaved changes behind. It
+        // writes a marker (naming the swap file) only once `:preserve` has written
+        // the change: an unmodified swap file would be deleted without a prompt.
+        let marker = home.path().join("preserved");
         let mut crashed = std::process::Command::new("nvim")
-            .args(["--headless", "-c", "normal! ix", "-c", "preserve"])
+            .args(["--headless", "-c", "normal! ix", "-c", "preserve", "-c"])
+            .arg(format!(
+                "call writefile([swapname('%')], '{}')",
+                marker.display()
+            ))
             .arg(&file)
             .envs(launch_input.env.iter().map(|(k, v)| (k, v)))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let swap_dir = home.path().join("state/nvim/swap");
-        wait_for("the swap file", async || {
-            std::fs::read_dir(&swap_dir)
-                .is_ok_and(|mut d| d.next().is_some())
-                .then_some(())
+        let swap_file = wait_for("the preserved swap file", async || {
+            std::fs::read_to_string(&marker)
+                .ok()
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| p.is_file())
         })
         .await;
-        // Give `:preserve` time to write the change into the swap file.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         crashed.kill().unwrap();
         crashed.wait().unwrap();
+        assert!(swap_file.is_file(), "{}", swap_file.display());
 
         let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
         let documents = querymoon_lsp::Documents::new(&wd);

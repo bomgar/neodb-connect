@@ -1111,6 +1111,28 @@ async fn completes_columns_of_an_alias() {
 }
 
 #[tokio::test]
+async fn completes_columns_of_create_index_insert_and_references() {
+    let text = "create index bla on users();\n\
+                insert into users (id, ) values (1, 'x');\n\
+                create table t (u int references shop.users ());";
+    let mut f = fixture("pg", text).await;
+    for (line, character) in [(0, 26), (1, 23), (2, 45)] {
+        let items = f
+            .client
+            .request("textDocument/completion", at(&f.uri, line, character))
+            .await;
+        let fields: Vec<&str> = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == 5)
+            .map(|i| i["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(fields, ["id", "name"], "line {line}");
+    }
+}
+
+#[tokio::test]
 async fn completion_without_a_catalog_still_offers_keywords() {
     let mut f = fixture("offline", "sel").await;
     let items = f

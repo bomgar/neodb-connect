@@ -787,6 +787,60 @@ mod tests {
     }
 
     #[test]
+    fn completes_columns_of_ddl_column_lists() {
+        for sql in [
+            "create index bla on users(|",
+            "create unique index if not exists bla on only public.users using btree (id desc, |",
+            "create index on users (id) include (|",
+            "insert into users (id, |",
+            "create table x (u bigint references users (|",
+        ] {
+            assert_eq!(
+                labels(&complete_at(sql), CompletionItemKind::FIELD),
+                ["id", "name", "Email"],
+                "{sql}"
+            );
+        }
+        let items = complete_at("create index bla on shop.orders (|");
+        assert_eq!(labels(&items, CompletionItemKind::FIELD), ["id", "total"]);
+        let items = complete_at("create index bla on |");
+        assert_eq!(labels(&items, CompletionItemKind::STRUCT), ["users"]);
+        let items = complete_at("alter table x add foreign key (a) references shop.|");
+        assert_eq!(
+            labels(&items, CompletionItemKind::STRUCT),
+            ["orders", "open_orders"]
+        );
+    }
+
+    #[test]
+    fn resolves_tables_of_ddl() {
+        let users = Some(Resolved::Relation {
+            schema: "public".into(),
+            name: "users".into(),
+        });
+        assert_eq!(resolve_at("create index bla on us|ers (id)"), users);
+        assert_eq!(
+            resolve_at("create table x (u int references us|ers (id))"),
+            users
+        );
+        assert_eq!(
+            resolve_at("create index bla on shop.ord|ers (id)"),
+            Some(Resolved::Relation {
+                schema: "shop".into(),
+                name: "orders".into()
+            })
+        );
+        assert_eq!(
+            resolve_at("create index bla on shop.orders (tot|al)"),
+            Some(Resolved::Column {
+                schema: "shop".into(),
+                relation: "orders".into(),
+                column: "total".into()
+            })
+        );
+    }
+
+    #[test]
     fn completes_cte_columns() {
         let items = complete_at(
             "with t (a, b) as (select 1, 2), s as (select u.* from users u) select t.| from t",

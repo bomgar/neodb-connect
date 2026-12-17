@@ -51,7 +51,10 @@ Done: `.deb` built locally and in CI (dependencies, recommends Neovim, desktop
 file, icons); AUR package built from it with `makepkg`, `.SRCINFO` matches
 `makepkg --printsrcinfo`; version recipes incl. pre-releases; release workflow dry
 run: `.deb` and macOS universal app (x86_64 + arm64, ad-hoc signature) built.
-Pending: AUR key, first tag, install tests (Linux, macOS by a colleague).
+First release v0.1.1 published by the workflow (`.deb`, macOS universal zip,
+`SHA256SUMS`; checksums verified after download).
+Pending: AUR account + key (package not published yet, not in the README),
+install tests (Linux, macOS by a colleague).
 Homebrew tap deferred (user): macOS installs from the release zip for now; the
 cask template and the workflow job stay ready (skipped without the token).
 
@@ -67,7 +70,6 @@ cask template and the workflow job stay ready (skipped without the token).
   secret) allowed to push to it (deferred).
 - An AUR account with the package `querymoon-bin` and its SSH key as the
   `AUR_SSH_PRIVATE_KEY` secret.
-- The go-ahead for the first release tag (publishing is outward-facing).
 
 ## Decisions
 - Neovim is required from the system, not bundled.

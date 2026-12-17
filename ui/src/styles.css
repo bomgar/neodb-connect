@@ -460,6 +460,16 @@ button.danger {
   color: var(--color-fg);
 }
 
+.form-file {
+  display: flex;
+  gap: 6px;
+}
+
+.form-file > input {
+  flex: 1;
+  min-width: 0;
+}
+
 .form-port {
   width: 80px;
 }

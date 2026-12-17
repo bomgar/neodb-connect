@@ -249,6 +249,51 @@ async fn plugin_reports_buffers_and_opens_files() {
 }
 
 #[tokio::test]
+async fn start_screens_give_way_to_an_empty_buffer() {
+    let sandbox = tempfile::tempdir().unwrap();
+    // Like snacks.nvim: a dashboard opened right after the UI attached.
+    let opts = with_plugin(
+        sandbox.path(),
+        r#"vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+          vim.schedule(function()
+            local b = vim.api.nvim_create_buf(false, true)
+            vim.api.nvim_set_current_buf(b)
+            vim.bo[b].filetype = "snacks_dashboard"
+            vim.g.dashboard_buf = b
+          end)
+        end })"#,
+    );
+    let (handler, _) = recording_handler();
+    let mut session = Session::start(&opts, handler).await.unwrap();
+    session.info().await.unwrap();
+    session
+        .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
+        .await
+        .unwrap();
+    let probe = "return { vim.bo.filetype, vim.api.nvim_buf_get_name(0), \
+                 vim.g.dashboard_buf ~= nil and vim.api.nvim_buf_is_valid(vim.g.dashboard_buf), \
+                 vim.api.nvim_get_current_buf() }";
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = session.nvim.exec_lua(probe, vec![]).await.unwrap();
+        let state = state.as_array().unwrap();
+        let filetype = state[0].as_str().unwrap();
+        if filetype.is_empty() && state[2].as_bool() == Some(false) {
+            assert_eq!(state[1].as_str(), Some(""));
+            // Back on Neovim's own first buffer, no extra one.
+            assert_eq!(state[3].as_u64(), Some(1));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "start screen still shown: {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    session.kill().await;
+}
+
+#[tokio::test]
 async fn user_config_can_customize_opening() {
     let sandbox = tempfile::tempdir().unwrap();
     let opts = with_plugin(

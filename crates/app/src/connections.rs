@@ -181,6 +181,13 @@ impl Connections {
         &self.store
     }
 
+    /// How a database file picked in the file dialog is written into the form:
+    /// absolute, with the home directory abbreviated as `~`.
+    #[must_use]
+    pub fn picked_sqlite_path(&self, picked: &std::path::Path) -> String {
+        crate::paths::display_path(picked, &self.home)
+    }
+
     fn failure(&self, id: &ConnectionId) -> Option<String> {
         self.failures
             .lock()
@@ -1081,6 +1088,22 @@ mod tests {
                 .new_sql_file("local", "again")
                 .unwrap()
                 .is_file()
+        );
+    }
+
+    #[test]
+    fn picked_sqlite_paths_abbreviate_home() {
+        let f = fixture();
+        // The fixture's home is its temporary directory.
+        let home = f.connections.home.clone();
+        assert_eq!(
+            f.connections.picked_sqlite_path(&home.join("data/app.db")),
+            "~/data/app.db"
+        );
+        assert_eq!(
+            f.connections
+                .picked_sqlite_path(std::path::Path::new("/srv/app.db")),
+            "/srv/app.db"
         );
     }
 

@@ -4,6 +4,7 @@ import {
   type ConnectionDetails,
   connectionDetails,
   type PasswordChange,
+  pickSqliteFile,
   saveConnection,
   testConnection,
 } from "../backend";
@@ -28,12 +29,15 @@ export type ConnectionBackend = {
     password: PasswordChange,
   ) => Promise<void>;
   test: (id: string, config: ConnectionConfig, password: string | null) => Promise<string>;
+  /** Asks for a database file; `null` if cancelled. */
+  pickFile: () => Promise<string | null>;
 };
 
 export const defaultConnectionBackend: ConnectionBackend = {
   details: connectionDetails,
   save: saveConnection,
   test: testConnection,
+  pickFile: pickSqliteFile,
 };
 
 type TestState =
@@ -128,6 +132,18 @@ export function ConnectionDialog({
     value: String(form[key]),
     onChange: (event: { target: { value: string } }) => update({ [key]: event.target.value }),
   });
+
+  const chooseFile = () => {
+    backend.pickFile().then(
+      (path) => {
+        if (path !== null) {
+          setForm((current) => (current ? { ...current, path } : current));
+          setTest({ state: "idle" });
+        }
+      },
+      (err: unknown) => setSaveError(describeError(err)),
+    );
+  };
 
   const runTest = () => {
     setTouched(true);
@@ -252,11 +268,16 @@ export function ConnectionDialog({
           </>
         ) : (
           <Field label="Database file" error={shown.path}>
-            <input
-              {...text("path")}
-              placeholder="app.db, ~/data/app.db or /abs/path"
-              spellCheck={false}
-            />
+            <div className="form-file">
+              <input
+                {...text("path")}
+                placeholder="app.db, ~/data/app.db or /abs/path"
+                spellCheck={false}
+              />
+              <button type="button" onClick={chooseFile}>
+                Choose…
+              </button>
+            </div>
           </Field>
         )}
         <p className="form-hint">Saved to connections/{form.id || "<id>"}/connection.toml</p>

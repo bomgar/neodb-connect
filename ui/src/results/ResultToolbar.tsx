@@ -43,19 +43,28 @@ export function ResultToolbar({
 
   const startExport = (format: ExportFormat) => {
     onNotice(null);
+    // Progress messages travel on their own channel and can arrive after the
+    // export has already finished; they must not bring the indicator back.
+    let finished = false;
     const { id, done } = results.exportStatement(
       { connectionId: run.connectionId, sql: statement.sql, format, name },
-      (rows) => setExporting({ id, rows }),
+      (rows) => {
+        if (!finished) {
+          setExporting({ id, rows });
+        }
+      },
     );
     setExporting({ id, rows: 0 });
     done.then(
       (summary) => {
+        finished = true;
         setExporting(null);
         if (summary) {
           onNotice(`Exported ${summary.rows.toLocaleString("en-US")} rows to ${summary.path}`);
         }
       },
       (err: unknown) => {
+        finished = true;
         setExporting(null);
         onNotice(String(err));
       },

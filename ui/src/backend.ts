@@ -292,6 +292,11 @@ export function testConnection(
   return invoke<string>("connection_test", { id, config, password });
 }
 
+/** Asks for a SQLite database file; `null` if the dialog was cancelled. */
+export function pickSqliteFile(): Promise<string | null> {
+  return invoke<string | null>("pick_sqlite_file");
+}
+
 export function onConnectionsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen<null>(CONNECTIONS_CHANGED_EVENT, () => handler());
 }

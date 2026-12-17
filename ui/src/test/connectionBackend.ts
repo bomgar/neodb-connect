@@ -16,13 +16,15 @@ export function fakeConnectionBackend(details?: ConnectionDetails) {
   const test = vi
     .fn<(id: string, config: ConnectionConfig, password: string | null) => Promise<string>>()
     .mockResolvedValue("PostgreSQL 17.2");
+  const pickFile = vi.fn<() => Promise<string | null>>().mockResolvedValue("~/data/app.db");
   const backend: ConnectionBackend = {
     details: (id) =>
       details ? Promise.resolve({ ...details, id }) : Promise.reject(`no connection ${id}`),
     save,
     test,
+    pickFile,
   };
-  return { backend, save, test };
+  return { backend, save, test, pickFile };
 }
 
 export const pgDetails: ConnectionDetails = {

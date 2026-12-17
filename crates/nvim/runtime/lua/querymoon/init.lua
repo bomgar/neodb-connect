@@ -20,6 +20,8 @@ local state = {
   -- Buffer-local mappings in SQL buffers, from the app's config.toml:
   -- action ("statement", "selection", "file", "cancel") -> keys.
   keymaps = {},
+  -- Set on the first attach (start screen handling happens once).
+  attached = false,
 }
 
 -- What each mapping action does: mode and <Plug> mapping.
@@ -229,6 +231,44 @@ local function start_client(buf)
   }, { bufnr = buf })
 end
 
+-- Start screens of popular plugins. The app opens files from its tree, so it
+-- starts on an empty buffer instead.
+local start_screens = {
+  alpha = true,
+  dashboard = true,
+  ministarter = true,
+  snacks_dashboard = true,
+  starter = true,
+}
+
+--- An untouched, empty, unnamed buffer (like the one Neovim starts with).
+local function is_blank(buf)
+  return vim.api.nvim_buf_is_loaded(buf)
+    and vim.bo[buf].buflisted
+    and vim.bo[buf].buftype == ""
+    and vim.bo[buf].filetype == ""
+    and not vim.bo[buf].modified
+    and vim.api.nvim_buf_get_name(buf) == ""
+    and vim.api.nvim_buf_line_count(buf) == 1
+    and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
+--- Replaces a start screen in the current window with an empty buffer.
+local function leave_start_screen()
+  local buf = vim.api.nvim_get_current_buf()
+  if not start_screens[vim.bo[buf].filetype] then
+    return false
+  end
+  -- Neovim's first buffer if still blank, else a new one (not :enew, which
+  -- would reuse the start screen's buffer along with its mappings).
+  local blank = vim.api.nvim_buf_is_valid(1) and is_blank(1) and 1 or vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_win_set_buf(0, blank)
+  pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  return true
+end
+
+M._leave_start_screen = leave_start_screen
+
 --- Called by the app after Neovim started (over RPC). Safe to call again.
 function M._attach(opts)
   state.socket = opts.socket
@@ -253,6 +293,13 @@ function M._attach(opts)
   })
   vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = send_theme })
   vim.api.nvim_create_autocmd("OptionSet", { group = group, pattern = "background", callback = send_theme })
+
+  if not state.attached then
+    state.attached = true
+    leave_start_screen()
+    -- Some start screens open a moment later (scheduled after UIEnter).
+    vim.defer_fn(leave_start_screen, 50)
+  end
 
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == "sql" then

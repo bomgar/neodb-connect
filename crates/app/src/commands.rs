@@ -184,6 +184,31 @@ pub async fn connection_disconnect(
     connections.disconnect(&id).await
 }
 
+/// Asks for a SQLite database file. `None` if the dialog was cancelled.
+///
+/// # Errors
+///
+/// The dialog returned something that is not a local path.
+#[tauri::command]
+pub async fn pick_sqlite_file(
+    app: tauri::AppHandle,
+    connections: tauri::State<'_, Arc<Connections>>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (chosen, picked) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("SQLite database file")
+        .pick_file(move |path| {
+            let _ = chosen.send(path);
+        });
+    let Some(path) = picked.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(connections.picked_sqlite_path(&path)))
+}
+
 /// A connection's config for the edit dialog.
 ///
 /// # Errors

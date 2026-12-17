@@ -18,7 +18,6 @@ diagnostics, completion) are provided through a built-in language server.
 Packages are attached to each [GitHub release](https://github.com/bomgar/querymoon/releases);
 updates come through your package manager.
 
-- **Arch Linux (AUR):** `yay -S querymoon-bin` (or any AUR helper)
 - **Debian / Ubuntu:** download `querymoon_<version>_amd64.deb`, then
   `sudo apt install ./querymoon_<version>_amd64.deb`. Distribution Neovim
   packages are often older than 0.13; install a current Neovim from
@@ -148,11 +147,52 @@ end
   usual.
 - **Mouse and IME:** clicks, drags and scrolling are forwarded when `mouse` is
   enabled (Neovim's default); dead keys and input methods are supported.
+- **Start screens** (snacks.nvim dashboard, alpha, dashboard-nvim, mini.starter)
+  are closed on startup; the app starts on an empty buffer and you open files from
+  the tree.
 - **Quitting Neovim** (`:qa`) or a crash keeps the app open and offers a restart.
 - **Colors** of the whole app follow your colorscheme (`Normal`, `NormalFloat`,
   `Comment`, `WinSeparator`, `Title`, `Visual`, `Pmenu`, `PmenuSel`,
   `DiagnosticError`, `DiagnosticWarn`, `'background'`) and change with
   `:colorscheme`. Single colors can be overridden in `[theme]`.
+
+### Recommended plugins and settings
+
+querymoon brings no editor UI of its own: completion menus, diagnostics display and
+the statusline come from your Neovim setup. These work well with it:
+
+- **Completion:** [blink.cmp](https://github.com/Saghen/blink.cmp) or
+  [nvim-cmp](https://github.com/hrsh7th/nvim-cmp) with `cmp-nvim-lsp`; with neither,
+  Neovim's built-in LSP completion works too. Make sure the LSP source is active
+  for SQL buffers: configs that set a SQL-only source list (often
+  `vim-dadbod-completion`) hide querymoon's completions.
+
+  ```lua
+  -- blink.cmp: keep LSP in the sources for sql
+  require("blink.cmp").setup({
+    sources = {
+      default = { "lsp", "path", "snippets", "buffer" },
+      -- per_filetype = { sql = { "lsp", "buffer" } },  -- if you set one, include "lsp"
+    },
+  })
+
+  -- or built-in completion, without a plugin
+  vim.api.nvim_create_autocmd("LspAttach", {
+    callback = function(ev)
+      vim.lsp.completion.enable(true, ev.data.client_id, ev.buf, { autotrigger = true })
+    end,
+  })
+  ```
+
+- **Diagnostics:** errors from runs and checks are shown however you configured
+  diagnostics; full messages under the line read well for SQL errors:
+  `vim.diagnostic.config({ virtual_lines = { current_line = true } })`.
+- **Syntax highlighting:** the `sql` Tree-sitter parser
+  (`:TSInstall sql` with [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter))
+  highlights better than the built-in syntax file.
+- **Statusline:** show the buffer's connection from `b:querymoon_connection`, e.g.
+  with [lualine](https://github.com/nvim-lualine/lualine.nvim):
+  `lualine_x = { function() return vim.b.querymoon_connection or "" end }`.
 
 ### The `querymoon` plugin and language server
 

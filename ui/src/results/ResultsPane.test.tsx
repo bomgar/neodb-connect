@@ -552,6 +552,9 @@ describe("ResultsPane", () => {
     await userEvent.click(screen.getByRole("button", { name: "TSV" }));
     await fake.finishExport({ rows: 25_001, elapsedMs: 900, path: "/tmp/q.tsv" });
     expect(screen.getByText("Exported 25,001 rows to /tmp/q.tsv")).toBeInTheDocument();
+    // Progress that arrives after the end must not bring the indicator back.
+    act(() => fake.exports[1]?.progress(25_001));
+    expect(screen.queryByRole("button", { name: "Cancel export" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "JSON" }));
     await fake.finishExport(null);
     expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();

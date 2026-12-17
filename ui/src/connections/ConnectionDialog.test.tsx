@@ -34,6 +34,23 @@ describe("ConnectionDialog", () => {
     );
   });
 
+  it("fills the sqlite file from the file picker", async () => {
+    const fake = fakeConnectionBackend();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Engine"), { target: { value: "sqlite" } });
+    type("Database file", "old.db");
+    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    await waitFor(() => expect(input("Database file").value).toBe("~/data/app.db"));
+    // Cancelling keeps what was there; a failing dialog is reported.
+    fake.pickFile.mockResolvedValueOnce(null);
+    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    await waitFor(() => expect(fake.pickFile).toHaveBeenCalledTimes(2));
+    expect(input("Database file").value).toBe("~/data/app.db");
+    fake.pickFile.mockRejectedValueOnce("no portal");
+    fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("no portal");
+  });
+
   it("shows validation errors only after an attempt", () => {
     const fake = fakeConnectionBackend();
     render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={vi.fn()} />);

@@ -1,4 +1,5 @@
 import type { DefaultColors, HlAttrs, Rgb, Underline } from "../backend";
+import type { CursorStyle } from "./blink";
 import type { Damage, GridBuffer } from "./gridBuffer";
 
 /** The subset of the 2D canvas API the renderer uses (easy to fake in tests). */
@@ -10,6 +11,11 @@ export type DrawContext = {
   fillText(text: string, x: number, y: number): void;
   measureText(text: string): { width: number };
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  save(): void;
+  restore(): void;
+  beginPath(): void;
+  rect(x: number, y: number, w: number, h: number): void;
+  clip(): void;
 };
 
 /** A CSS font family list, a size in CSS pixels and extra line spacing. */
@@ -159,9 +165,20 @@ function drawRow(
   }
 }
 
-function drawCursor(ctx: DrawContext, buffer: GridBuffer, m: CellMetrics, theme: ThemeColors) {
+function cursorInGrid(buffer: GridBuffer): boolean {
   const cursor = buffer.cursor;
-  if (!cursor.visible || cursor.row >= buffer.height || cursor.col >= buffer.width) {
+  return cursor.row < buffer.height && cursor.col < buffer.width;
+}
+
+function drawCursor(
+  ctx: DrawContext,
+  buffer: GridBuffer,
+  m: CellMetrics,
+  theme: ThemeColors,
+  style: CursorStyle,
+) {
+  const cursor = buffer.cursor;
+  if (style === "hidden" || !cursor.visible || !cursorInGrid(buffer)) {
     return;
   }
   const cell = buffer.cell(cursor.row, cursor.col);
@@ -179,6 +196,14 @@ function drawCursor(ctx: DrawContext, buffer: GridBuffer, m: CellMetrics, theme:
   const y = cursor.row * m.height;
   const fraction = Math.min(100, Math.max(1, cursor.cellPercentage)) / 100;
   ctx.fillStyle = colors.fill;
+  if (style === "hollow") {
+    // Unfocused: an outline of the cell in the cursor color, whatever the mode's shape.
+    ctx.fillRect(x, y, m.width, 1);
+    ctx.fillRect(x, y + m.height - 1, m.width, 1);
+    ctx.fillRect(x, y, 1, m.height);
+    ctx.fillRect(x + m.width - 1, y, 1, m.height);
+    return;
+  }
   switch (cursor.shape) {
     case "vertical":
       ctx.fillRect(x, y, Math.max(1, Math.round(m.width * fraction)), m.height);
@@ -202,7 +227,7 @@ export function backgroundColor(buffer: GridBuffer, theme: ThemeColors): string 
   return resolveColors({}, buffer.defaultColors, theme).bg;
 }
 
-/** Redraws the damaged rows and the cursor. */
+/** Redraws the damaged rows and the cursor in the given style. */
 export function render(
   ctx: DrawContext,
   buffer: GridBuffer,
@@ -210,6 +235,7 @@ export function render(
   m: CellMetrics,
   theme: ThemeColors,
   pixelRatio = 1,
+  cursorStyle: CursorStyle = "solid",
 ) {
   ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   ctx.textBaseline = "top";
@@ -219,5 +245,33 @@ export function render(
       drawRow(ctx, buffer, row, m, theme);
     }
   }
-  drawCursor(ctx, buffer, m, theme);
+  drawCursor(ctx, buffer, m, theme, cursorStyle);
+}
+
+/**
+ * Redraws only the cursor cell (blinking, focus changes): restores what is
+ * underneath by redrawing its row clipped to the cell, then draws the cursor.
+ */
+export function renderCursor(
+  ctx: DrawContext,
+  buffer: GridBuffer,
+  m: CellMetrics,
+  theme: ThemeColors,
+  pixelRatio: number,
+  cursorStyle: CursorStyle,
+) {
+  if (!cursorInGrid(buffer)) {
+    return;
+  }
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  ctx.textBaseline = "top";
+  const { row, col } = buffer.cursor;
+  ctx.save();
+  ctx.beginPath();
+  // One extra pixel on each side covers antialiased cursor edges at fractional x.
+  ctx.rect(col * m.width - 1, row * m.height, m.width + 2, m.height);
+  ctx.clip();
+  drawRow(ctx, buffer, row, m, theme);
+  ctx.restore();
+  drawCursor(ctx, buffer, m, theme, cursorStyle);
 }

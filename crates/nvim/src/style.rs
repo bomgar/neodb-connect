@@ -127,6 +127,31 @@ pub enum CursorShape {
     Vertical,
 }
 
+/// Cursor blink timing of a mode (`guicursor` `blinkwait` / `blinkon` / `blinkoff`),
+/// in milliseconds. Only present when all three are non-zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorBlink {
+    /// Delay before the cursor starts blinking.
+    pub wait: u32,
+    /// How long the cursor is shown.
+    pub on: u32,
+    /// How long the cursor is hidden.
+    pub off: u32,
+}
+
+impl CursorBlink {
+    /// The timing if all three values are set and non-zero; otherwise the mode
+    /// does not blink (like Neovim's other GUIs).
+    #[must_use]
+    pub fn from_parts(wait: Option<u32>, on: Option<u32>, off: Option<u32>) -> Option<Self> {
+        match (wait?, on?, off?) {
+            (0, _, _) | (_, 0, _) | (_, _, 0) => None,
+            (wait, on, off) => Some(Self { wait, on, off }),
+        }
+    }
+}
+
 /// One entry of `mode_info_set`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModeInfo {
@@ -136,6 +161,12 @@ pub struct ModeInfo {
     pub cell_percentage: u8,
     /// Highlight id for the cursor; 0 means "invert the cell".
     pub attr_id: u64,
+    /// Blink timing; `None` means the cursor does not blink in this mode.
+    pub blink: Option<CursorBlink>,
+}
+
+fn millis(v: &Value) -> Option<u32> {
+    v.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 impl ModeInfo {
@@ -146,6 +177,7 @@ impl ModeInfo {
             cell_percentage: 100,
             ..Self::default()
         };
+        let (mut wait, mut on, mut off) = (None, None, None);
         for (key, value) in map_entries(v) {
             match key {
                 "name" => value
@@ -166,9 +198,13 @@ impl ModeInfo {
                         .unwrap_or(100);
                 }
                 "attr_id" => mode.attr_id = value.as_u64().unwrap_or(0),
+                "blinkwait" => wait = millis(value),
+                "blinkon" => on = millis(value),
+                "blinkoff" => off = millis(value),
                 _ => {}
             }
         }
+        mode.blink = CursorBlink::from_parts(wait, on, off);
         mode
     }
 }
@@ -274,6 +310,7 @@ mod tests {
                 shape: CursorShape::Vertical,
                 cell_percentage: 25,
                 attr_id: 7,
+                blink: None,
             }
         );
         let horizontal = ModeInfo::from_map(&map(vec![
@@ -285,6 +322,50 @@ mod tests {
         let default = ModeInfo::from_map(&map(vec![("cursor_shape", "other".into())]));
         assert_eq!(default.shape, CursorShape::Block);
         assert_eq!(default.cell_percentage, 100);
+    }
+
+    #[test]
+    fn mode_info_parses_blink_timing() {
+        let mode = ModeInfo::from_map(&map(vec![
+            ("blinkwait", 700.into()),
+            ("blinkon", 250.into()),
+            ("blinkoff", 400.into()),
+        ]));
+        assert_eq!(
+            mode.blink,
+            Some(CursorBlink {
+                wait: 700,
+                on: 250,
+                off: 400
+            })
+        );
+        let json = serde_json::to_value(mode.blink).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"wait": 700, "on": 250, "off": 400})
+        );
+    }
+
+    #[test]
+    fn mode_without_full_blink_timing_does_not_blink() {
+        for pairs in [
+            vec![("blinkwait", 700), ("blinkon", 250)],
+            vec![("blinkwait", 0), ("blinkon", 250), ("blinkoff", 400)],
+            vec![("blinkwait", 700), ("blinkon", 0), ("blinkoff", 400)],
+            vec![("blinkwait", 700), ("blinkon", 250), ("blinkoff", 0)],
+        ] {
+            let mode = ModeInfo::from_map(&map(pairs
+                .iter()
+                .map(|&(k, v)| (k, Value::from(v)))
+                .collect()));
+            assert_eq!(mode.blink, None, "{pairs:?}");
+        }
+        let invalid = ModeInfo::from_map(&map(vec![
+            ("blinkwait", "x".into()),
+            ("blinkon", 1.into()),
+            ("blinkoff", 1.into()),
+        ]));
+        assert_eq!(invalid.blink, None);
     }
 }
 

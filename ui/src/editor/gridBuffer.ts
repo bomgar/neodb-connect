@@ -10,6 +10,7 @@ export const INITIAL_CURSOR: GridCursor = {
   cellPercentage: 100,
   attrId: 0,
   visible: true,
+  blink: null,
 };
 
 /** The frontend's copy of the editor grid, its highlights and colors. */

@@ -153,6 +153,12 @@ end
 - **Fonts:** taken from `guifont` (comma-separated fallbacks work). Nerd Font icons
   are found automatically among your installed fonts, even if `guifont` names a
   font without them.
+- **Cursor:** shape and blinking follow `guicursor`, like other Neovim GUIs. A mode
+  blinks only when its `blinkwait`, `blinkon` and `blinkoff` are all set and
+  non-zero (Neovim's default blinks only in terminal mode), e.g.
+  `vim.o.guicursor = "n-v-c:block,i-ci-ve:ver25,r-cr:hor20,a:blinkwait700-blinkoff400-blinkon250"`.
+  The cursor stays solid while you type, is drawn as a hollow block while the
+  editor is not focused, and does not blink when the system asks for reduced motion.
 - **Files and windows** are Neovim's: buffers, splits, tabs and your plugins work as
   usual.
 - **Mouse and IME:** clicks, drags and scrolling are forwarded when `mouse` is

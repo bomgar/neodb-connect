@@ -222,6 +222,119 @@ describe("EditorCanvas", () => {
     });
   });
 
+  describe("cursor blinking", () => {
+    const blink = { wait: 700, on: 250, off: 400 };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function setupBlink() {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      act(() => fake.push(textFrame(["ab"], { cursor: { col: 1, blink } })));
+      ctx.calls.length = 0;
+      const input = screen.getByLabelText("Editor input");
+      return { fake, input };
+    }
+
+    const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    const clips = () => ctx.calls.filter((c) => c.op === "clip");
+
+    it("hides and shows only the cursor cell", () => {
+      setupBlink();
+      advance(699);
+      expect(ctx.calls).toEqual([]);
+      advance(1);
+      // Cell restored (row redrawn clipped to the cell), no cursor drawn.
+      expect(ctx.calls[0]).toMatchObject({ op: "clip", x: 7, w: 10 });
+      expect(texts(ctx.calls)).toEqual(["ab"]);
+      ctx.calls.length = 0;
+      advance(400);
+      expect(clips()).toHaveLength(1);
+      expect(texts(ctx.calls)).toEqual(["ab", "b"]);
+    });
+
+    it("restarts the cycle on keys and cursor moves, not on other redraws", () => {
+      const { fake, input } = setupBlink();
+      advance(600);
+      fireEvent.keyDown(input, { key: "x" });
+      advance(600);
+      act(() => fake.push(textFrame(["ab"], { reset: false, cursor: { col: 0, blink } })));
+      advance(600);
+      expect(clips()).toEqual([]);
+      // A redraw without cursor changes keeps the cycle running.
+      act(() => fake.push(textFrame(["ab"], { reset: false, cursor: { col: 0, blink } })));
+      advance(100);
+      expect(clips()).toHaveLength(1);
+    });
+
+    it("draws a hollow cursor and stops blinking while unfocused", () => {
+      const { input } = setupBlink();
+      act(() => input.blur());
+      const outline = ctx.calls.filter((c) => c.op === "fillRect" && (c.w === 1 || c.h === 1));
+      expect(outline).toHaveLength(4);
+      ctx.calls.length = 0;
+      advance(5000);
+      expect(ctx.calls).toEqual([]);
+      act(() => input.focus());
+      ctx.calls.length = 0;
+      advance(700);
+      expect(clips()).toHaveLength(1);
+    });
+
+    it("does not blink while the document is hidden", () => {
+      setupBlink();
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      advance(5000);
+      expect(clips()).toEqual([]);
+      hidden.mockReturnValue(false);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      advance(700);
+      expect(clips()).toHaveLength(1);
+    });
+
+    it("respects prefers-reduced-motion", () => {
+      const listeners: (() => void)[] = [];
+      const query = {
+        matches: true,
+        addEventListener: (_: string, cb: () => void) => listeners.push(cb),
+        removeEventListener: vi.fn(),
+      };
+      vi.stubGlobal("matchMedia", (q: string) => {
+        expect(q).toBe("(prefers-reduced-motion: reduce)");
+        return query;
+      });
+      setupBlink();
+      advance(5000);
+      expect(clips()).toEqual([]);
+      query.matches = false;
+      act(() => {
+        for (const cb of listeners) cb();
+      });
+      advance(700);
+      expect(clips()).toHaveLength(1);
+    });
+
+    it("does not blink in modes without blink timing", () => {
+      const fake = fakeBackend();
+      render(<EditorCanvas backend={fake.backend} />);
+      act(() => fake.push(textFrame(["ab"], { cursor: { col: 1 } })));
+      ctx.calls.length = 0;
+      advance(5000);
+      expect(ctx.calls).toEqual([]);
+    });
+  });
+
   describe("mouse", () => {
     function setupMouse() {
       const fake = fakeBackend();

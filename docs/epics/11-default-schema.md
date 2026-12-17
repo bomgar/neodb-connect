@@ -1,6 +1,6 @@
 # Epic 11 — Default schema
 
-**Status:** planned
+**Status:** done
 
 ## Goal
 A connection (and possibly a single SQL file) can have a default schema, so queries
@@ -35,7 +35,7 @@ key); PostgreSQL: unqualified names run, check and complete in the default schem
 a user's SET wins until the default is set again, clearing returns to the server
 default; manager (PostgreSQL only, saved, applied to the open session); tree menu,
 bold, refresh, errors.
-Pending by hand: in the real window; macOS.
+Done (by hand, Linux, real window): default schema from the tree, bold, unqualified queries. Pending: macOS.
 
 - With default schema `shop`, `select * from orders` runs, is not flagged by the
   live check, and completes/hovers columns of `shop.orders`.

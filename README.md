@@ -40,6 +40,7 @@ see [`CLAUDE.md`](CLAUDE.md#commands) for details.
 ```sh
 just install   # frontend dependencies
 just dev       # run the app
+just demo-db   # demo SQLite database testdata/demo/demo.sqlite (needs sqlite3)
 ```
 
 ## Configuration

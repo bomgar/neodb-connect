@@ -64,13 +64,19 @@
         "section": "devel",
         "recommends": [
           "neovim (>= 0.13)"
-        ]
+        ],
+        "files": {
+          "/usr/share/doc/querymoon/THIRD-PARTY-NOTICES.txt": "../../target/notices/THIRD-PARTY-NOTICES.txt"
+        }
       }
     },
     "macOS": {
       "signingIdentity": "-",
       "hardenedRuntime": false,
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "files": {
+        "Resources/THIRD-PARTY-NOTICES.txt": "../../target/notices/THIRD-PARTY-NOTICES.txt"
+      }
     },
     "publisher": "querymoon contributors"
   }

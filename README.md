@@ -317,4 +317,6 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). The licenses of the bundled third-party software are in
+`THIRD-PARTY-NOTICES.txt`: `/usr/share/doc/querymoon/` on Linux,
+`querymoon.app/Contents/Resources/` on macOS.

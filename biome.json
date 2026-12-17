@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["ui/**", "*.ts", "*.json", "!ui/dist"]
+    "includes": ["ui/**", "packaging/licenses/*.mjs", "*.ts", "*.json", "!ui/dist"]
   },
   "formatter": {
     "enabled": true,

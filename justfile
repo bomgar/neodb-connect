@@ -26,13 +26,36 @@ build:
     pnpm tauri build --no-bundle
 
 # Build the .deb package (Linux); lands in target/release/bundle/deb/
-bundle-deb:
+bundle-deb: notices
     pnpm tauri build --bundles deb
 
 # Build the macOS app for Apple Silicon and Intel (needs both Rust targets);
 # lands in target/universal-apple-darwin/release/bundle/macos/
-bundle-macos:
+bundle-macos: notices
     pnpm tauri build --target universal-apple-darwin --bundles app
+
+# Third-party license notices for the bundles (target/notices/THIRD-PARTY-NOTICES.txt);
+# fails when a Rust or frontend production dependency has a license not accepted
+# in about.toml
+notices:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/notices
+    cargo about generate --workspace --locked --fail \
+        packaging/licenses/rust.hbs -o target/notices/rust.txt
+    pnpm licenses list --prod --json \
+        | node packaging/licenses/frontend-notices.mjs about.toml > target/notices/frontend.txt
+    {
+        echo "querymoon $(just version): third-party notices"
+        echo
+        echo "querymoon is licensed under Apache-2.0. It includes the third-party software"
+        echo "listed below, under the licenses reproduced here."
+        echo
+        cat target/notices/rust.txt
+        echo
+        cat target/notices/frontend.txt
+    } > target/notices/THIRD-PARTY-NOTICES.txt
+    echo "target/notices/THIRD-PARTY-NOTICES.txt"
 
 # Format all code in place
 fmt:
@@ -88,8 +111,8 @@ coverage-summary:
 coverage-html:
     cargo llvm-cov --workspace --ignore-filename-regex '{{rust_cov_ignore}}' --open
 
-# Everything CI runs: versions, formatting, lints, tests with coverage gate
-check: version-check fmt-check lint coverage
+# Everything CI runs: versions, formatting, lints, license allowlist, tests with coverage gate
+check: version-check fmt-check lint notices coverage
 
 # The version (from the Cargo workspace; the app bundle uses it too)
 version:

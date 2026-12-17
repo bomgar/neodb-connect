@@ -35,6 +35,32 @@ builds the packages and keeps them as workflow artifacts, but publishes nothing.
 Actions in the workflows and in `.github/actions/setup` are pinned to commit SHAs
 with a `# vX.Y.Z` comment; Dependabot opens weekly pull requests to bump them.
 
+## Third-party notices
+
+Every bundle ships `THIRD-PARTY-NOTICES.txt` with the license texts of the Rust
+crates linked into the binary and the frontend's production dependencies: in the
+`.deb` (and so the AUR package, which repackages it) under
+`/usr/share/doc/querymoon/`, in the macOS app (and so the Homebrew cask) under
+`querymoon.app/Contents/Resources/`.
+
+`just notices` generates it into `target/notices/` (`bundle-deb` and
+`bundle-macos` run it first). It is generated at build time, not committed, so it
+always matches `Cargo.lock` and `pnpm-lock.yaml`. Sources:
+
+- Rust: [cargo-about](https://github.com/EmbarkStudios/cargo-about) with
+  `about.toml` and the template `packaging/licenses/rust.hbs` (release targets,
+  no dev- or build-dependencies, our own crates are `publish = false` and left out).
+- Frontend: `pnpm licenses list --prod --json` through
+  `packaging/licenses/frontend-notices.mjs`, which copies each package's
+  `LICENSE*`/`COPYING*`/`NOTICE*` files.
+
+Both fail on a license not in the `accepted` list of `about.toml`, so `just
+notices` is also the license check (`just check` runs it). To accept a new license,
+add it to that list after checking it is compatible with Apache-2.0
+distribution; a single crate can get an exception in its own section (as
+`nvim-rs` has, see the comment there). Locally it needs `cargo install --locked
+cargo-about --features cli`; CI installs it in `.github/actions/setup`.
+
 Package templates live in [`packaging/`](../packaging); `packaging/render.sh
 VERSION DEB_SHA256 MACOS_SHA256 OUT_DIR` renders them (the workflow does this).
 Locally: `just bundle-deb`, `just bundle-macos` (on a Mac with both Rust targets).

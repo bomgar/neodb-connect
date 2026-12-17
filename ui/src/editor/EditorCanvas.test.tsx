@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GridFrame, MouseInput } from "../backend";
 import { fakeContext, texts } from "../test/fakeCanvas";
@@ -270,6 +271,22 @@ describe("EditorCanvas", () => {
       // A redraw without cursor changes keeps the cycle running.
       act(() => fake.push(textFrame(["ab"], { reset: false, cursor: { col: 0, blink } })));
       advance(100);
+      expect(clips()).toHaveLength(1);
+    });
+
+    it("starts focused when the input already has focus (StrictMode re-runs effects)", () => {
+      const fake = fakeBackend();
+      render(
+        <StrictMode>
+          <EditorCanvas backend={fake.backend} />
+        </StrictMode>,
+      );
+      act(() => fake.push(textFrame(["ab"], { cursor: { col: 1, blink } })));
+      expect(screen.getByLabelText("Editor input")).toHaveFocus();
+      const outline = ctx.calls.filter((c) => c.op === "fillRect" && (c.w === 1 || c.h === 1));
+      expect(outline).toEqual([]);
+      ctx.calls.length = 0;
+      advance(700);
       expect(clips()).toHaveLength(1);
     });
 

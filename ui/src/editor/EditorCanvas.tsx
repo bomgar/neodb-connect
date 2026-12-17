@@ -216,6 +216,9 @@ export function EditorCanvas({
     const focus = () => inputRef.current?.focus();
     window.addEventListener(FOCUS_EDITOR_EVENT, focus);
     focus();
+    // The input may already have focus (e.g. React re-running this effect in
+    // StrictMode): then no focus event follows, so take the state as it is.
+    setFocused(input !== null && document.activeElement === input && document.hasFocus());
     return () => {
       active = false;
       blinker.dispose();

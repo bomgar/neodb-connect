@@ -3,7 +3,8 @@
 //! GUI apps on macOS start with a minimal `PATH` (no Homebrew), so after `PATH` we
 //! also look in well-known install locations. A path configured by the user is
 //! used strictly: if it is wrong we report that instead of silently picking
-//! another binary.
+//! another binary. Neovim itself gets a `PATH` extended the same way
+//! ([`child_path`]), so plugins find user-installed tools.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -139,6 +140,47 @@ pub fn find_with(
     found.ok_or(NotFound::Searched(dirs))
 }
 
+/// Home-relative directories added to Neovim's `PATH` besides
+/// [`WELL_KNOWN_HOME_DIRS`] (tools plugins commonly call, not places for `nvim`).
+const EXTRA_CHILD_HOME_DIRS: &[&str] = &[".cargo/bin"];
+
+/// The `PATH` for the Neovim process: the inherited entries, then the directory
+/// `nvim` was found in and the well-known install locations (Homebrew, `MacPorts`,
+/// Nix, `~/.local/bin`, `~/.cargo/bin`, ...), without duplicates or empty entries.
+///
+/// A GUI app on macOS inherits launchd's minimal `PATH`, so without this user
+/// plugins could not find tools like `rg`, language servers or compilers.
+#[must_use]
+pub fn child_path(ctx: &SearchContext, nvim: &Path) -> OsString {
+    let inherited = ctx.path_var.iter().flat_map(std::env::split_paths);
+    let nvim_dir = nvim
+        .parent()
+        .filter(|d| d.is_absolute())
+        .map(Path::to_path_buf);
+    let home_dirs = ctx.home.iter().flat_map(|home| {
+        WELL_KNOWN_HOME_DIRS
+            .iter()
+            .chain(EXTRA_CHILD_HOME_DIRS)
+            .map(move |d| home.join(d))
+    });
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in inherited
+        .chain(nvim_dir)
+        .chain(WELL_KNOWN_DIRS.iter().map(PathBuf::from))
+        .chain(home_dirs)
+    {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    // Only fails for entries containing the separator, which split_paths never
+    // yields; a home directory could, so leave such entries out.
+    std::env::join_paths(&dirs).unwrap_or_else(|_| {
+        std::env::join_paths(dirs.iter().filter(|d| std::env::join_paths([d]).is_ok()))
+            .unwrap_or_default()
+    })
+}
+
 /// Finds `nvim` on the real file system.
 ///
 /// # Errors
@@ -194,6 +236,65 @@ mod tests {
         let dirs = search_dirs(&SearchContext::default());
         assert_eq!(dirs.path, Vec::<PathBuf>::new());
         assert_eq!(dirs.well_known.len(), WELL_KNOWN_DIRS.len());
+    }
+
+    #[test]
+    fn child_path_appends_nvim_dir_and_well_known_dirs_deduplicated() {
+        let c = ctx("/usr/bin:/bin::/custom/bin:/usr/bin");
+        let path = child_path(&c, Path::new("/opt/nvim/bin/nvim"));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        // Inherited entries first, in order, without the empty one or repeats.
+        assert_eq!(
+            dirs[..4],
+            [
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/custom/bin"),
+                PathBuf::from("/opt/nvim/bin"),
+            ]
+        );
+        for expected in [
+            "/opt/homebrew/bin",
+            "/opt/local/bin",
+            "/nix/var/nix/profiles/default/bin",
+            "/home/u/.local/bin",
+            "/home/u/.cargo/bin",
+            "/home/u/.nix-profile/bin",
+        ] {
+            assert!(dirs.contains(&PathBuf::from(expected)), "{expected}");
+        }
+        let mut unique = dirs.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), dirs.len());
+        assert!(dirs.iter().all(|d| !d.as_os_str().is_empty()));
+    }
+
+    #[test]
+    fn child_path_without_inherited_path_or_home() {
+        let path = child_path(
+            &SearchContext::default(),
+            Path::new("/opt/homebrew/bin/nvim"),
+        );
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(dirs[0], PathBuf::from("/opt/homebrew/bin"));
+        assert_eq!(dirs.len(), WELL_KNOWN_DIRS.len());
+        // A relative nvim path adds no directory.
+        let path = child_path(&ctx("/usr/bin"), Path::new("nvim"));
+        assert!(std::env::split_paths(&path).all(|d| d.is_absolute()));
+    }
+
+    #[test]
+    fn child_path_skips_a_home_with_the_separator() {
+        let c = SearchContext {
+            home: Some(PathBuf::from("/home/a:b")),
+            ..ctx("/usr/bin")
+        };
+        let path = child_path(&c, Path::new("/usr/bin/nvim"));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(!path.to_string_lossy().contains("/home/a"));
     }
 
     #[test]

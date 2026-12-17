@@ -13,7 +13,7 @@ Neovim setup: their completion plugin, diagnostic config and keymaps.
 - An **in-process language server** (`querymoon-lsp`, **tower-lsp-server**) shares
   state with the database layer and the UI.
 - **Transport:** a Unix socket in a private per-process runtime directory
-  (`$XDG_RUNTIME_DIR/querymoon-<pid>/`, else the temp dir; mode 0700); Neovim
+  (`$XDG_RUNTIME_DIR/querymoon-<random>/`, else the temp dir; mode 0700); Neovim
   connects with `vim.lsp.rpc.connect`. Paths reach Neovim through environment
   variables (`QUERYMOON_LSP_SOCKET`, `QUERYMOON_RUNTIME`), never spliced into
   commands.
@@ -32,6 +32,11 @@ Neovim setup: their completion plugin, diagnostic config and keymaps.
   directory and passes the path as an argument; the open command is `:drop` by
   default and configurable (`require("querymoon").setup({ open = ... })`).
 - Position encoding is negotiated (UTF-8/16/32).
+- 2026-12-17: The runtime directory is created like `mkdtemp` (unpredictable
+  name, exclusive create, mode 0700, owner and mode verified), since it may sit in
+  a shared `/tmp`; stale cleanup only removes our own directories. If the socket
+  path would exceed the `sun_path` limit (104 bytes on macOS), `/tmp` is used
+  instead (#50).
 
 ## Consequences
 

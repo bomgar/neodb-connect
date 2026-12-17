@@ -165,7 +165,9 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
         Ok(v) => v,
         Err(err) => return failed(format!("{}: {err}", display(&nvim))),
     };
-    let mut env = input.env.clone();
+    // Extended PATH first so explicit `input.env` entries still win (#49).
+    let mut env = vec![("PATH".into(), discovery::child_path(&ctx, &nvim))];
+    env.extend(input.env.iter().cloned());
     if let Some(plugin) = &input.plugin {
         env.push((
             querymoon_nvim::session::RUNTIME_ENV.into(),

@@ -32,7 +32,10 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
   is set before the config runs, so it can adapt (like `vim.g.vscode`).
 - Fonts from `guifont`, Nerd Font icons found automatically, mouse, IME and dead
   keys, restart after `:qa` or a crash.
-- Starts on an empty buffer (start screens of popular plugins are closed).
+- Starts on a read-only welcome page (start screens of popular plugins are
+  closed): where SQL runs, how to open or create a SQL file, the configured run
+  keys. Opening a file replaces it; `vim.g.querymoon_welcome = false` keeps an
+  empty buffer instead.
 - Closing the app (or restarting the editor) saves modified files first and quits
   Neovim cleanly; if something cannot be saved, the app stays open and Neovim
   shows why. Nothing is discarded silently.
@@ -50,6 +53,8 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
 ### Running SQL
 - Run the statement under the cursor, a selection or the whole file (keymaps,
   commands, code actions); several statements give several result tabs.
+- Running where nothing can run (a buffer without a file, a file outside a
+  connection's `sql/` folder) says why and what to do instead.
 - Results belong to the buffer that ran them; large results are paged and load
   on scroll; cancel from Neovim or the panel.
 - Autocommit; explicit transactions work because each buffer's connection keeps

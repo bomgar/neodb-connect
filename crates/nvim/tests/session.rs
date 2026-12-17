@@ -249,12 +249,14 @@ async fn plugin_reports_buffers_and_opens_files() {
 }
 
 #[tokio::test]
-async fn start_screens_give_way_to_an_empty_buffer() {
+async fn start_screens_give_way_to_an_empty_buffer_without_welcome_page() {
     let sandbox = tempfile::tempdir().unwrap();
-    // Like snacks.nvim: a dashboard opened right after the UI attached.
+    // Like snacks.nvim: a dashboard opened right after the UI attached. The
+    // welcome page is turned off (tests/welcome.rs covers it).
     let opts = with_plugin(
         sandbox.path(),
-        r#"vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+        r#"vim.g.querymoon_welcome = false
+        vim.api.nvim_create_autocmd("UIEnter", { callback = function()
           vim.schedule(function()
             local b = vim.api.nvim_create_buf(false, true)
             vim.api.nvim_set_current_buf(b)

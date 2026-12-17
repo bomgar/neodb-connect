@@ -97,13 +97,30 @@ local function send_theme()
   notify_app("theme", M._theme())
 end
 
---- The querymoon client attached to a buffer, or nil (with a message).
+-- Why SQL cannot run in a buffer that is no SQL file (unnamed, the welcome
+-- page, other filetypes). Whether a SQL *file* belongs to a connection is up to
+-- the language server, which answers a run in an unbound file itself.
+M.NOT_A_SQL_FILE = "querymoon: this buffer is not a SQL file of a connection, so there is nothing to run it on. "
+  .. "SQL runs in files under connections/<id>/sql/ in the working directory: "
+  .. "open one from the connection tree, or create one (right-click a connection: New SQL file…)."
+
+--- The querymoon client attached to a buffer, or nil (with a message saying why).
 local function client_for(buf)
-  local client = vim.lsp.get_clients({ bufnr = buf, name = "querymoon" })[1]
-  if not client then
-    vim.notify("querymoon: this buffer is not attached to the querymoon language server", vim.log.levels.WARN)
+  -- A buffer without a file never belongs to a connection.
+  local client = vim.api.nvim_buf_get_name(buf) ~= ""
+    and vim.lsp.get_clients({ bufnr = buf, name = "querymoon" })[1]
+  if client then
+    return client
   end
-  return client
+  if vim.api.nvim_buf_get_name(buf) == "" or vim.bo[buf].filetype ~= "sql" then
+    vim.notify(M.NOT_A_SQL_FILE, vim.log.levels.WARN)
+  else
+    vim.notify(
+      "querymoon: this SQL file is not attached to the querymoon language server (see :checkhealth querymoon)",
+      vim.log.levels.WARN
+    )
+  end
+  return nil
 end
 
 --- An LSP position for a 0-based row and byte column in the client's encoding.
@@ -269,6 +286,99 @@ end
 
 M._leave_start_screen = leave_start_screen
 
+-- Welcome page (decision record 0026): what the start buffer shows instead of
+-- an empty, editable buffer that belongs to no connection.
+local welcome_actions = {
+  { "statement", "run the statement under the cursor" },
+  { "selection", "run the selection (visual mode)" },
+  { "file", "run the whole file" },
+  { "cancel", "cancel the running SQL" },
+}
+
+--- The welcome page: lines and highlights ({ group, line, start col, end col }).
+function M._welcome_lines()
+  local lines, marks = {}, {}
+  local function add(text, group, from, to)
+    table.insert(lines, text)
+    if group then
+      table.insert(marks, { group, #lines - 1, from or 0, to or #text })
+    end
+  end
+  add("querymoon", "Title")
+  add("")
+  add("SQL runs in files that belong to a connection: a file under")
+  add("connections/<id>/sql/ in the working directory runs on connection <id>.")
+  add("")
+  add("Open a SQL file from the connection tree, or create one:")
+  add("right-click a connection, New SQL file…")
+  add("")
+  add("In a SQL file (keys from [keymaps] in config.toml):", "Title")
+  local width, rows = 0, {}
+  for _, entry in ipairs(welcome_actions) do
+    local keys = (state.keymaps or {})[entry[1]]
+    if type(keys) == "string" and keys ~= "" then
+      table.insert(rows, { keys, entry[2] })
+      width = math.max(width, #keys)
+    end
+  end
+  if #rows == 0 then
+    add("  (no keymaps configured)", "Comment")
+  end
+  for _, row in ipairs(rows) do
+    add(("  %-" .. width .. "s  %s"):format(row[1], row[2]), "Special", 2, 2 + #row[1])
+  end
+  add("  :QuerymoonRun  :QuerymoonRunFile  :QuerymoonCancel", "Special", 2)
+  add("")
+  if state.working_dir then
+    add("Working directory: " .. vim.fn.fnamemodify(state.working_dir, ":~"), "Comment")
+  end
+  add("More: README at https://github.com/bomgar/querymoon#readme", "Comment")
+  add("Hide this page: vim.g.querymoon_welcome = false in your Neovim config", "Comment")
+  return lines, marks
+end
+
+local welcome_ns = vim.api.nvim_create_namespace("querymoon_welcome")
+
+--- Replaces a blank current buffer with the welcome page (unless turned off).
+--- The page is a read-only scratch buffer: never written, no swap file, wiped
+--- when another buffer takes its window (e.g. a file opened from the tree).
+local function show_welcome()
+  local blank = vim.api.nvim_get_current_buf()
+  if vim.g.querymoon_welcome == false or not is_blank(blank) then
+    return false
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lines, marks = M._welcome_lines()
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  for _, m in ipairs(marks) do
+    vim.api.nvim_buf_set_extmark(buf, welcome_ns, m[2], m[3], { end_col = m[4], hl_group = m[1] })
+  end
+  local bo = vim.bo[buf]
+  bo.buftype = "nofile"
+  bo.bufhidden = "wipe"
+  bo.swapfile = false
+  bo.modified = false
+  bo.modifiable = false
+  bo.filetype = "querymoon_welcome"
+  -- The run keymaps explain themselves here instead of doing nothing.
+  map_keys(buf)
+  vim.api.nvim_win_set_buf(0, buf)
+  -- The blank buffer would linger as an empty listed buffer otherwise.
+  if #vim.fn.win_findbuf(blank) == 0 and is_blank(blank) then
+    pcall(vim.api.nvim_buf_delete, blank, {})
+  end
+  return true
+end
+
+M._show_welcome = show_welcome
+
+--- Start screen handling: a plugin's start screen or Neovim's blank first
+--- buffer give way to the welcome page.
+local function start_buffer()
+  leave_start_screen()
+  show_welcome()
+end
+
 --- Called by the app after Neovim started (over RPC). Safe to call again.
 function M._attach(opts)
   state.socket = opts.socket
@@ -296,9 +406,9 @@ function M._attach(opts)
 
   if not state.attached then
     state.attached = true
-    leave_start_screen()
+    start_buffer()
     -- Some start screens open a moment later (scheduled after UIEnter).
-    vim.defer_fn(leave_start_screen, 50)
+    vim.defer_fn(start_buffer, 50)
   end
 
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do

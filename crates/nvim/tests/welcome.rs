@@ -1,0 +1,284 @@
+//! The welcome page and messages for running SQL where it cannot run, against a
+//! real headless Neovim (0.13+). The user's config, data and state are isolated
+//! in a temporary directory.
+
+use querymoon_nvim::Value;
+use querymoon_nvim::discovery::{self, SearchContext};
+use querymoon_nvim::session::{IgnoreNotifications, LaunchOptions, Session};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Records `vim.notify` messages in `vim.g.notes` (before the user's init).
+const RECORD_NOTIFY: &str = r"
+vim.g.notes = {}
+vim.notify = function(msg)
+  local notes = vim.g.notes
+  table.insert(notes, msg)
+  vim.g.notes = notes
+end
+";
+
+const KEYMAPS: &[(&str, &str)] = &[
+    ("statement", "<C-CR>"),
+    ("selection", "<C-CR>"),
+    ("file", "<F5>"),
+];
+
+fn options(sandbox: &Path, init_lua: &str) -> LaunchOptions {
+    let config = sandbox.join("config");
+    std::fs::create_dir_all(config.join("nvim")).unwrap();
+    std::fs::write(
+        config.join("nvim/init.lua"),
+        format!("{RECORD_NOTIFY}\n{init_lua}"),
+    )
+    .unwrap();
+    let cwd = sandbox.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let runtime = sandbox.join("runtime");
+    querymoon_nvim::runtime::write(&runtime).unwrap();
+    let ctx = SearchContext {
+        configured: None,
+        path_var: std::env::var_os("PATH"),
+        home: std::env::var_os("HOME").map(PathBuf::from),
+    };
+    let env = [
+        ("XDG_CONFIG_HOME", config),
+        ("XDG_DATA_HOME", sandbox.join("data")),
+        ("XDG_STATE_HOME", sandbox.join("state")),
+        ("XDG_CACHE_HOME", sandbox.join("cache")),
+        ("QUERYMOON_RUNTIME", runtime),
+    ];
+    LaunchOptions {
+        nvim: discovery::find(&ctx).expect("these tests need Neovim 0.13+ installed"),
+        cwd,
+        width: 80,
+        height: 24,
+        env: env
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into_os_string()))
+            .collect(),
+    }
+}
+
+/// Starts Neovim with the given init.lua and attaches the plugin.
+async fn start(sandbox: &Path, init_lua: &str) -> (Session, PathBuf) {
+    let opts = options(sandbox, init_lua);
+    let session = Session::start(&opts, IgnoreNotifications).await.unwrap();
+    session.info().await.unwrap();
+    let keymaps: Vec<(String, String)> = KEYMAPS
+        .iter()
+        .map(|(a, k)| ((*a).to_owned(), (*k).to_owned()))
+        .collect();
+    session
+        .attach_plugin(&sandbox.join("lsp.sock"), &opts.cwd, &keymaps)
+        .await
+        .unwrap();
+    (session, opts.cwd)
+}
+
+async fn lua(session: &Session, code: &str) -> Value {
+    session.nvim.exec_lua(code, vec![]).await.unwrap()
+}
+
+/// Polls `code` until it returns true.
+async fn wait_for(session: &Session, what: &str, code: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while lua(session, code).await.as_bool() != Some(true) {
+        assert!(tokio::time::Instant::now() < deadline, "never saw {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn notes(session: &Session) -> Vec<String> {
+    lua(session, "return vim.g.notes")
+        .await
+        .as_array()
+        .map_or_else(Vec::new, |a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+}
+
+/// Waits until `count` notes mention that the buffer is not a SQL file.
+async fn wait_for_not_a_sql_file(session: &Session, count: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let notes = notes(session).await;
+        let seen = notes
+            .iter()
+            .filter(|n| n.contains("not a SQL file of a connection") && n.contains("New SQL file"))
+            .count();
+        if seen >= count {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected {count} messages, got {notes:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+const IS_WELCOME: &str = "return vim.bo.filetype == 'querymoon_welcome'";
+
+#[tokio::test]
+async fn welcome_page_replaces_the_blank_start_buffer() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (mut session, cwd) = start(sandbox.path(), "").await;
+    wait_for(&session, "the welcome page", IS_WELCOME).await;
+
+    let probe = lua(
+        &session,
+        "local b = vim.api.nvim_get_current_buf()
+         return { vim.bo.buftype, vim.bo.bufhidden, vim.bo.modifiable, vim.bo.swapfile,
+                  vim.bo.buflisted, vim.bo.modified,
+                  table.concat(vim.api.nvim_buf_get_lines(b, 0, -1, false), '\\n'),
+                  vim.api.nvim_buf_is_valid(1),
+                  #vim.fn.getbufinfo({ buflisted = 1 }),
+                  #require('querymoon.save').pending(),
+                  pcall(vim.api.nvim_buf_set_lines, b, 0, -1, false, { 'x' }) }",
+    )
+    .await;
+    let probe = probe.as_array().unwrap();
+    assert_eq!(probe[0].as_str(), Some("nofile"));
+    assert_eq!(probe[1].as_str(), Some("wipe"));
+    assert_eq!(probe[2].as_bool(), Some(false), "not modifiable");
+    assert_eq!(probe[3].as_bool(), Some(false), "no swap file");
+    assert_eq!(probe[4].as_bool(), Some(false), "not listed");
+    assert_eq!(probe[5].as_bool(), Some(false), "not modified");
+    let text = probe[6].as_str().unwrap();
+    assert!(text.contains("connections/<id>/sql/"), "{text}");
+    assert!(text.contains("New SQL file"), "{text}");
+    // The configured keymaps, aligned; unconfigured actions left out.
+    assert!(
+        text.contains("  <C-CR>  run the statement under the cursor\n"),
+        "{text}"
+    );
+    assert!(text.contains("  <F5>    run the whole file\n"), "{text}");
+    assert!(!text.contains("cancel the running SQL"), "{text}");
+    assert!(text.contains(":QuerymoonRun"), "{text}");
+    assert!(text.contains("vim.g.querymoon_welcome = false"), "{text}");
+    assert!(text.contains("README"), "{text}");
+    assert_eq!(probe[7].as_bool(), Some(false), "the blank buffer is gone");
+    assert_eq!(probe[8].as_u64(), Some(0), "no listed buffers");
+    assert_eq!(probe[9].as_u64(), Some(0), "nothing to save on close");
+    assert_eq!(probe[10].as_bool(), Some(false), "cannot be edited");
+
+    // Running here explains why nothing runs: keymaps and commands.
+    session.nvim.input("<F5>").await.unwrap();
+    wait_for_not_a_sql_file(&session, 1).await;
+    lua(&session, "vim.cmd('QuerymoonRun')").await;
+    wait_for_not_a_sql_file(&session, 2).await;
+
+    // Opening a file from the tree replaces it in the same window.
+    let window = lua(&session, "return vim.api.nvim_get_current_win()").await;
+    let welcome = lua(&session, "return vim.api.nvim_get_current_buf()").await;
+    let file = cwd.join("q.sql");
+    std::fs::write(&file, "select 1").unwrap();
+    session.open_file(&file).await.unwrap();
+    let after = session
+        .nvim
+        .exec_lua(
+            "local welcome = ...
+             return { vim.api.nvim_get_current_win(), vim.api.nvim_buf_is_valid(welcome),
+                      vim.api.nvim_buf_get_name(0), #vim.api.nvim_list_wins() }",
+            vec![welcome],
+        )
+        .await
+        .unwrap();
+    let after = after.as_array().unwrap();
+    assert_eq!(after[0], window);
+    assert_eq!(after[1].as_bool(), Some(false), "the welcome page is wiped");
+    assert!(after[2].as_str().unwrap().ends_with("q.sql"));
+    assert_eq!(after[3].as_u64(), Some(1));
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn welcome_page_can_be_turned_off() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (mut session, _) = start(sandbox.path(), "vim.g.querymoon_welcome = false").await;
+    let state = lua(
+        &session,
+        "return { vim.api.nvim_get_current_buf(), vim.bo.filetype, vim.bo.buftype }",
+    )
+    .await;
+    let state = state.as_array().unwrap();
+    assert_eq!(state[0].as_u64(), Some(1), "Neovim's own first buffer");
+    assert_eq!(state[1].as_str(), Some(""));
+    assert_eq!(state[2].as_str(), Some(""));
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn welcome_page_leaves_a_buffer_with_content_alone() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (mut session, _) = start(
+        sandbox.path(),
+        "vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'mine' })",
+    )
+    .await;
+    let state = lua(
+        &session,
+        "return { vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_line() }",
+    )
+    .await;
+    let state = state.as_array().unwrap();
+    assert_eq!(state[0].as_u64(), Some(1));
+    assert_eq!(state[1].as_str(), Some("mine"));
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn start_screens_give_way_to_the_welcome_page() {
+    let sandbox = tempfile::tempdir().unwrap();
+    // Like snacks.nvim: a dashboard opened right after the UI attached.
+    let (mut session, _) = start(
+        sandbox.path(),
+        r#"vim.api.nvim_create_autocmd("UIEnter", { callback = function()
+          vim.schedule(function()
+            local b = vim.api.nvim_create_buf(false, true)
+            vim.api.nvim_set_current_buf(b)
+            vim.bo[b].filetype = "snacks_dashboard"
+            vim.g.dashboard_buf = b
+          end)
+        end })"#,
+    )
+    .await;
+    wait_for(
+        &session,
+        "the welcome page instead of the dashboard",
+        "return vim.bo.filetype == 'querymoon_welcome'
+           and vim.g.dashboard_buf ~= nil and not vim.api.nvim_buf_is_valid(vim.g.dashboard_buf)
+           and #vim.fn.getbufinfo({ buflisted = 1 }) == 0",
+    )
+    .await;
+    session.kill().await;
+}
+
+#[tokio::test]
+async fn running_outside_a_sql_file_says_why() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (mut session, cwd) = start(sandbox.path(), "vim.g.querymoon_welcome = false").await;
+    // The blank start buffer, even as SQL: it has no file, so no connection.
+    lua(
+        &session,
+        "vim.bo.filetype = 'sql'; vim.cmd('QuerymoonRunFile')",
+    )
+    .await;
+    wait_for_not_a_sql_file(&session, 1).await;
+    // A file that is no SQL file.
+    let notes_file = cwd.join("notes.txt");
+    std::fs::write(&notes_file, "select 1").unwrap();
+    session
+        .nvim
+        .exec_lua(
+            "vim.cmd.edit(vim.fn.fnameescape(...)) vim.cmd('QuerymoonCancel')",
+            vec![Value::from(notes_file.display().to_string())],
+        )
+        .await
+        .unwrap();
+    wait_for_not_a_sql_file(&session, 2).await;
+    session.kill().await;
+}

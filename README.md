@@ -152,9 +152,13 @@ end
   usual.
 - **Mouse and IME:** clicks, drags and scrolling are forwarded when `mouse` is
   enabled (Neovim's default); dead keys and input methods are supported.
-- **Start screens** (snacks.nvim dashboard, alpha, dashboard-nvim, mini.starter)
-  are closed on startup; the app starts on an empty buffer and you open files from
-  the tree.
+- **Welcome page:** the app starts on a short, read-only page that explains where
+  SQL runs and lists your run keys. Opening a file (from the tree or with `:e`)
+  replaces it; it is never saved. Start screens (snacks.nvim dashboard, alpha,
+  dashboard-nvim, mini.starter) are closed on startup in favour of it. To start on
+  an empty buffer instead (e.g. for your own start setup), set
+  `vim.g.querymoon_welcome = false` in your Neovim config; a start buffer your
+  config already filled is left alone either way.
 - **Quitting Neovim** (`:qa`) or a crash keeps the app open and offers a restart.
 - **Closing the app** (window close, Cmd+Q) saves all modified files first (like
   `:wall`) and quits Neovim cleanly, so no swap files are left. If a buffer cannot
@@ -260,7 +264,8 @@ the connection is reopened.
 
 ### Running SQL
 
-In a SQL file that belongs to a connection:
+In a SQL file that belongs to a connection (one under `connections/<id>/sql/`,
+opened from the tree or created with **New SQL file…** on a connection):
 
 | Keys (default) | Command | Runs |
 |---|---|---|
@@ -273,6 +278,9 @@ The same actions are code actions (`vim.lsp.buf.code_action()`: "Run statement",
 "Run selection", "Run file"), and `<Plug>(querymoon-run-statement)`,
 `<Plug>(querymoon-run-selection)`, `<Plug>(querymoon-run-file)`, `<Plug>(querymoon-cancel)` are
 there for your own mappings (turn the defaults off in `[keymaps]`).
+
+Running anywhere else (a buffer without a file, a file outside a connection's
+`sql/` folder) runs nothing and shows a message saying so.
 
 - **Results** appear in the result panel, one tab per statement. Results belong to
   the file they were run from: switching buffers switches the panel. Large results

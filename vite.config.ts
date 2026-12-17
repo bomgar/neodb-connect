@@ -21,7 +21,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}"],
+    // The license notices script (packaging/licenses) is tested here too.
+    include: ["src/**/*.test.{ts,tsx}", "../packaging/licenses/*.test.mjs"],
     coverage: {
       provider: "v8",
       reportsDirectory: "../coverage/ui",

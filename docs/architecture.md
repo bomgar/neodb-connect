@@ -184,6 +184,9 @@ XDG paths are used on Linux **and** macOS. The app never writes `config.toml`.
   end-to-end tests run Neovim, the language server and SQLite together.
 - Logic stays out of thin glue (Tauri commands, React components, I/O) so it can
   be tested.
+- License allowlist: `just notices` (in `just check`) fails when a Rust crate in
+  the bundle or a frontend production dependency has a license not accepted in
+  `about.toml`.
 
 ## Releases
 

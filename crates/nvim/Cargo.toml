@@ -4,6 +4,7 @@ description = "Embedded Neovim process management and UI protocol for querymoon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]

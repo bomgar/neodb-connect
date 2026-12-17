@@ -28,6 +28,12 @@ Apple developer account.
 - 2026-12-17: Releases are gated on a successful CI run for the tagged commit;
   pre-release tags (with `-`) skip Homebrew and AUR; workflow actions are pinned
   to commit SHAs (updated by Dependabot); the AUR host key is pinned (#51, #52).
+- 2026-12-17: Every bundle ships `THIRD-PARTY-NOTICES.txt` (Rust crates via
+  cargo-about, frontend production dependencies via `pnpm licenses`), generated at
+  build time rather than committed so it cannot go stale; `.deb` under
+  `/usr/share/doc/querymoon/`, macOS app under `Contents/Resources/`. The same
+  step fails on a license outside the allowlist in `about.toml` and runs in
+  `just check` (#59).
 
 ## Consequences
 

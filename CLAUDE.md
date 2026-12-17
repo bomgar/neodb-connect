@@ -130,7 +130,9 @@ docs/product.md     # what querymoon is: principles, features, non-goals
 docs/architecture.md # components, flows, paths, testing
 docs/decisions/     # decision records (NNNN-*.md, index in README.md, template.md)
 docs/releasing.md   # versioning and the release workflow
-packaging/          # Homebrew cask and AUR templates (rendered on release)
+about.toml          # cargo-about: license allowlist (Rust + frontend), nvim-rs exception
+packaging/          # Homebrew cask and AUR templates (rendered on release);
+                    #   licenses/ = notices template + frontend notices/check script
 justfile            # single entry point for all tasks
 ```
 
@@ -139,7 +141,9 @@ New crates go under `crates/` when a feature needs them.
 ## License
 
 Apache-2.0 (`LICENSE`), also set in `Cargo.toml` and `package.json`. New dependencies
-must be compatible with it (no GPL-only crates/packages).
+must be compatible with it (no GPL-only crates/packages): `just notices` (part of
+`just check`) fails when a Rust or frontend production dependency has a license
+not on the allowlist in `about.toml`. Extending the allowlist is a reviewed change.
 
 ## Working agreements
 
@@ -170,7 +174,7 @@ must be compatible with it (no GPL-only crates/packages).
 ## Commands
 
 Requirements: Neovim 0.13+ (also for the tests), rustup (toolchain + components come from `rust-toolchain.toml`),
-`cargo install cargo-llvm-cov`, Node ≥ 22.12 (`.node-version` pins 24), pnpm, `just`,
+`cargo install cargo-llvm-cov`, `cargo install --locked cargo-about --features cli`, Node ≥ 22.12 (`.node-version` pins 24), pnpm, `just`,
 on Linux the WebKitGTK 4.1 dev packages.
 
 ```
@@ -186,6 +190,7 @@ just coverage-html  # browse Rust coverage
 just coverage-summary  # markdown coverage table (after `just coverage`)
 just check          # everything CI runs — run before committing
 just set-version X.Y.Z  # bump the version everywhere (see docs/releasing.md)
+just notices        # third-party license notices + license allowlist check
 just bundle-deb     # .deb package (Linux); bundle-macos for the macOS app
 ```
 

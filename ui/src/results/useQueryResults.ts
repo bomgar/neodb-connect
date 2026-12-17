@@ -28,8 +28,8 @@ export type ResultsSource = {
   fetch: (connectionId: string, resultId: number) => Promise<Page>;
   cancel: (connectionId: string) => Promise<void>;
   sort: (
-    connectionId: string,
-    sql: string,
+    runId: number,
+    index: number,
     column: number | null,
     descending: boolean,
   ) => Promise<SingleResult>;
@@ -70,24 +70,18 @@ export type QueryResults = {
   loadMore: (runId: number, index: number, connectionId: string, resultId: number) => void;
   cancel: (connectionId: string) => void;
   /** Re-runs a statement of a run sorted (`null`: unsorted). */
-  sort: (
-    runId: number,
-    index: number,
-    connectionId: string,
-    sql: string,
-    sort: SortOrder | null,
-  ) => void;
+  sort: (runId: number, index: number, sort: SortOrder | null) => void;
   /** Copy format and header choice (remembered app-wide). */
   settings: ResultSettings;
   changeSettings: (change: Partial<ResultSettings>) => void;
   /** Puts a selection on the clipboard (rows/columns in the copy format). */
   copy: (payload: CopyPayload) => Promise<void>;
   /**
-   * Exports a statement's result to a file chosen in a save dialog; resolves to
-   * the summary, or null if no file was chosen.
+   * Exports a statement's result (with its current sort) to a file chosen in a
+   * save dialog; resolves to the summary, or null if no file was chosen.
    */
   exportStatement: (
-    request: { connectionId: string; sql: string; format: ExportFormat; name: string },
+    request: { runId: number; index: number; format: ExportFormat; name: string },
     onProgress: (rows: number) => void,
   ) => { id: number; done: Promise<ExportSummary | null> };
   cancelExport: (id: number) => void;
@@ -146,10 +140,10 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
   );
 
   const sort = useCallback(
-    (runId: number, index: number, connectionId: string, sql: string, order: SortOrder | null) => {
+    (runId: number, index: number, order: SortOrder | null) => {
       dispatch({ type: "sortStarted", runId, index });
       source
-        .sort(connectionId, sql, order?.column ?? null, order?.descending ?? false)
+        .sort(runId, index, order?.column ?? null, order?.descending ?? false)
         .then((result) => dispatch({ type: "sorted", runId, index, sort: order, result }))
         .catch((err: unknown) =>
           dispatch({ type: "sortFailed", runId, index, message: String(err) }),
@@ -191,7 +185,7 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
 
   const exportStatement = useCallback(
     (
-      request: { connectionId: string; sql: string; format: ExportFormat; name: string },
+      request: { runId: number; index: number; format: ExportFormat; name: string },
       onProgress: (rows: number) => void,
     ) => {
       const id = nextExportId++;

@@ -137,14 +137,23 @@ connection's catalog, its open result and a remembered check failure.
 ## Result panel
 
 A reducer over query events keeps runs and result sets per buffer; the grid is a
-virtualized table. Sorting, copy and export are backend operations:
+virtualized table. Sorting, copy and export are backend operations. The backend
+keeps the statements of each buffer's last run (text, connection, read-only flag,
+current sort); the panel refers to them by run id and statement index and never
+sends SQL (ADR 0025). Only read-only statements (`split::read_only`) are sorted or
+exported.
 
 - **Sort** re-runs the statement wrapped as
   `select * from (<sql>) as querymoon_sorted order by <n>`.
 - **Copy** formats the selection (the loaded rows, with the grid's clipped values)
   with the same Rust writers as export and puts it on the clipboard.
-- **Export** asks for a file (backend dialog), re-runs the statement on its own
-  session and streams pages into `<file>.partial`, renamed when complete.
+- **Export** asks for a file (backend dialog), re-runs the statement with its
+  current sort on its own read-only session and streams pages into
+  `<file>.partial`, renamed when complete.
+
+The webview runs under a strict content security policy (`tauri.conf.json`:
+only the app's own scripts, styles, images and fonts, `connect-src` only Tauri
+IPC); violations are forwarded to the app log.
 
 ## Theme
 

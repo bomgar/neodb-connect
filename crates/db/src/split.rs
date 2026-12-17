@@ -281,19 +281,13 @@ pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
 /// completion instead of page by page.
 #[must_use]
 pub fn modifies_data(sql: &str, dialect: Dialect) -> bool {
-    let scanner = Scanner {
-        s: sql.as_bytes(),
-        dialect,
-    };
-    let mut words = Vec::new();
-    let mut i = 0;
-    while i < sql.len() {
-        let (token, next) = scanner.token(i);
-        if let Token::Word(range) = token {
-            words.push(sql[range].to_ascii_uppercase());
-        }
-        i = next;
-    }
+    let words: Vec<String> = significant(sql, dialect)
+        .into_iter()
+        .filter_map(|t| match t {
+            Sig::Word(w) => Some(w),
+            _ => None,
+        })
+        .collect();
     let Some(first) = words.first() else {
         return false;
     };
@@ -308,6 +302,116 @@ pub fn modifies_data(sql: &str, dialect: Dialect) -> bool {
             ),
             _ => false,
         }),
+        _ => false,
+    }
+}
+
+/// A significant token for classifying a statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sig {
+    /// A bare word, upper-cased.
+    Word(String),
+    /// A single punctuation byte outside strings (`(`, `=`, ...).
+    Punct(u8),
+    /// A string, quoted identifier or similar.
+    Other,
+    Semicolon,
+}
+
+fn significant(sql: &str, dialect: Dialect) -> Vec<Sig> {
+    let scanner = Scanner {
+        s: sql.as_bytes(),
+        dialect,
+    };
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < sql.len() {
+        let (token, next) = scanner.token(i);
+        match token {
+            Token::Trivia => {}
+            Token::Word(range) => tokens.push(Sig::Word(sql[range].to_ascii_uppercase())),
+            Token::Atom if next == i + 1 => tokens.push(Sig::Punct(sql.as_bytes()[i])),
+            Token::Atom => tokens.push(Sig::Other),
+            Token::Semicolon => tokens.push(Sig::Semicolon),
+        }
+        i = next;
+    }
+    tokens
+}
+
+/// SQLite pragmas that take an argument in parentheses and only read.
+const READING_PRAGMAS: &[&str] = &[
+    "TABLE_INFO",
+    "TABLE_XINFO",
+    "TABLE_LIST",
+    "INDEX_INFO",
+    "INDEX_XINFO",
+    "INDEX_LIST",
+    "FOREIGN_KEY_LIST",
+    "FOREIGN_KEY_CHECK",
+    "INTEGRITY_CHECK",
+    "QUICK_CHECK",
+];
+
+/// SQLite pragmas that change something even without an argument.
+const ACTING_PRAGMAS: &[&str] = &[
+    "OPTIMIZE",
+    "WAL_CHECKPOINT",
+    "INCREMENTAL_VACUUM",
+    "SHRINK_MEMORY",
+];
+
+/// Whether a statement only reads, judged from its words (outside strings and
+/// comments), so it may safely run again (export, sorting): `SELECT` (without
+/// `INTO`), `WITH` without a data-modifying part, `VALUES`, `TABLE`, `SHOW`,
+/// `EXPLAIN` without `ANALYZE`, and `PRAGMA` reads (no `=`; arguments only for
+/// known reading pragmas). Anything else, and more than one statement, is not.
+/// Functions with side effects called from a query are not detected.
+#[must_use]
+pub fn read_only(sql: &str, dialect: Dialect) -> bool {
+    let tokens = significant(sql, dialect);
+    if tokens.contains(&Sig::Semicolon) {
+        return false;
+    }
+    let has = |word: &str| {
+        tokens
+            .iter()
+            .any(|t| matches!(t, Sig::Word(w) if w == word))
+    };
+    let Some(first) = tokens.iter().find_map(|t| match t {
+        Sig::Punct(b'(') => None,
+        Sig::Word(w) => Some(Some(w.as_str())),
+        _ => Some(None),
+    }) else {
+        return false;
+    };
+    match first {
+        Some("SELECT" | "WITH" | "VALUES" | "TABLE") => {
+            !has("INTO") && !modifies_data(sql, dialect)
+        }
+        Some("SHOW") => dialect == Dialect::Postgres,
+        Some("EXPLAIN") => !has("ANALYZE") && !has("ANALYSE"),
+        Some("PRAGMA") => {
+            if tokens.contains(&Sig::Punct(b'=')) {
+                return false;
+            }
+            let name = match tokens.iter().position(|t| *t == Sig::Punct(b'(')) {
+                Some(open) => tokens[..open].iter().rev().find_map(|t| match t {
+                    Sig::Word(w) => Some(w.as_str()),
+                    _ => None,
+                }),
+                None => tokens.iter().rev().find_map(|t| match t {
+                    Sig::Word(w) => Some(w.as_str()),
+                    _ => None,
+                }),
+            };
+            let with_argument = tokens.contains(&Sig::Punct(b'('));
+            match name {
+                Some(name) if with_argument => READING_PRAGMAS.contains(&name),
+                Some(name) => name != "PRAGMA" && !ACTING_PRAGMAS.contains(&name),
+                None => false,
+            }
+        }
         _ => false,
     }
 }
@@ -561,5 +665,60 @@ mod tests {
         assert!(!pg("select 1"));
         assert!(!pg(""));
         assert!(!pg("-- only a comment"));
+    }
+
+    #[test]
+    fn recognises_read_only_statements() {
+        let pg = |sql| read_only(sql, Dialect::Postgres);
+        let lite = |sql| read_only(sql, Dialect::Sqlite);
+        for sql in [
+            "select * from t",
+            "-- note\nSELECT 'insert into' from t for update",
+            "with a as (select 1) select * from a",
+            "values (1), (2)",
+            "table t",
+            "show search_path",
+            "explain select 1",
+            "(select 1) union (select 2)",
+        ] {
+            assert!(pg(sql), "{sql}");
+        }
+        for sql in [
+            "update t set x = 1 returning *",
+            "insert into t values (1) returning *",
+            "delete from t returning *",
+            "with d as (delete from t returning *) select * from d",
+            "select * into copy from t",
+            "explain analyze delete from t",
+            "explain (analyze) select 1",
+            "create table x as select 1",
+            "select 1; delete from t",
+            "call p()",
+            "",
+            "-- nothing",
+            "'text'",
+        ] {
+            assert!(!pg(sql), "{sql}");
+        }
+        assert!(!lite("show tables"));
+        for sql in [
+            "pragma table_info(t)",
+            "PRAGMA main.index_list('t')",
+            "pragma user_version",
+            "pragma journal_mode",
+            "explain query plan select 1",
+        ] {
+            assert!(lite(sql), "{sql}");
+        }
+        for sql in [
+            "pragma user_version = 3",
+            "pragma foreign_keys(1)",
+            "pragma optimize",
+            "pragma wal_checkpoint",
+            "pragma",
+            "replace into t values (1)",
+        ] {
+            assert!(!lite(sql), "{sql}");
+        }
     }
 }

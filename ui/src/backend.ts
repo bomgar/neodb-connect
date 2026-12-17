@@ -365,6 +365,8 @@ export type QueryEvent =
       path: string | null;
       connectionId: string;
       statements: string[];
+      /** Per statement: it only reads, so sorting and export may run it again. */
+      readOnly: boolean[];
     }
   | { type: "statementStarted"; runId: number; index: number }
   | {
@@ -392,14 +394,17 @@ export function fetchResultPage(connectionId: string, resultId: number): Promise
 /** Mirrors `execution::SingleResult`. */
 export type SingleResult = { outcome: Outcome; resultId: number | null; elapsedMs: number };
 
-/** Re-runs a statement sorted by a column (0-based); `column: null` runs it unsorted. */
+/**
+ * Re-runs statement `index` of run `runId` sorted by a column (0-based);
+ * `column: null` runs it unsorted. The backend holds the statement's SQL.
+ */
 export function sortResult(
-  connectionId: string,
-  sql: string,
+  runId: number,
+  index: number,
   column: number | null,
   descending: boolean,
 ): Promise<SingleResult> {
-  return invoke<SingleResult>("result_sort", { connectionId, sql, column, descending });
+  return invoke<SingleResult>("result_sort", { runId, index, column, descending });
 }
 
 /** Mirrors `export::Format`. */
@@ -441,13 +446,14 @@ export function copyText(text: string): Promise<void> {
 export type ExportSummary = { rows: number; elapsedMs: number; path: string };
 
 /**
- * Asks where to save, then exports the statement's result (re-run, streamed);
- * `null` when the save dialog was cancelled.
+ * Asks where to save, then exports the result of statement `index` of run `runId`
+ * (re-run with its current sort, streamed); `null` when the save dialog was
+ * cancelled.
  */
 export function exportResult(
   request: {
-    connectionId: string;
-    sql: string;
+    runId: number;
+    index: number;
     format: ExportFormat;
     header: boolean;
     name: string;

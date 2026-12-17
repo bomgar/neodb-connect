@@ -279,7 +279,9 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   load page by page while you scroll.
 - **Sorting:** click a column header (ascending → descending → off). The statement
   runs again on the database as `select * from (<statement>) order by <column>`,
-  so the whole result is sorted, not just the loaded rows.
+  so the whole result is sorted, not just the loaded rows. Statements that change
+  data (`insert`/`update`/`delete ... returning`, data-modifying `with`) are not
+  run again, so their results cannot be sorted or exported; copy the rows instead.
 - **In the grid** (click it or Tab to it): `h` `j` `k` `l` / arrows move a cell
   cursor, `0` `$` first/last column, `gg` `G` first/last row, `Ctrl-d` `Ctrl-u`
   half a page, `Enter` or `o` (or a double-click) opens the row details. Drag a
@@ -293,9 +295,9 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   uses the values the grid shows, which are cut after 10 000 characters (binary
   after 5 000 bytes) and end in `…`; export them to get them in full.
 - **Export:** the toolbar's CSV / TSV / JSON buttons ask for a file, run the
-  statement again and stream all rows into it (results of any size, values never
-  cut; progress and Cancel in the toolbar). JSON is JSON Lines: one compact object
-  per row.
+  statement again (read-only, in the current sort order) and stream all rows into
+  it (results of any size, values never cut; progress and Cancel in the toolbar).
+  JSON is JSON Lines: one compact object per row.
 - **Errors** are shown in the panel and as a diagnostic on the failing statement,
   at the position the database reports. It stays until you edit that statement or
   run again.

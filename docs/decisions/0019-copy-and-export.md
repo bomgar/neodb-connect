@@ -36,3 +36,8 @@ grid, `CellValues::Full` for export; fetched pages follow the choice made at
 execution). **Copy works on the rows the panel holds, which are the grid's clipped
 values**: a value longer than 10 000 characters is copied with its `…` cut. Use
 export for such values.
+
+2026-12-17 (#45, #40, #41): **export refers to a backend-held statement** (run id
+and index), **only re-runs read-only statements** (others: buttons disabled, copy
+the loaded rows), runs on a read-only session, and **applies the current sort**
+(ADR 0025).

@@ -77,6 +77,7 @@ function RowsView({
       <ResultToolbar
         run={run}
         statement={statement}
+        index={index}
         results={results}
         name={name}
         selection={selection}
@@ -106,17 +107,16 @@ function RowsView({
             setDetail(true);
           }}
           sort={statement.sort}
-          onSort={(column) => {
-            if (!statement.sorting) {
-              results.sort(
-                run.runId,
-                index,
-                run.connectionId,
-                statement.sql,
-                nextSort(statement.sort, column),
-              );
-            }
-          }}
+          // Sorting runs the statement again: only for statements that only read.
+          onSort={
+            statement.readOnly
+              ? (column) => {
+                  if (!statement.sorting) {
+                    results.sort(run.runId, index, nextSort(statement.sort, column));
+                  }
+                }
+              : undefined
+          }
           onLoadMore={() => {
             if (statement.resultId !== null) {
               results.loadMore(run.runId, index, run.connectionId, statement.resultId);

@@ -11,7 +11,7 @@ render() {
   sed -e "s/@VERSION@/$version/g" -e "s/@PKGVER@/$pkgver/g" \
       -e "s/@DEB_SHA256@/$deb_sha/g" -e "s/@MACOS_SHA256@/$macos_sha/g" "$1" > "$2"
 }
-render "$here/homebrew/neodb-connect.rb.in" "$out/homebrew/neodb-connect.rb"
+render "$here/homebrew/querymoon.rb.in" "$out/homebrew/querymoon.rb"
 render "$here/aur/PKGBUILD.in" "$out/aur/PKGBUILD"
 render "$here/aur/SRCINFO.in" "$out/aur/.SRCINFO"
 if grep -rq '@[A-Z0-9_]*@' "$out"; then

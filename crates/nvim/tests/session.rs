@@ -1,10 +1,10 @@
 //! Integration tests against a real, headless Neovim (0.13+ must be installed).
 //! The user's config, data and state are isolated in a temporary directory.
 
-use neodb_nvim::discovery::{self, SearchContext};
-use neodb_nvim::session::{IgnoreNotifications, LaunchOptions, Session, StartError};
-use neodb_nvim::ui::{PluginEvent, RedrawHandler};
-use neodb_nvim::version;
+use querymoon_nvim::discovery::{self, SearchContext};
+use querymoon_nvim::session::{IgnoreNotifications, LaunchOptions, Session, StartError};
+use querymoon_nvim::ui::{PluginEvent, RedrawHandler};
+use querymoon_nvim::version;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,7 +57,7 @@ async fn starts_attached_in_cwd_with_flag() {
     assert!(session.pid().is_some());
 
     let info = session.info().await.unwrap();
-    assert!(info.neodb_flag);
+    assert!(info.querymoon_flag);
     assert_eq!(
         info.cwd.canonicalize().unwrap(),
         opts.cwd.canonicalize().unwrap()
@@ -71,7 +71,7 @@ async fn user_config_sees_flag() {
     let sandbox = tempfile::tempdir().unwrap();
     let opts = isolated(
         sandbox.path(),
-        "vim.g.flag_seen_by_config = vim.g.neodb == true",
+        "vim.g.flag_seen_by_config = vim.g.querymoon == true",
     );
     let mut session = Session::start(&opts, IgnoreNotifications).await.unwrap();
     // info() waits until Neovim answers, i.e. after startup (and init.lua) ran.
@@ -172,13 +172,13 @@ async fn dropping_the_session_kills_neovim() {
     assert!(!info.is_clean(), "{info:?}");
 }
 
-/// Like `isolated`, plus the neodb plugin runtime in `NEODB_RUNTIME`.
+/// Like `isolated`, plus the querymoon plugin runtime in `QUERYMOON_RUNTIME`.
 fn with_plugin(sandbox: &Path, init_lua: &str) -> LaunchOptions {
     let mut opts = isolated(sandbox, init_lua);
     let runtime = sandbox.join("runtime");
-    neodb_nvim::runtime::write(&runtime).unwrap();
+    querymoon_nvim::runtime::write(&runtime).unwrap();
     opts.env
-        .push(("NEODB_RUNTIME".into(), runtime.into_os_string()));
+        .push(("QUERYMOON_RUNTIME".into(), runtime.into_os_string()));
     opts
 }
 
@@ -253,7 +253,7 @@ async fn user_config_can_customize_opening() {
     let sandbox = tempfile::tempdir().unwrap();
     let opts = with_plugin(
         sandbox.path(),
-        "require('neodb').setup({ open = function(path) vim.g.opened = path end })",
+        "require('querymoon').setup({ open = function(path) vim.g.opened = path end })",
     );
     let (handler, _) = recording_handler();
     let mut session = Session::start(&opts, handler).await.unwrap();
@@ -302,7 +302,7 @@ async fn health_check_reports_attach_state() {
         .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap();
-    session.nvim.command("checkhealth neodb").await.unwrap();
+    session.nvim.command("checkhealth querymoon").await.unwrap();
     // The report is filled in asynchronously.
     let read = r#"
 for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -317,12 +317,12 @@ return ""
         let text = session.nvim.exec_lua(read, vec![]).await.unwrap();
         let text = text.as_str().unwrap_or_default().to_owned();
         if text.contains("language server") || tokio::time::Instant::now() > deadline {
-            break neodb_nvim::Value::from(text);
+            break querymoon_nvim::Value::from(text);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let report = report.as_str().unwrap();
-    assert!(report.contains("neodb-connect"), "{report}");
+    assert!(report.contains("querymoon"), "{report}");
     assert!(report.contains("language server socket"), "{report}");
     assert!(!report.contains("ERROR"), "{report}");
     session.kill().await;
@@ -338,7 +338,7 @@ async fn attach_without_runtime_fails_clearly() {
         .attach_plugin(&sandbox.path().join("lsp.sock"), &opts.cwd, &[])
         .await
         .unwrap_err();
-    assert!(err.contains("neodb plugin"), "{err}");
+    assert!(err.contains("querymoon plugin"), "{err}");
     session.kill().await;
 }
 

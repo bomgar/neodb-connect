@@ -1,7 +1,7 @@
 //! Which connection a file belongs to: `connections/<id>/sql/**` → `<id>`.
 
-use neodb_db::config::ConnectionId;
-use neodb_db::store::{CONNECTIONS_DIR, SQL_DIR};
+use querymoon_db::config::ConnectionId;
+use querymoon_db::store::{CONNECTIONS_DIR, SQL_DIR};
 use std::path::{Component, Path, PathBuf};
 
 /// Best-effort canonical form: resolves symlinks of the longest existing ancestor

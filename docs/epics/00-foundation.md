@@ -16,10 +16,10 @@ coverage gate in place now is far cheaper than adding it to an existing codebase
 In:
 - Cargo workspace with only the Tauri app crate; React + TypeScript frontend
 - Resizable three-pane layout with placeholder content
-- App config read once at startup from `$XDG_CONFIG_HOME/neodb-connect/config.toml`
+- App config read once at startup from `$XDG_CONFIG_HOME/querymoon/config.toml`
   (default `~/.config/...`), same paths on Linux and macOS
 - Central working directory: `working_dir` from the config, default
-  `$XDG_DATA_HOME/neodb-connect` (`~/.local/share/...`); `NEODB_WORKING_DIR` overrides
+  `$XDG_DATA_HOME/querymoon` (`~/.local/share/...`); `QUERYMOON_WORKING_DIR` overrides
   it for one run (development, demos, tests). Created if missing.
 - A missing config file is fine (defaults); an invalid one does not stop the app:
   defaults are used and the problem is shown in the UI and logged
@@ -64,10 +64,10 @@ Each slice ends in something runnable and is committed separately.
 - [x] Slice 5 — CI (GitHub Actions, green on Linux + macOS)
 
 ## Validation (demo)
-- `just dev` with no config shows `~/.local/share/neodb-connect` in title and status
+- `just dev` with no config shows `~/.local/share/querymoon` in title and status
   bar, and the directory exists afterwards.
-- Setting `working_dir` in `~/.config/neodb-connect/config.toml` and restarting uses
-  it; `NEODB_WORKING_DIR=/tmp/x just dev` overrides it.
+- Setting `working_dir` in `~/.config/querymoon/config.toml` and restarting uses
+  it; `QUERYMOON_WORKING_DIR=/tmp/x just dev` overrides it.
 - A broken config file still starts the app, with the problem visible in the UI.
 - A thrown error in the frontend appears in the backend log.
 - Panes resize by dragging.
@@ -93,7 +93,7 @@ _none — ready to implement_
 - Rust `rust-version` tracks current stable (now 1.100): an app has no reason to support old
   compilers, and an old MSRV made the resolver hold back dependencies.
 - Node 24 pinned via `.node-version` (Vite 8 needs ≥ 22.12).
-- Backend logging via `tracing`, filter from `NEODB_LOG`, invalid values fall back to
+- Backend logging via `tracing`, filter from `QUERYMOON_LOG`, invalid values fall back to
   `info` with a warning.
 - Rust coverage counts everything except `src/main.rs`; glue in `lib.rs` is counted
   (and currently uncovered) rather than excluded.
@@ -102,10 +102,10 @@ _none — ready to implement_
 - Config/data paths follow XDG on **both** Linux and macOS (like Neovim itself);
   `XDG_CONFIG_HOME` / `XDG_DATA_HOME` respected.
 - Config is read **once at startup**; changes need a restart.
-- One-off override via **`NEODB_WORKING_DIR`** env var only (no CLI flag).
+- One-off override via **`QUERYMOON_WORKING_DIR`** env var only (no CLI flag).
 - Config rejects unknown keys (typos surface as a visible problem). `working_dir`
   must be absolute or `~/...`; anything else is reported and the default is used.
-- Tauri keeps webview data in `$XDG_DATA_HOME/dev.neodb.connect` (from the bundle
+- Tauri keeps webview data in `$XDG_DATA_HOME/dev.querymoon.app` (from the bundle
   identifier), separate from our working directory.
 - CI: Linux runs `just check` + coverage table in the job summary; macOS runs
   `just lint test`; both build. pnpm pinned via `packageManager`.

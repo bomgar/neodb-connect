@@ -1,6 +1,6 @@
 //! Executing SQL on a real SQLite database.
 
-use neodb_db::driver::{ColumnKind, ConnectTarget, Outcome, Page, ResultColumn, Session};
+use querymoon_db::driver::{ColumnKind, ConnectTarget, Outcome, Page, ResultColumn, Session};
 use std::time::Duration;
 
 async fn session(dir: &tempfile::TempDir) -> Session {
@@ -242,7 +242,7 @@ async fn cancels_a_running_statement() {
 async fn dialect_is_sqlite() {
     let dir = tempfile::tempdir().unwrap();
     let session = session(&dir).await;
-    assert_eq!(session.dialect(), neodb_db::split::Dialect::Sqlite);
+    assert_eq!(session.dialect(), querymoon_db::split::Dialect::Sqlite);
     session.close().await;
 }
 
@@ -264,7 +264,7 @@ async fn closing_the_open_result_frees_the_table() {
 
 #[tokio::test]
 async fn checks_statements_without_running_them() {
-    use neodb_db::driver::{Problem, Severity};
+    use querymoon_db::driver::{Problem, Severity};
     let dir = tempfile::tempdir().unwrap();
     let session = session(&dir).await;
     assert_eq!(session.check("select n from numbers").await.unwrap(), None);
@@ -338,7 +338,7 @@ async fn loads_the_catalog() {
     assert_eq!(items.columns.len(), 6);
     assert_eq!(
         catalog.relation(None, "cheap").unwrap().1.kind,
-        neodb_db::driver::RelationKind::View
+        querymoon_db::driver::RelationKind::View
     );
     // Functions are listed where this SQLite build supports it.
     if !catalog.functions.is_empty() {

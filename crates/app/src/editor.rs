@@ -1,11 +1,11 @@
 //! The embedded Neovim editor: launching it and tracking its status for the UI.
 
 use crate::paths;
-use neodb_nvim::discovery::{self, SearchContext};
-use neodb_nvim::grid::{Frame, Grid};
-use neodb_nvim::session::{LaunchOptions, Session};
-use neodb_nvim::ui::{PluginEvent, RedrawHandler};
-use neodb_nvim::version;
+use querymoon_nvim::discovery::{self, SearchContext};
+use querymoon_nvim::grid::{Frame, Grid};
+use querymoon_nvim::session::{LaunchOptions, Session};
+use querymoon_nvim::ui::{PluginEvent, RedrawHandler};
+use querymoon_nvim::version;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -34,8 +34,8 @@ pub enum EditorStatus {
         nvim_path: String,
         /// Neovim's working directory, for display.
         cwd: String,
-        /// `vim.g.neodb` as read back from Neovim; `None` if it did not answer.
-        neodb_flag: Option<bool>,
+        /// `vim.g.querymoon` as read back from Neovim; `None` if it did not answer.
+        querymoon_flag: Option<bool>,
     },
     Failed {
         message: String,
@@ -51,7 +51,7 @@ pub enum EditorStatus {
 impl EditorStatus {
     /// The status after Neovim ended with `info`.
     #[must_use]
-    pub fn exited(info: &neodb_nvim::session::ExitInfo) -> Self {
+    pub fn exited(info: &querymoon_nvim::session::ExitInfo) -> Self {
         Self::Exited {
             message: format!("Neovim {}.", info.describe()),
             crashed: !info.is_clean(),
@@ -69,11 +69,11 @@ pub struct LaunchInput {
     pub working_dir: PathBuf,
     /// Extra environment for the Neovim process.
     pub env: Vec<(OsString, OsString)>,
-    /// The neodb plugin to activate after startup, if any.
+    /// The querymoon plugin to activate after startup, if any.
     pub plugin: Option<PluginSetup>,
 }
 
-/// Where the neodb plugin's runtime and the language server socket are.
+/// Where the querymoon plugin's runtime and the language server socket are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginSetup {
     pub runtime: PathBuf,
@@ -102,7 +102,7 @@ impl ActiveBuffer {
                 let path = path.clone().filter(|_| buftype.is_empty());
                 let connection_id = path
                     .as_deref()
-                    .and_then(|p| neodb_lsp::binding::connection_for(p, working_dir))
+                    .and_then(|p| querymoon_lsp::binding::connection_for(p, working_dir))
                     .map(|id| id.to_string());
                 Some(Self {
                     path,
@@ -168,7 +168,7 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
     let mut env = input.env.clone();
     if let Some(plugin) = &input.plugin {
         env.push((
-            neodb_nvim::session::RUNTIME_ENV.into(),
+            querymoon_nvim::session::RUNTIME_ENV.into(),
             plugin.runtime.clone().into_os_string(),
         ));
     }
@@ -183,8 +183,8 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
         Ok(session) => session,
         Err(err) => return failed(err.to_string()),
     };
-    let (cwd, neodb_flag) = match session.info().await {
-        Ok(info) => (info.cwd, Some(info.neodb_flag)),
+    let (cwd, querymoon_flag) = match session.info().await {
+        Ok(info) => (info.cwd, Some(info.querymoon_flag)),
         Err(err) => {
             tracing::warn!("nvim started but did not report its state: {err}");
             (input.working_dir.clone(), None)
@@ -202,7 +202,7 @@ pub async fn launch(input: LaunchInput, handler: RedrawHandler) -> (EditorStatus
         version: found_version.to_string(),
         nvim_path: display(&nvim),
         cwd: display(&cwd),
-        neodb_flag,
+        querymoon_flag,
     };
     (status, Some(session))
 }
@@ -453,7 +453,7 @@ impl Editor {
         Ok(())
     }
 
-    async fn on_exit(&self, generation: u64, info: &neodb_nvim::session::ExitInfo) {
+    async fn on_exit(&self, generation: u64, info: &querymoon_nvim::session::ExitInfo) {
         if self.generation.load(Ordering::SeqCst) != generation {
             return; // A newer session replaced this one on purpose.
         }
@@ -559,7 +559,7 @@ impl Editor {
         .map_err(|e| e.to_string())
     }
 
-    async fn nvim(&self) -> Result<neodb_nvim::session::Nvim, String> {
+    async fn nvim(&self) -> Result<querymoon_nvim::session::Nvim, String> {
         self.session
             .lock()
             .await
@@ -607,8 +607,8 @@ mod tests {
     }
 
     fn grid_with_text() -> Arc<Mutex<Grid>> {
-        use neodb_nvim::Value;
-        use neodb_nvim::redraw::parse_redraw;
+        use querymoon_nvim::Value;
+        use querymoon_nvim::redraw::parse_redraw;
         let mut grid = Grid::new();
         let (events, _) = parse_redraw(&[Value::Array(vec![
             "grid_resize".into(),
@@ -819,12 +819,12 @@ mod tests {
             version: "0.13.0".into(),
             nvim_path: "/usr/bin/nvim".into(),
             cwd: "~/w".into(),
-            neodb_flag: Some(true),
+            querymoon_flag: Some(true),
         };
         let json = serde_json::to_value(&ready).unwrap();
         assert_eq!(json["state"], "ready");
         assert_eq!(json["nvimPath"], "/usr/bin/nvim");
-        assert_eq!(json["neodbFlag"], true);
+        assert_eq!(json["querymoonFlag"], true);
         assert_eq!(
             serde_json::to_value(EditorStatus::Starting).unwrap()["state"],
             "starting"
@@ -846,14 +846,14 @@ mod tests {
         let EditorStatus::Ready {
             version,
             cwd,
-            neodb_flag,
+            querymoon_flag,
             ..
         } = status
         else {
             panic!("expected Ready, got {status:?}");
         };
         assert!(version.starts_with("0.") || version.starts_with('1'));
-        assert_eq!(neodb_flag, Some(true));
+        assert_eq!(querymoon_flag, Some(true));
         // Displayed relative to the (temporary) home.
         assert!(cwd.ends_with("work"), "{cwd}");
         let mut session = session.expect("session");
@@ -1121,7 +1121,7 @@ mod tests {
     #[allow(clippy::too_many_lines)] // One scenario; splitting it restarts Neovim per step.
     async fn keymaps_and_commands_run_sql_end_to_end() {
         use crate::execution::{Execution, QueryEvent, StatementResult};
-        use neodb_db::driver::Outcome;
+        use querymoon_db::driver::Outcome;
 
         let home = tempfile::tempdir().unwrap();
         let wd = home.path().join("work");
@@ -1140,9 +1140,9 @@ mod tests {
         std::fs::write(&file, "select 1 as a;\nselect count(*) as n from t;\n").unwrap();
 
         let connections = Arc::new(crate::connections::Connections::new(
-            neodb_db::store::Store::new(&wd),
+            querymoon_db::store::Store::new(&wd),
             home.path().to_path_buf(),
-            Arc::new(neodb_db::secrets::MemorySecrets::default()),
+            Arc::new(querymoon_db::secrets::MemorySecrets::default()),
             Arc::new(|_| None),
         ));
         let events: Arc<Mutex<Vec<QueryEvent>>> = Arc::default();
@@ -1154,14 +1154,14 @@ mod tests {
             None,
         ));
         let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
-        let documents = neodb_lsp::Documents::new(&wd);
-        let _socket = neodb_lsp::socket::LspSocket::bind(
+        let documents = querymoon_lsp::Documents::new(&wd);
+        let _socket = querymoon_lsp::socket::LspSocket::bind(
             &runtime.socket(),
-            neodb_lsp::Context {
+            querymoon_lsp::Context {
                 documents: documents.clone(),
                 executor: execution,
                 check_delay: std::time::Duration::from_millis(50),
-                analysis: Arc::new(neodb_lsp::analysis::tolerant::Tolerant),
+                analysis: Arc::new(querymoon_lsp::analysis::tolerant::Tolerant),
             },
         )
         .unwrap();
@@ -1187,7 +1187,7 @@ mod tests {
                 .unwrap()
         };
         wait_for("the client to attach", async || {
-            (lua("return vim.b.neodb_connection").await.as_str() == Some("local")).then_some(())
+            (lua("return vim.b.querymoon_connection").await.as_str() == Some("local")).then_some(())
         })
         .await;
 
@@ -1240,7 +1240,7 @@ mod tests {
             (finished_runs(&events.lock().unwrap()) == 3).then_some(())
         })
         .await;
-        editor.input(":NeodbRunFile<CR>").await.unwrap();
+        editor.input(":QuerymoonRunFile<CR>").await.unwrap();
         wait_for("the file run", async || {
             (finished_runs(&events.lock().unwrap()) == 4).then_some(())
         })
@@ -1302,14 +1302,14 @@ mod tests {
                 .map(str::to_owned)
         })
         .await;
-        assert!(diagnostic.starts_with("neodb:0:9:"), "{diagnostic}");
+        assert!(diagnostic.starts_with("querymoon:0:9:"), "{diagnostic}");
         assert!(diagnostic.contains("syntax error"), "{diagnostic}");
 
         // Completion, hover and definition through Neovim's own LSP client.
         lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'select q. from t q;' })").await;
         let request = |method: &str, character: u32| {
             format!(
-                "local client = vim.lsp.get_clients({{ bufnr = 0, name = 'neodb' }})[1]; \
+                "local client = vim.lsp.get_clients({{ bufnr = 0, name = 'querymoon' }})[1]; \
                  local params = {{ textDocument = {{ uri = vim.uri_from_bufnr(0) }}, \
                                    position = {{ line = 0, character = {character} }} }}; \
                  local response = client:request_sync('{method}', params, 5000, 0); \
@@ -1342,55 +1342,58 @@ mod tests {
     /// An executor that runs nothing (these tests only need the language server).
     struct NoExecutor;
 
-    impl neodb_lsp::execute::Executor for NoExecutor {
+    impl querymoon_lsp::execute::Executor for NoExecutor {
         fn dialect(
             &self,
-            _: &neodb_db::config::ConnectionId,
-        ) -> Result<neodb_db::split::Dialect, String> {
+            _: &querymoon_db::config::ConnectionId,
+        ) -> Result<querymoon_db::split::Dialect, String> {
             Err("no execution in this test".into())
         }
 
         fn run(
             &self,
-            _: neodb_lsp::execute::RunRequest,
-            _: neodb_lsp::execute::ProgressSink,
-        ) -> neodb_lsp::execute::BoxFuture<'_, neodb_lsp::execute::RunOutcome> {
-            Box::pin(async { neodb_lsp::execute::RunOutcome::Rejected("no".into()) })
+            _: querymoon_lsp::execute::RunRequest,
+            _: querymoon_lsp::execute::ProgressSink,
+        ) -> querymoon_lsp::execute::BoxFuture<'_, querymoon_lsp::execute::RunOutcome> {
+            Box::pin(async { querymoon_lsp::execute::RunOutcome::Rejected("no".into()) })
         }
 
         fn cancel(
             &self,
-            _: &neodb_db::config::ConnectionId,
-        ) -> neodb_lsp::execute::BoxFuture<'_, ()> {
+            _: &querymoon_db::config::ConnectionId,
+        ) -> querymoon_lsp::execute::BoxFuture<'_, ()> {
             Box::pin(async {})
         }
 
         fn catalog(
             &self,
-            _: &neodb_db::config::ConnectionId,
-        ) -> neodb_lsp::execute::BoxFuture<
+            _: &querymoon_db::config::ConnectionId,
+        ) -> querymoon_lsp::execute::BoxFuture<
             '_,
-            Result<Arc<neodb_db::driver::catalog::Catalog>, String>,
+            Result<Arc<querymoon_db::driver::catalog::Catalog>, String>,
         > {
             Box::pin(async { Err("no catalog in this test".to_owned()) })
         }
 
-        fn reveal(&self, _: &neodb_db::config::ConnectionId, _: &str, _: &str) {}
+        fn reveal(&self, _: &querymoon_db::config::ConnectionId, _: &str, _: &str) {}
 
         fn check(
             &self,
-            _: &neodb_db::config::ConnectionId,
+            _: &querymoon_db::config::ConnectionId,
             _: Vec<String>,
-        ) -> neodb_lsp::execute::BoxFuture<
+        ) -> querymoon_lsp::execute::BoxFuture<
             '_,
-            Result<Vec<Option<neodb_lsp::execute::Problem>>, neodb_lsp::execute::CheckUnavailable>,
+            Result<
+                Vec<Option<querymoon_lsp::execute::Problem>>,
+                querymoon_lsp::execute::CheckUnavailable,
+            >,
         > {
-            Box::pin(async { Err(neodb_lsp::execute::CheckUnavailable { notice: None }) })
+            Box::pin(async { Err(querymoon_lsp::execute::CheckUnavailable { notice: None }) })
         }
     }
 
-    fn test_context(documents: &neodb_lsp::Documents) -> neodb_lsp::Context {
-        neodb_lsp::Context::new(documents.clone(), Arc::new(NoExecutor))
+    fn test_context(documents: &querymoon_lsp::Documents) -> querymoon_lsp::Context {
+        querymoon_lsp::Context::new(documents.clone(), Arc::new(NoExecutor))
     }
 
     #[tokio::test]
@@ -1403,9 +1406,9 @@ mod tests {
         std::fs::write(&file, "select 1;").unwrap();
 
         let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
-        let documents = neodb_lsp::Documents::new(&wd);
+        let documents = querymoon_lsp::Documents::new(&wd);
         let _socket =
-            neodb_lsp::socket::LspSocket::bind(&runtime.socket(), test_context(&documents))
+            querymoon_lsp::socket::LspSocket::bind(&runtime.socket(), test_context(&documents))
                 .unwrap();
 
         let editor = Arc::new(Editor::default());
@@ -1453,7 +1456,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let value = nvim
-                .exec_lua("return vim.b.neodb_connection", vec![])
+                .exec_lua("return vim.b.querymoon_connection", vec![])
                 .await
                 .unwrap();
             if value.as_str() == Some("local") {
@@ -1461,7 +1464,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "b:neodb_connection = {value}"
+                "b:querymoon_connection = {value}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

@@ -1,4 +1,4 @@
-# neodb-connect task runner. `just` lists all recipes.
+# querymoon task runner. `just` lists all recipes.
 # `just check` runs exactly what CI runs.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
@@ -7,7 +7,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 coverage_min := "70"
 
 # Files excluded from Rust coverage, with reasons:
-#   src/main.rs: binary entry point, only calls neodb_connect_lib::run().
+#   src/main.rs: binary entry point, only calls querymoon_lib::run().
 rust_cov_ignore := 'src/main\.rs$'
 
 default:

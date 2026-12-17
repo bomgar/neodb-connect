@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Keychain service name for all entries of this app.
-pub const SERVICE: &str = "neodb-connect";
+pub const SERVICE: &str = "querymoon";
 
 /// Stores secrets by account. Implementations may block (call off the async
 /// runtime).

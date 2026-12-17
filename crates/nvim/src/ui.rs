@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// Receives frames; called from Neovim's I/O task, so it must not block.
 pub type FrameSink = Arc<dyn Fn(Frame) + Send + Sync>;
 
-/// Receives events from the `neodb` plugin; must not block.
+/// Receives events from the `querymoon` plugin; must not block.
 pub type EventSink = Arc<dyn Fn(PluginEvent) + Send + Sync>;
 
-/// An event sent by the `neodb` Lua plugin (`rpcnotify(chan, "neodb", {...})`).
+/// An event sent by the `querymoon` Lua plugin (`rpcnotify(chan, "querymoon", {...})`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginEvent {
     /// The current buffer changed.
@@ -34,7 +34,7 @@ pub enum PluginEvent {
 }
 
 impl PluginEvent {
-    /// Parses the arguments of a `neodb` notification; unknown events give `None`.
+    /// Parses the arguments of a `querymoon` notification; unknown events give `None`.
     #[must_use]
     pub fn parse(args: &[Value]) -> Option<Self> {
         let map = args.first()?.as_map()?;
@@ -102,7 +102,7 @@ impl RedrawHandler {
         }
     }
 
-    /// Also delivers `neodb` plugin events to `events`.
+    /// Also delivers `querymoon` plugin events to `events`.
     #[must_use]
     pub fn with_events(mut self, events: EventSink) -> Self {
         self.events = Some(events);
@@ -143,7 +143,7 @@ impl Handler for RedrawHandler {
         // Handled synchronously: notifications must be applied in order anyway.
         match name.as_str() {
             "redraw" => self.handle_redraw(&args),
-            "neodb" => {
+            "querymoon" => {
                 if let (Some(events), Some(event)) = (&self.events, PluginEvent::parse(&args)) {
                     events(event);
                 }

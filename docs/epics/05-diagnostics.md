@@ -32,9 +32,9 @@ Out:
 - Local (offline) parsing → backlog, if ever needed
 
 ## Slices
-1. **Check API** (`neodb-db`) — `Session::check(sql)` on the metadata connection:
+1. **Check API** (`querymoon-db`) — `Session::check(sql)` on the metadata connection:
    syntax vs other problems, position, no side effects. Real-engine tests.
-2. **Live diagnostics** (`neodb-lsp`) — debounced checks per document, cache by
+2. **Live diagnostics** (`querymoon-lsp`) — debounced checks per document, cache by
    statement text, merge with execution diagnostics, lifecycle. Protocol tests.
 3. **App wiring** — checks through the connection manager (auto-connect, failure
    reported once, retry backoff); end-to-end test with real Neovim.

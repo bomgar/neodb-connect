@@ -1,14 +1,14 @@
 //! Backend logging setup.
 //!
-//! The log filter is read from the `NEODB_LOG` environment variable using the
-//! `tracing_subscriber` directive syntax (e.g. `debug` or `info,neodb_connect_lib=trace`).
+//! The log filter is read from the `QUERYMOON_LOG` environment variable using the
+//! `tracing_subscriber` directive syntax (e.g. `debug` or `info,querymoon_lib=trace`).
 //! An unset or invalid value falls back to [`DEFAULT_FILTER`]; an invalid value is
 //! reported once logging is up instead of being silently ignored.
 
 use tracing_subscriber::EnvFilter;
 
 /// Environment variable holding the log filter directives.
-pub const LOG_ENV: &str = "NEODB_LOG";
+pub const LOG_ENV: &str = "QUERYMOON_LOG";
 
 /// Filter used when [`LOG_ENV`] is unset, empty or invalid.
 pub const DEFAULT_FILTER: &str = "info";
@@ -76,9 +76,9 @@ mod tests {
 
     #[test]
     fn valid_directives_are_used() {
-        let resolved = resolve_filter(Some(" debug,neodb_connect_lib=trace "));
+        let resolved = resolve_filter(Some(" debug,querymoon_lib=trace "));
         let rendered = resolved.filter.to_string();
-        assert!(rendered.contains("neodb_connect_lib=trace"), "{rendered}");
+        assert!(rendered.contains("querymoon_lib=trace"), "{rendered}");
         assert!(rendered.contains("debug"), "{rendered}");
         assert!(resolved.rejected.is_none());
     }

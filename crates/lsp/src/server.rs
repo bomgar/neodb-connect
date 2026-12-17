@@ -34,20 +34,20 @@ use tower_lsp_server::ls_types::{
 use tower_lsp_server::{Client, LanguageServer, LspService};
 
 /// Name the server reports and the Neovim client uses.
-pub const SERVER_NAME: &str = "neodb";
+pub const SERVER_NAME: &str = "querymoon";
 
 /// Message for running SQL in a file that belongs to no connection.
 pub const NOT_BOUND: &str = "This file belongs to no connection: SQL files under \
     connections/<id>/sql/ in the working directory run on that connection.";
 
-/// Parameters of the `neodb/bufferInfo` request.
+/// Parameters of the `querymoon/bufferInfo` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BufferInfoParams {
     pub uri: Uri,
 }
 
-/// Result of the `neodb/bufferInfo` request.
+/// Result of the `querymoon/bufferInfo` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BufferInfo {
@@ -147,8 +147,8 @@ impl Shared {
         position: tower_lsp_server::ls_types::Position,
     ) -> Option<(
         String,
-        neodb_db::config::ConnectionId,
-        neodb_db::split::Dialect,
+        querymoon_db::config::ConnectionId,
+        querymoon_db::split::Dialect,
         usize,
     )> {
         let document = self.context.documents.get(uri)?;
@@ -223,7 +223,7 @@ impl Shared {
 
     /// After a run, the schema may have changed: check every document of the
     /// connection again.
-    fn recheck_connection(&self, connection: &neodb_db::config::ConnectionId) {
+    fn recheck_connection(&self, connection: &querymoon_db::config::ConnectionId) {
         let uris: Vec<String> = {
             let mut state = self.state();
             state
@@ -278,7 +278,7 @@ async fn begin_progress(
         return None;
     }
     let token = ProgressToken::String(format!(
-        "neodb-run-{}",
+        "querymoon-run-{}",
         NEXT_PROGRESS.fetch_add(1, Ordering::Relaxed)
     ));
     client.create_work_done_progress(token.clone()).await.ok()?;
@@ -411,7 +411,7 @@ fn run_action(title: &str, args: &RunArgs) -> CodeActionOrCommand {
 
 #[allow(clippy::unused_async_trait_impl, clippy::unused_async)] // Handlers are async by protocol.
 impl Backend {
-    /// Answers `neodb/bufferInfo`; works for documents that are not open, too.
+    /// Answers `querymoon/bufferInfo`; works for documents that are not open, too.
     ///
     /// # Errors
     ///
@@ -485,7 +485,7 @@ impl LanguageServer for Backend {
     async fn initialized(&self, _: InitializedParams) {
         self.shared
             .client
-            .log_message(MessageType::INFO, "neodb language server ready")
+            .log_message(MessageType::INFO, "querymoon language server ready")
             .await;
     }
 
@@ -541,7 +541,7 @@ impl LanguageServer for Backend {
             // Without a catalog, keywords still help.
             Err(_) => intelligence::complete(
                 &context,
-                &neodb_db::driver::catalog::Catalog::default(),
+                &querymoon_db::driver::catalog::Catalog::default(),
                 dialect,
             ),
         };
@@ -718,7 +718,7 @@ pub fn service(context: Context) -> (LspService<Backend>, tower_lsp_server::Clie
             diagnostics: Arc::default(),
         },
     })
-    .custom_method("neodb/bufferInfo", Backend::buffer_info)
+    .custom_method("querymoon/bufferInfo", Backend::buffer_info)
     .finish()
 }
 

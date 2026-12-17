@@ -1,6 +1,6 @@
 [package]
-name = "neodb-nvim"
-description = "Embedded Neovim process management and UI protocol for neodb-connect"
+name = "querymoon-nvim"
+description = "Embedded Neovim process management and UI protocol for querymoon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

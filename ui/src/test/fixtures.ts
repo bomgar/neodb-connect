@@ -2,10 +2,10 @@ import type { WorkspaceInfo } from "../backend";
 
 export function workspaceInfo(overrides: Partial<WorkspaceInfo> = {}): WorkspaceInfo {
   return {
-    workingDir: "~/.local/share/neodb-connect",
-    workingDirPath: "/home/u/.local/share/neodb-connect",
+    workingDir: "~/.local/share/querymoon",
+    workingDirPath: "/home/u/.local/share/querymoon",
     workingDirSource: "default",
-    configFile: "~/.config/neodb-connect/config.toml",
+    configFile: "~/.config/querymoon/config.toml",
     problems: [],
     ...overrides,
   };

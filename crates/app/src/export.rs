@@ -3,9 +3,9 @@
 //! size work and nothing is rendered.
 
 use crate::execution::Sessions;
-use neodb_db::config::ConnectionId;
-use neodb_db::driver::{Canceller, MAX_PAGE_SIZE, Outcome};
-use neodb_db::export::{Format, RowWriter};
+use querymoon_db::config::ConnectionId;
+use querymoon_db::driver::{Canceller, MAX_PAGE_SIZE, Outcome};
+use querymoon_db::export::{Format, RowWriter};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::BufWriter;
@@ -204,9 +204,9 @@ impl Exports {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neodb_db::driver::{ConnectTarget, Session};
-    use neodb_db::split::Dialect;
-    use neodb_lsp::execute::BoxFuture;
+    use querymoon_db::driver::{ConnectTarget, Session};
+    use querymoon_db::split::Dialect;
+    use querymoon_lsp::execute::BoxFuture;
     use std::time::Duration;
 
     struct SqliteSessions(PathBuf);

@@ -1,6 +1,6 @@
 //! The documents Neovim has open, as seen by the language server.
 
-use neodb_db::config::ConnectionId;
+use querymoon_db::config::ConnectionId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};

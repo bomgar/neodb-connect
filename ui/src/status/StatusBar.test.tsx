@@ -17,7 +17,7 @@ describe("StatusBar", () => {
   it.each([
     ["default", "default"],
     ["config", "from config"],
-    ["env", "from NEODB_WORKING_DIR"],
+    ["env", "from QUERYMOON_WORKING_DIR"],
   ] as const)("shows working dir and %s source", (source, label) => {
     const info = workspaceInfo({
       workingDir: "~/dbs",

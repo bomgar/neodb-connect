@@ -8,9 +8,9 @@ use crate::editor::{ActiveBuffer, Editor, EditorStatus, MouseInput};
 use crate::execution::Execution;
 use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
-use neodb_db::config::{ConnectionConfig, ConnectionId};
-use neodb_db::driver::Page;
-use neodb_nvim::grid::Frame;
+use querymoon_db::config::{ConnectionConfig, ConnectionId};
+use querymoon_db::driver::Page;
+use querymoon_nvim::grid::Frame;
 use serde::Deserialize;
 use std::sync::Arc;
 use tauri::ipc::Channel;
@@ -450,7 +450,7 @@ pub fn result_settings(
 #[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
 pub fn result_settings_set(
     settings: tauri::State<'_, Arc<crate::result_settings::ResultSettingsStore>>,
-    copy_format: Option<neodb_db::export::Format>,
+    copy_format: Option<querymoon_db::export::Format>,
     header: Option<bool>,
 ) -> Result<crate::result_settings::ResultSettings, String> {
     settings.update(copy_format, header)
@@ -465,13 +465,13 @@ pub fn result_settings_set(
 #[allow(clippy::needless_pass_by_value)] // Tauri passes arguments by value.
 pub fn copy_rows(
     app: tauri::AppHandle,
-    format: neodb_db::export::Format,
+    format: querymoon_db::export::Format,
     header: bool,
-    columns: Vec<neodb_db::driver::ResultColumn>,
-    rows: Vec<Vec<neodb_db::driver::Cell>>,
+    columns: Vec<querymoon_db::driver::ResultColumn>,
+    rows: Vec<Vec<querymoon_db::driver::Cell>>,
 ) -> Result<(), String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
-    let text = neodb_db::export::format_rows(format, &columns, &rows, header);
+    let text = querymoon_db::export::format_rows(format, &columns, &rows, header);
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
@@ -500,7 +500,7 @@ pub async fn result_export(
     exports: tauri::State<'_, Arc<crate::export::Exports>>,
     connection_id: String,
     sql: String,
-    format: neodb_db::export::Format,
+    format: querymoon_db::export::Format,
     header: bool,
     name: String,
     export_id: u64,

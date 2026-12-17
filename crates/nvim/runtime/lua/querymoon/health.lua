@@ -1,15 +1,15 @@
--- :checkhealth neodb
+-- :checkhealth querymoon
 local M = {}
 
 function M.check()
-  vim.health.start("neodb-connect")
-  if vim.g.neodb then
-    vim.health.ok("running inside neodb-connect (vim.g.neodb = true)")
+  vim.health.start("querymoon")
+  if vim.g.querymoon then
+    vim.health.ok("running inside querymoon (vim.g.querymoon = true)")
   else
-    vim.health.warn("not running inside neodb-connect (vim.g.neodb is not set)")
+    vim.health.warn("not running inside querymoon (vim.g.querymoon is not set)")
   end
 
-  local state = require("neodb")._state()
+  local state = require("querymoon")._state()
   if state.socket then
     vim.health.ok("language server socket: " .. state.socket)
   else
@@ -19,7 +19,7 @@ function M.check()
     vim.health.info("working directory: " .. state.working_dir)
   end
 
-  local clients = vim.lsp.get_clients({ name = "neodb" })
+  local clients = vim.lsp.get_clients({ name = "querymoon" })
   if #clients > 0 then
     vim.health.ok(("language server client running (%d attached buffers)"):format(
       vim.tbl_count(clients[1].attached_buffers)
@@ -36,10 +36,10 @@ function M.check()
   if #keymaps > 0 then
     vim.health.info("keymaps in SQL buffers (config.toml [keymaps]): " .. table.concat(keymaps, ", "))
   else
-    vim.health.info("no keymaps in SQL buffers; use :NeodbRun, :NeodbRunFile, :NeodbCancel")
+    vim.health.info("no keymaps in SQL buffers; use :QuerymoonRun, :QuerymoonRunFile, :QuerymoonCancel")
   end
 
-  local connection = vim.b.neodb_connection
+  local connection = vim.b.querymoon_connection
   if connection then
     vim.health.info("current buffer belongs to connection " .. connection)
   end

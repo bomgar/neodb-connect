@@ -18,24 +18,24 @@ pub type Writer = Compat<ChildStdin>;
 pub type Nvim = Neovim<Writer>;
 
 /// Ex command run via `--cmd`, i.e. before the user's config is sourced, so the
-/// config can branch on `vim.g.neodb`.
-pub const SET_FLAG_CMD: &str = "lua vim.g.neodb = true";
+/// config can branch on `vim.g.querymoon`.
+pub const SET_FLAG_CMD: &str = "lua vim.g.querymoon = true";
 
 /// Ex command run via `--cmd`: prepends the app's runtime directory (from the
-/// `NEODB_RUNTIME` environment variable) so user config can `require("neodb")`.
+/// `QUERYMOON_RUNTIME` environment variable) so user config can `require("querymoon")`.
 pub const RUNTIME_PATH_CMD: &str =
-    "lua if vim.env.NEODB_RUNTIME then vim.opt.rtp:prepend(vim.env.NEODB_RUNTIME) end";
+    "lua if vim.env.QUERYMOON_RUNTIME then vim.opt.rtp:prepend(vim.env.QUERYMOON_RUNTIME) end";
 
 /// Environment variable naming the app's runtime directory.
-pub const RUNTIME_ENV: &str = "NEODB_RUNTIME";
+pub const RUNTIME_ENV: &str = "QUERYMOON_RUNTIME";
 
 const ATTACH_LUA: &str = r#"
 local socket, working_dir, channel, keymaps = ...
-local rt = vim.env.NEODB_RUNTIME
+local rt = vim.env.QUERYMOON_RUNTIME
 if rt and not vim.tbl_contains(vim.opt.rtp:get(), rt) then
   vim.opt.rtp:prepend(rt) -- a plugin manager may have reset runtimepath
 end
-require("neodb")._attach({
+require("querymoon")._attach({
   socket = socket,
   working_dir = working_dir,
   channel = channel,
@@ -181,13 +181,13 @@ fn watch_process(
 pub struct Info {
     pub version: String,
     pub cwd: PathBuf,
-    /// Value of `vim.g.neodb` as Neovim sees it.
-    pub neodb_flag: bool,
+    /// Value of `vim.g.querymoon` as Neovim sees it.
+    pub querymoon_flag: bool,
 }
 
 const INFO_LUA: &str = r#"
 local v = vim.version()
-return { string.format("%d.%d.%d", v.major, v.minor, v.patch), vim.fn.getcwd(), vim.g.neodb == true }
+return { string.format("%d.%d.%d", v.major, v.minor, v.patch), vim.fn.getcwd(), vim.g.querymoon == true }
 "#;
 
 /// How long reading [`Info`] may take (a broken user config can block Neovim).
@@ -205,7 +205,7 @@ pub fn parse_info(value: &Value) -> Result<Info, String> {
         [version, cwd, flag] => Ok(Info {
             version: version.as_str().ok_or_else(unexpected)?.to_owned(),
             cwd: PathBuf::from(cwd.as_str().ok_or_else(unexpected)?),
-            neodb_flag: flag.as_bool().ok_or_else(unexpected)?,
+            querymoon_flag: flag.as_bool().ok_or_else(unexpected)?,
         }),
         _ => Err(unexpected()),
     }
@@ -248,7 +248,7 @@ impl Session {
         Ok(session)
     }
 
-    /// Reads version, cwd and the `vim.g.neodb` flag from Neovim.
+    /// Reads version, cwd and the `vim.g.querymoon` flag from Neovim.
     ///
     /// # Errors
     ///
@@ -262,10 +262,10 @@ impl Session {
         parse_info(&value)
     }
 
-    /// Activates the `neodb` plugin: language server socket, working directory,
+    /// Activates the `querymoon` plugin: language server socket, working directory,
     /// the channel to report events on, and the buffer-local mappings for SQL
     /// buffers as (action, keys) pairs. Requires the runtime directory in
-    /// `NEODB_RUNTIME`.
+    /// `QUERYMOON_RUNTIME`.
     ///
     /// # Errors
     ///
@@ -300,7 +300,7 @@ impl Session {
             )
             .await
             .map(drop)
-            .map_err(|e| format!("cannot load the neodb plugin: {e}"))
+            .map_err(|e| format!("cannot load the querymoon plugin: {e}"))
     }
 
     /// Opens a file with the plugin's configured open command (default `:drop`).
@@ -311,7 +311,7 @@ impl Session {
     pub async fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
         self.nvim
             .exec_lua(
-                "require('neodb').open(...)",
+                "require('querymoon').open(...)",
                 vec![Value::from(path.display().to_string())],
             )
             .await
@@ -411,7 +411,7 @@ mod tests {
             Ok(Info {
                 version: "0.13.0".into(),
                 cwd: PathBuf::from("/work"),
-                neodb_flag: true,
+                querymoon_flag: true,
             })
         );
     }

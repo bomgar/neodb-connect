@@ -2,9 +2,9 @@
 //! Pure functions: the server feeds them, tests call them directly.
 
 use crate::analysis::{CompletionContext, Cte, Expected, Reference, TableRef};
-use neodb_db::driver::RelationKind;
-use neodb_db::driver::catalog::{Catalog, ColumnInfo, RelationInfo};
-use neodb_db::split::Dialect;
+use querymoon_db::driver::RelationKind;
+use querymoon_db::driver::catalog::{Catalog, ColumnInfo, RelationInfo};
+use querymoon_db::split::Dialect;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use tower_lsp_server::ls_types::{
@@ -614,7 +614,7 @@ mod tests {
     use super::*;
     use crate::analysis::SqlAnalysis;
     use crate::analysis::tolerant::Tolerant;
-    use neodb_db::driver::catalog::{FunctionInfo, SchemaCatalog};
+    use querymoon_db::driver::catalog::{FunctionInfo, SchemaCatalog};
 
     fn column(name: &str, data_type: &str) -> ColumnInfo {
         ColumnInfo {

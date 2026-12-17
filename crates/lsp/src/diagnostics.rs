@@ -3,7 +3,7 @@
 
 use crate::execute::{Problem, Severity, statement_diagnostic};
 use crate::position::Encoding;
-use neodb_db::split::{Dialect, split};
+use querymoon_db::split::{Dialect, split};
 use std::collections::{HashMap, HashSet};
 use tower_lsp_server::ls_types::{Diagnostic, DiagnosticSeverity};
 

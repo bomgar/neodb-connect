@@ -14,7 +14,7 @@ two themes.
 In:
 - Theme token set for the app UI (background, surface, text, muted text, border,
   accent, selection, error, warning, menu, menu selection)
-- **Derived from Neovim highlight groups:** the neodb plugin reads `Normal`,
+- **Derived from Neovim highlight groups:** the querymoon plugin reads `Normal`,
   `NormalFloat`, `Comment`, `WinSeparator`, `Title`, `Visual`, `CursorLine`,
   `Pmenu`, `PmenuSel`, `DiagnosticError`, `DiagnosticWarn` and `'background'`, and
   sends them on start and on every `:colorscheme`; missing colors fall back to

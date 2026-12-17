@@ -26,7 +26,7 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_PASSWORD: neodb
+          POSTGRES_PASSWORD: querymoon
           # Require passwords over TCP so authentication errors can be tested.
           POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
         ports:
@@ -37,7 +37,7 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     env:
-      NEODB_TEST_POSTGRES_URL: postgres://postgres:neodb@localhost:5432/postgres
+      QUERYMOON_TEST_POSTGRES_URL: postgres://postgres:querymoon@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup

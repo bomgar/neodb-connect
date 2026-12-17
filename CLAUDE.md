@@ -1,4 +1,4 @@
-# neodb-connect
+# querymoon
 
 A desktop database client (in the spirit of DBeaver / DataGrip) whose editor is an
 **embedded Neovim**, and whose SQL intelligence is delivered through an **in-process
@@ -25,9 +25,9 @@ language server**. Runs on macOS and Linux.
 | Shell / UI | Tauri (Rust backend + React frontend in system webview) |
 | Core language | Rust |
 | Editor | System-installed `nvim --embed` (not bundled, minimum 0.13), msgpack-RPC UI protocol (`ext_linegrid`), grid drawn by our frontend |
-| Neovim config | User's normal config; app sets `vim.g.neodb = true` (analogous to `vim.g.vscode`) before user config runs, and injects a small app-side Lua plugin that attaches the LSP |
-| App config | `~/.config/neodb-connect/config.toml` (XDG, also on macOS), read at startup |
-| Project data | Central working directory (config `working_dir`, default `~/.local/share/neodb-connect`): connections as TOML, one subdirectory per connection, each with a `sql/` folder of SQL files bound to it |
+| Neovim config | User's normal config; app sets `vim.g.querymoon = true` (analogous to `vim.g.vscode`) before user config runs, and injects a small app-side Lua plugin that attaches the LSP |
+| App config | `~/.config/querymoon/config.toml` (XDG, also on macOS), read at startup |
+| Project data | Central working directory (config `working_dir`, default `~/.local/share/querymoon`): connections as TOML, one subdirectory per connection, each with a `sql/` folder of SQL files bound to it |
 | Testing | Measured coverage, **≥ 70%** for Rust and frontend, enforced in CI |
 | Language server | App-only, runs inside the app process; Neovim's built-in LSP client connects to it over a local channel |
 | Databases (first) | PostgreSQL, SQLite. Others later behind a driver abstraction |
@@ -52,10 +52,10 @@ is this buffer bound to", "deliver this result set to the result panel").
 
 Paths follow XDG on Linux **and** macOS (`XDG_CONFIG_HOME` / `XDG_DATA_HOME` respected):
 
-- Config: `~/.config/neodb-connect/config.toml`, read once at startup (restart to apply
+- Config: `~/.config/querymoon/config.toml`, read once at startup (restart to apply
   changes). Missing file → defaults; invalid file → defaults + problem shown in UI.
-- Working directory: `working_dir` in the config, default `~/.local/share/neodb-connect`.
-  `NEODB_WORKING_DIR` overrides it for one run (use it in development and tests so the
+- Working directory: `working_dir` in the config, default `~/.local/share/querymoon`.
+  `QUERYMOON_WORKING_DIR` overrides it for one run (use it in development and tests so the
   real one stays untouched).
 
 The working directory holds all connections and their SQL files, so it can be put
@@ -83,7 +83,7 @@ under version control:
 
 ```
 Cargo.toml          # Rust workspace (members: crates/*); shared lints
-crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connect_lib`)
+crates/app/         # Tauri app crate (binary `querymoon`, lib `querymoon_lib`)
   src/lib.rs        # startup glue only; commands.rs = Tauri commands (thin wrappers)
   src/{paths,config,workspace,logging}.rs  # tested logic
   src/editor.rs     # embedded Neovim lifecycle (start/restart/exit), EditorStatus, input
@@ -97,19 +97,19 @@ crates/app/         # Tauri app crate (binary `neodb-connect`, lib `neodb_connec
   src/theme.rs      # theme tokens from Neovim highlight groups + [theme] overrides
   src/export.rs     # export to a file: re-run on a separate session, stream pages
   src/result_settings.rs # copy format/header: [results] defaults + state.toml
-crates/db/          # neodb-db: connection.toml schema, working-dir store, keychain secrets,
+crates/db/          # querymoon-db: connection.toml schema, working-dir store, keychain secrets,
                     #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite),
                     #   statement splitter (split.rs), paged execution on a separate connection,
                     #   schema catalog (driver/catalog.rs), CSV/TSV/JSON Lines writers (export.rs)
-crates/lsp/         # neodb-lsp: in-process language server (tower-lsp-server), document store,
+crates/lsp/         # querymoon-lsp: in-process language server (tower-lsp-server), document store,
                     #   connection binding from file location, Unix socket listener,
-                    #   neodb.run/neodb.cancel commands, code actions (execute.rs), live checks
+                    #   querymoon.run/querymoon.cancel commands, code actions (execute.rs), live checks
                     #   + run failures merged per document (diagnostics.rs); SQL analysis behind
                     #   the `SqlAnalysis` trait (analysis/, tolerant token-based impl), completion/
                     #   hover/definition from analysis + catalog (intelligence.rs);
                     #   the app implements its `Executor` trait
-crates/nvim/        # neodb-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
-  runtime/          # the embedded `neodb` Lua plugin (lua/neodb/init.lua, health.lua)
+crates/nvim/        # querymoon-nvim: find/version-check/spawn Neovim, UI session (nvim-rs)
+  runtime/          # the embedded `querymoon` Lua plugin (lua/querymoon/init.lua, health.lua)
   tests/            # integration tests against a real headless nvim (needs 0.13+)
   tauri.conf.json   # Tauri config; frontend dist = ui/dist
   capabilities/     # Tauri permission sets
@@ -177,18 +177,18 @@ CI: `.github/workflows/ci.yml` (GitHub Actions, shared setup in
 `.github/actions/setup`). Linux runs `just check` with a PostgreSQL service, macOS
 runs `just lint test`; both build.
 
-Logging: `NEODB_LOG=debug just dev` (tracing directive syntax, default `info`).
+Logging: `QUERYMOON_LOG=debug just dev` (tracing directive syntax, default `info`).
 Sandbox a dev run: `XDG_CONFIG_HOME=/tmp/x/cfg XDG_DATA_HOME=/tmp/x/data just dev`, or
-just `NEODB_WORKING_DIR=/tmp/demo just dev` to only redirect the working directory.
-PostgreSQL integration tests run when `NEODB_TEST_POSTGRES_URL` is set (CI sets it).
+just `QUERYMOON_WORKING_DIR=/tmp/demo just dev` to only redirect the working directory.
+PostgreSQL integration tests run when `QUERYMOON_TEST_POSTGRES_URL` is set (CI sets it).
 Locally, e.g.:
-`docker run -d --rm --network host --name neodb-test-pg -e POSTGRES_PASSWORD=neodb -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 postgres:17 -c port=54329 -c listen_addresses=127.0.0.1`
-then `NEODB_TEST_POSTGRES_URL=postgres://postgres:neodb@127.0.0.1:54329/postgres just test`
+`docker run -d --rm --network host --name querymoon-test-pg -e POSTGRES_PASSWORD=querymoon -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 postgres:17 -c port=54329 -c listen_addresses=127.0.0.1`
+then `QUERYMOON_TEST_POSTGRES_URL=postgres://postgres:querymoon@127.0.0.1:54329/postgres just test`
 (host networking because rootless/bridged container networking fails on some
 machines; `scram` so wrong passwords are actually rejected).
 
 When driving a dev run from scripts, identify the app's processes by exact name or
-parent (`pgrep -x neodb-connect`, `pgrep -P <pid>`), never with `pgrep -f <pattern>`:
+parent (`pgrep -x querymoon`, `pgrep -P <pid>`), never with `pgrep -f <pattern>`:
 the pattern also matches the shell running the script.
 Rust coverage exclusions are listed with reasons in the `justfile`; frontend ones in
 `vite.config.ts`.

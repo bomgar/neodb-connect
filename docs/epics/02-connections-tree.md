@@ -35,7 +35,7 @@ Out:
 - Tree actions beyond basic ones (DDL generation, data editing) → later
 
 ## Slices
-1. **Connection files** — `neodb-db` crate: TOML schema (parse, validate, write
+1. **Connection files** — `querymoon-db` crate: TOML schema (parse, validate, write
    preserving comments), working-directory store (list, read, save, delete,
    SQL files), secret store (keychain + in-memory for tests).
 2. **Drivers & metadata** — driver abstraction; PostgreSQL (`tokio-postgres`) and
@@ -105,7 +105,7 @@ its problem. macOS keychain is covered by CI build/tests only (keychain test is
 - **Editing preserves the file:** the app updates TOML with `toml_edit`, keeping the
   user's comments and formatting.
 - **Secrets:** `keyring-core` with the native stores (macOS Keychain,
-  Secret Service via zbus on Linux); service `neodb-connect`, account = absolute
+  Secret Service via zbus on Linux); service `querymoon`, account = absolute
   connection directory. Tests use an in-memory store.
 - **Drivers:** `tokio-postgres` (+ native-tls; `prefer`/`require` like libpq, no
   certificate verification yet) and `rusqlite` (bundled SQLite). Chosen over
@@ -118,4 +118,4 @@ its problem. macOS keychain is covered by CI build/tests only (keychain test is
 - **Delete** removes `connection.toml` and the keychain entry; SQL files are kept
   (the directory is removed only if nothing else is left).
 - **Tests:** SQLite in-process; PostgreSQL against a real server when
-  `NEODB_TEST_POSTGRES_URL` is set (CI runs a PostgreSQL service on Linux).
+  `QUERYMOON_TEST_POSTGRES_URL` is set (CI runs a PostgreSQL service on Linux).

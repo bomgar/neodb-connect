@@ -9,7 +9,7 @@ The result panel becomes a productive tool: sort and navigate.
 In:
 - **Sorting re-runs the statement on the database:** clicking a column header
   cycles ascending → descending → unsorted; the statement is run again as
-  `select * from (<statement>) as neodb_sorted order by <n> asc|desc` (by column
+  `select * from (<statement>) as querymoon_sorted order by <n> asc|desc` (by column
   position, so names never need quoting), paging works as before. Only for results
   with rows. The sorted column shows ▲/▼; other tabs of the run are untouched; a
   failed sort keeps the rows and says why

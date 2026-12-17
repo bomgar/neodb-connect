@@ -94,7 +94,7 @@ fn pg_config(config: &PostgresConfig, password: Option<&str>) -> tokio_postgres:
         .port(config.port)
         .dbname(&config.database)
         .user(&config.user)
-        .application_name("neodb-connect")
+        .application_name("querymoon")
         .connect_timeout(CONNECT_TIMEOUT)
         .ssl_mode(match config.ssl_mode {
             SslMode::Disable => tokio_postgres::config::SslMode::Disable,
@@ -475,7 +475,7 @@ mod tests {
         assert_eq!(pg.get_user(), Some("me"));
         assert_eq!(pg.get_password(), Some(b"pw".as_slice()));
         assert_eq!(pg.get_ssl_mode(), tokio_postgres::config::SslMode::Require);
-        assert_eq!(pg.get_application_name(), Some("neodb-connect"));
+        assert_eq!(pg.get_application_name(), Some("querymoon"));
         assert_eq!(pg_config(&config, None).get_password(), None);
         for (mode, expected) in [
             (SslMode::Disable, tokio_postgres::config::SslMode::Disable),

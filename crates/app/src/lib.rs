@@ -1,4 +1,4 @@
-//! neodb-connect application crate: wires the Tauri runtime together.
+//! querymoon application crate: wires the Tauri runtime together.
 //!
 //! Keep this file thin glue: logic belongs in modules with their own tests.
 
@@ -18,7 +18,7 @@ pub mod theme;
 pub mod watcher;
 pub mod workspace;
 
-use neodb_db::secrets::{KeyringSecrets, MemorySecrets, SecretStore};
+use querymoon_db::secrets::{KeyringSecrets, MemorySecrets, SecretStore};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
@@ -30,10 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 pub fn run() {
     let var = |key: &str| std::env::var_os(key);
     logging::init(std::env::var(logging::LOG_ENV).ok().as_deref());
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        "starting neodb-connect"
-    );
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting querymoon");
 
     let loaded = match workspace::load(var) {
         Ok(loaded) => loaded,
@@ -45,7 +42,7 @@ pub fn run() {
     let mut workspace = loaded.info;
     let secrets = open_secrets(&mut workspace.problems);
     let connections = Arc::new(connections::Connections::new(
-        neodb_db::store::Store::new(&workspace.working_dir_path),
+        querymoon_db::store::Store::new(&workspace.working_dir_path),
         loaded.dirs.home.clone(),
         secrets,
         Arc::new(|var| std::env::var(var).ok()),
@@ -57,7 +54,7 @@ pub fn run() {
     let title = workspace.window_title();
     let runtime = create_runtime_dir(var);
     let runtime_path = runtime.as_ref().map(|dir| dir.path().to_path_buf());
-    let documents = neodb_lsp::Documents::new(&workspace.working_dir_path);
+    let documents = querymoon_lsp::Documents::new(&workspace.working_dir_path);
     let launch_input = launch_input(
         &loaded.config,
         &loaded.dirs.home,
@@ -112,7 +109,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building neodb-connect")
+        .expect("error while building querymoon")
         .run(move |_, event| {
             if let RunEvent::Exit = event
                 && let Some(path) = &runtime_path
@@ -175,7 +172,7 @@ fn create_runtime_dir(
     }
 }
 
-/// How to start Neovim, with the neodb plugin if there is a runtime directory.
+/// How to start Neovim, with the querymoon plugin if there is a runtime directory.
 fn launch_input(
     config: &config::AppConfig,
     home: &std::path::Path,
@@ -236,10 +233,10 @@ fn watch_connections(handle: &AppHandle, connections: &Arc<connections::Connecti
 /// The executor for SQL runs, and the language server's context using it.
 fn language_context(
     connections: &Arc<connections::Connections>,
-    documents: &neodb_lsp::Documents,
+    documents: &querymoon_lsp::Documents,
     results: &config::ResultsConfig,
     events: Arc<Mutex<Option<AppHandle>>>,
-) -> (Arc<execution::Execution>, neodb_lsp::Context) {
+) -> (Arc<execution::Execution>, querymoon_lsp::Context) {
     let execution = Arc::new(
         execution::Execution::new(
             Arc::clone(connections) as Arc<dyn execution::Sessions>,
@@ -249,9 +246,9 @@ fn language_context(
         )
         .with_reveal(reveal_sink(events)),
     );
-    let context = neodb_lsp::Context::new(
+    let context = querymoon_lsp::Context::new(
         documents.clone(),
-        Arc::clone(&execution) as Arc<dyn neodb_lsp::execute::Executor>,
+        Arc::clone(&execution) as Arc<dyn querymoon_lsp::execute::Executor>,
     );
     (execution, context)
 }
@@ -302,11 +299,11 @@ fn warm_icon_fonts(handle: &AppHandle) {
 fn serve_language_server(
     handle: &AppHandle,
     dir: runtime_dir::RuntimeDir,
-    context: neodb_lsp::Context,
+    context: querymoon_lsp::Context,
 ) {
     let socket = dir.socket();
     match tauri::async_runtime::block_on(async {
-        neodb_lsp::socket::LspSocket::bind(&socket, context)
+        querymoon_lsp::socket::LspSocket::bind(&socket, context)
     }) {
         Ok(listener) => {
             tracing::info!(socket = %socket.display(), "language server listening");

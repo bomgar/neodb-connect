@@ -9,7 +9,9 @@ function readyDetail(
   active: ActiveBuffer | undefined,
 ): string {
   const flag =
-    status.neodbFlag === null ? "g:neodb unknown" : `g:neodb = ${String(status.neodbFlag)}`;
+    status.querymoonFlag === null
+      ? "g:querymoon unknown"
+      : `g:querymoon = ${String(status.querymoonFlag)}`;
   const neovim = `Neovim ${status.version} · ${status.nvimPath} · ${flag}`;
   if (!active?.path) {
     return neovim;

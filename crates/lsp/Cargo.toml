@@ -1,13 +1,13 @@
 [package]
-name = "neodb-lsp"
-description = "In-process SQL language server for neodb-connect"
+name = "querymoon-lsp"
+description = "In-process SQL language server for querymoon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-neodb-db = { path = "../db" }
+querymoon-db = { path = "../db" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

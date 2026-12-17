@@ -64,7 +64,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           cd target/universal-apple-darwin/release/bundle/macos
-          ditto -c -k --keepParent neodb-connect.app "neodb-connect_${VERSION}_universal.app.zip"
+          ditto -c -k --keepParent querymoon.app "querymoon_${VERSION}_universal.app.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -124,12 +124,12 @@ jobs:
           packaging/render.sh "${VERSION}" "${DEB_SHA256}" "${MACOS_SHA256}" "${RUNNER_TEMP}/out"
           git clone "https://x-access-token:${TOKEN}@github.com/bomgar/homebrew-tap.git" "${RUNNER_TEMP}/tap"
           mkdir -p "${RUNNER_TEMP}/tap/Casks"
-          cp "${RUNNER_TEMP}/out/homebrew/neodb-connect.rb" "${RUNNER_TEMP}/tap/Casks/"
+          cp "${RUNNER_TEMP}/out/homebrew/querymoon.rb" "${RUNNER_TEMP}/tap/Casks/"
           cd "${RUNNER_TEMP}/tap"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/neodb-connect.rb
-          git commit -m "neodb-connect ${VERSION}"
+          git add Casks/querymoon.rb
+          git commit -m "querymoon ${VERSION}"
           git push
 
   aur:
@@ -157,7 +157,7 @@ jobs:
           chmod 600 ~/.ssh/aur
           ssh-keyscan -t ed25519 aur.archlinux.org >> ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
-          git clone ssh://aur@aur.archlinux.org/neodb-connect-bin.git "${RUNNER_TEMP}/aur"
+          git clone ssh://aur@aur.archlinux.org/querymoon-bin.git "${RUNNER_TEMP}/aur"
           cp "${RUNNER_TEMP}/out/aur/PKGBUILD" "${RUNNER_TEMP}/out/aur/.SRCINFO" "${RUNNER_TEMP}/aur/"
           cd "${RUNNER_TEMP}/aur"
           git config user.name "github-actions[bot]"

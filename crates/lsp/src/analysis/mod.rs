@@ -8,7 +8,7 @@
 pub mod lexer;
 pub mod tolerant;
 
-use neodb_db::split::Dialect;
+use querymoon_db::split::Dialect;
 use std::ops::Range;
 
 /// A table (or view, or CTE) referenced in a statement.

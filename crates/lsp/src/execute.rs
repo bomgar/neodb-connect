@@ -2,9 +2,9 @@
 //! that executes it, and turning failures into diagnostics.
 
 use crate::position::{Encoding, offset_of, position_of};
-use neodb_db::config::ConnectionId;
-pub use neodb_db::driver::{Problem, Severity};
-use neodb_db::split::{Dialect, split, statement_at};
+use querymoon_db::config::ConnectionId;
+pub use querymoon_db::driver::{Problem, Severity};
+use querymoon_db::split::{Dialect, split, statement_at};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::path::PathBuf;
@@ -12,9 +12,9 @@ use std::pin::Pin;
 use tower_lsp_server::ls_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
 /// Command that runs SQL; arguments: one [`RunArgs`].
-pub const RUN_COMMAND: &str = "neodb.run";
+pub const RUN_COMMAND: &str = "querymoon.run";
 /// Command that cancels the running SQL of a document; arguments: one [`CancelArgs`].
-pub const CANCEL_COMMAND: &str = "neodb.cancel";
+pub const CANCEL_COMMAND: &str = "querymoon.cancel";
 
 /// What to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +79,7 @@ pub fn plan(
     args: &RunArgs,
     encoding: Encoding,
 ) -> Result<Vec<PlannedStatement>, PlanError> {
-    let located = |base: usize, source: &str, statements: Vec<neodb_db::split::Statement>| {
+    let located = |base: usize, source: &str, statements: Vec<querymoon_db::split::Statement>| {
         statements
             .into_iter()
             .map(|s| PlannedStatement {
@@ -178,7 +178,7 @@ pub trait Executor: Send + Sync + 'static {
     fn catalog(
         &self,
         connection: &ConnectionId,
-    ) -> BoxFuture<'_, Result<std::sync::Arc<neodb_db::driver::catalog::Catalog>, String>>;
+    ) -> BoxFuture<'_, Result<std::sync::Arc<querymoon_db::driver::catalog::Catalog>, String>>;
 
     /// Shows a table or view in the connection tree.
     fn reveal(&self, connection: &ConnectionId, schema: &str, relation: &str);
@@ -199,7 +199,7 @@ pub struct CheckUnavailable {
 }
 
 /// Name of the diagnostics' source.
-pub const DIAGNOSTIC_SOURCE: &str = "neodb";
+pub const DIAGNOSTIC_SOURCE: &str = "querymoon";
 
 /// The diagnostic for a failed statement: at the token the database points at,
 /// or over the whole statement.
@@ -356,7 +356,7 @@ mod tests {
             Range::new(Position::new(1, 9), Position::new(1, 12))
         );
         assert_eq!(at.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(at.source.as_deref(), Some("neodb"));
+        assert_eq!(at.source.as_deref(), Some("querymoon"));
         assert_eq!(at.message, "syntax error");
         let whole = failure_diagnostic(TEXT, &statement, "boom", None, Encoding::Utf16);
         assert_eq!(

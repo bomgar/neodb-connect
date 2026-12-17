@@ -35,8 +35,8 @@ export type EditorStatus =
       version: string;
       nvimPath: string;
       cwd: string;
-      /** `vim.g.neodb` as read back from Neovim; null if it did not answer. */
-      neodbFlag: boolean | null;
+      /** `vim.g.querymoon` as read back from Neovim; null if it did not answer. */
+      querymoonFlag: boolean | null;
     }
   | { state: "failed"; message: string }
   /** Neovim ended after it was running; `crashed` is false for a normal `:qa`. */

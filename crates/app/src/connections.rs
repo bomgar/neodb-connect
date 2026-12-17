@@ -1,10 +1,10 @@
 //! Connections of the working directory: the tree shown in the UI, lazily opened
 //! metadata sessions, and create/update/delete/test of connections.
 
-use neodb_db::config::{ConnectionConfig, ConnectionId, Engine, PasswordSource};
-use neodb_db::driver::{ConnectTarget, RelationKind, Session};
-use neodb_db::secrets::{self, SecretStore};
-use neodb_db::store::{Store, StoreError};
+use querymoon_db::config::{ConnectionConfig, ConnectionId, Engine, PasswordSource};
+use querymoon_db::driver::{ConnectTarget, RelationKind, Session};
+use querymoon_db::secrets::{self, SecretStore};
+use querymoon_db::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -610,7 +610,7 @@ impl Connections {
             Some(p) => Some(p),
             None => self.resolve_password(&id, config).await?,
         };
-        neodb_db::driver::test_connection(&self.target(&id, config, password))
+        querymoon_db::driver::test_connection(&self.target(&id, config, password))
             .await
             .map_err(|e| e.0)
     }
@@ -632,8 +632,8 @@ pub fn uses_keychain(config: &ConnectionConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neodb_db::config::{PostgresConfig, SqliteConfig, SslMode};
-    use neodb_db::secrets::MemorySecrets;
+    use querymoon_db::config::{PostgresConfig, SqliteConfig, SslMode};
+    use querymoon_db::secrets::MemorySecrets;
 
     struct Fixture {
         _dir: tempfile::TempDir,

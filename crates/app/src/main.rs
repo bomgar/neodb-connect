@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    neodb_connect_lib::run();
+    querymoon_lib::run();
 }

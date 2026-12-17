@@ -1,11 +1,11 @@
 //! Drives the language server through the LSP wire protocol, like Neovim does.
 
-use neodb_db::config::ConnectionId;
-use neodb_db::split::Dialect;
-use neodb_lsp::execute::{
+use querymoon_db::config::ConnectionId;
+use querymoon_db::split::Dialect;
+use querymoon_lsp::execute::{
     BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest, Severity,
 };
-use neodb_lsp::{Context, Documents};
+use querymoon_lsp::{Context, Documents};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -154,9 +154,9 @@ struct FakeExecutor {
     revealed: Mutex<Vec<(String, String, String)>>,
 }
 
-fn test_catalog() -> neodb_db::driver::catalog::Catalog {
-    use neodb_db::driver::RelationKind;
-    use neodb_db::driver::catalog::{Catalog, ColumnInfo, RelationInfo, SchemaCatalog};
+fn test_catalog() -> querymoon_db::driver::catalog::Catalog {
+    use querymoon_db::driver::RelationKind;
+    use querymoon_db::driver::catalog::{Catalog, ColumnInfo, RelationInfo, SchemaCatalog};
     let column = |name: &str, data_type: &str| ColumnInfo {
         name: name.into(),
         data_type: data_type.into(),
@@ -219,7 +219,7 @@ impl Executor for FakeExecutor {
     fn catalog(
         &self,
         connection: &ConnectionId,
-    ) -> BoxFuture<'_, Result<Arc<neodb_db::driver::catalog::Catalog>, String>> {
+    ) -> BoxFuture<'_, Result<Arc<querymoon_db::driver::catalog::Catalog>, String>> {
         let offline = connection.as_str() == "offline";
         Box::pin(async move {
             if offline {
@@ -298,7 +298,7 @@ fn checking_context(
         documents: documents.clone(),
         executor,
         check_delay: delay,
-        analysis: Arc::new(neodb_lsp::analysis::tolerant::Tolerant),
+        analysis: Arc::new(querymoon_lsp::analysis::tolerant::Tolerant),
     }
 }
 
@@ -309,7 +309,9 @@ fn in_memory(documents: &Documents) -> Client<impl AsyncRead + Unpin, impl Async
 fn connect(context: Context) -> Client<impl AsyncRead + Unpin, impl AsyncWrite + Unpin> {
     let (client_end, server_end) = tokio::io::duplex(64 * 1024);
     let (server_read, server_write) = tokio::io::split(server_end);
-    tokio::spawn(async move { neodb_lsp::server::serve(server_read, server_write, context).await });
+    tokio::spawn(
+        async move { querymoon_lsp::server::serve(server_read, server_write, context).await },
+    );
     let (read, write) = tokio::io::split(client_end);
     Client::new(read, write)
 }
@@ -330,7 +332,7 @@ async fn initialize_reports_capabilities() {
     let docs = Documents::new(Path::new("/w"));
     let mut client = in_memory(&docs);
     let result = client.initialize().await;
-    assert_eq!(result["serverInfo"]["name"], "neodb");
+    assert_eq!(result["serverInfo"]["name"], "querymoon");
     assert_eq!(result["capabilities"]["textDocumentSync"], 1);
     assert_eq!(result["capabilities"]["positionEncoding"], "utf-16");
     assert_eq!(result["capabilities"]["codeActionProvider"], true);
@@ -342,7 +344,7 @@ async fn initialize_reports_capabilities() {
     assert_eq!(result["capabilities"]["definitionProvider"], true);
     assert_eq!(
         result["capabilities"]["executeCommandProvider"]["commands"],
-        json!(["neodb.run", "neodb.cancel"])
+        json!(["querymoon.run", "querymoon.cancel"])
     );
     assert_eq!(client.request("shutdown", Value::Null).await, Value::Null);
 }
@@ -365,7 +367,7 @@ async fn tracks_documents_and_their_connection() {
         )
         .await;
     let info = client
-        .request("neodb/bufferInfo", json!({"uri": uri}))
+        .request("querymoon/bufferInfo", json!({"uri": uri}))
         .await;
     assert_eq!(info, json!({"connectionId": "local"}));
     assert_eq!(docs.get(&uri).unwrap().text, "select 1");
@@ -395,13 +397,13 @@ async fn buffer_info_for_unopened_and_unbound_files() {
     client.initialize().await;
     let bound = client
         .request(
-            "neodb/bufferInfo",
+            "querymoon/bufferInfo",
             json!({"uri": "file:///w/connections/pg/sql/x.sql"}),
         )
         .await;
     assert_eq!(bound, json!({"connectionId": "pg"}));
     let unbound = client
-        .request("neodb/bufferInfo", json!({"uri": "file:///tmp/x.sql"}))
+        .request("querymoon/bufferInfo", json!({"uri": "file:///tmp/x.sql"}))
         .await;
     assert_eq!(unbound, json!({"connectionId": null}));
 }
@@ -412,14 +414,14 @@ async fn serves_clients_on_a_unix_socket() {
     let path = dir.path().join("lsp.sock");
     std::fs::write(&path, "stale").unwrap();
     let docs = Documents::new(dir.path());
-    let socket = neodb_lsp::socket::LspSocket::bind(&path, context(&docs)).unwrap();
+    let socket = querymoon_lsp::socket::LspSocket::bind(&path, context(&docs)).unwrap();
     assert_eq!(socket.path(), path);
 
     for _ in 0..2 {
         let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
         let (read, write) = tokio::io::split(stream);
         let mut client = Client::new(read, write);
-        assert_eq!(client.initialize().await["serverInfo"]["name"], "neodb");
+        assert_eq!(client.initialize().await["serverInfo"]["name"], "querymoon");
     }
     drop(socket);
     assert!(!path.exists());
@@ -487,7 +489,7 @@ fn run_args(uri: &str, mode: &str, extra: Value) -> Value {
     if let (Some(args), Value::Object(extra)) = (args.as_object_mut(), extra) {
         args.extend(extra);
     }
-    json!({"command": "neodb.run", "arguments": [args]})
+    json!({"command": "querymoon.run", "arguments": [args]})
 }
 
 const SQL: &str = "select 'ä';\nselect * frm t;\n";
@@ -561,7 +563,7 @@ async fn failures_become_diagnostics() {
         json!({"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 12}})
     );
     assert_eq!(diagnostic["severity"], 1);
-    assert_eq!(diagnostic["source"], "neodb");
+    assert_eq!(diagnostic["source"], "querymoon");
     assert_eq!(diagnostic["message"], "syntax error at or near \"frm\"");
     assert_eq!(
         f.executor.runs.lock().unwrap()[0].statements,
@@ -693,7 +695,7 @@ async fn unbound_files_cannot_run() {
     client
         .request(
             "workspace/executeCommand",
-            json!({"command": "neodb.cancel", "arguments": [{"uri": uri}]}),
+            json!({"command": "querymoon.cancel", "arguments": [{"uri": uri}]}),
         )
         .await;
     let message = client.expect("window/showMessage").await;
@@ -722,7 +724,7 @@ async fn cancels_a_running_query() {
     f.client
         .request(
             "workspace/executeCommand",
-            json!({"command": "neodb.cancel", "arguments": [{"uri": f.uri}]}),
+            json!({"command": "querymoon.cancel", "arguments": [{"uri": f.uri}]}),
         )
         .await;
     assert_eq!(*f.executor.cancelled.lock().unwrap(), ["pg"]);
@@ -753,7 +755,7 @@ async fn offers_run_code_actions() {
         .collect();
     assert_eq!(titles, ["Run statement", "Run file"]);
     let command = &at_cursor[0]["command"];
-    assert_eq!(command["command"], "neodb.run");
+    assert_eq!(command["command"], "querymoon.run");
     assert_eq!(
         command["arguments"][0],
         json!({"uri": f.uri, "mode": "statement", "position": {"line": 0, "character": 2}})
@@ -777,9 +779,9 @@ async fn offers_run_code_actions() {
 async fn rejects_unknown_commands_and_bad_arguments() {
     let mut f = fixture("pg", SQL).await;
     for params in [
-        json!({"command": "neodb.nope", "arguments": []}),
-        json!({"command": "neodb.run", "arguments": []}),
-        json!({"command": "neodb.run", "arguments": [{"mode": "buffer"}]}),
+        json!({"command": "querymoon.nope", "arguments": []}),
+        json!({"command": "querymoon.run", "arguments": []}),
+        json!({"command": "querymoon.run", "arguments": [{"mode": "buffer"}]}),
     ] {
         let id = 900;
         f.client

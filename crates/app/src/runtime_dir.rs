@@ -1,5 +1,5 @@
 //! A private per-process directory for the language server socket and the Neovim
-//! runtime files: `$XDG_RUNTIME_DIR/neodb-connect-<pid>/` (else the temp dir),
+//! runtime files: `$XDG_RUNTIME_DIR/querymoon-<pid>/` (else the temp dir),
 //! mode 0700, removed when dropped.
 
 use std::ffi::OsString;
@@ -10,7 +10,7 @@ pub struct RuntimeDir {
     dir: PathBuf,
 }
 
-const PREFIX: &str = "neodb-connect-";
+const PREFIX: &str = "querymoon-";
 
 /// Removes runtime directories of instances that are gone (crashed, killed, or
 /// exited without cleanup): nothing accepts connections on their socket anymore.
@@ -64,7 +64,7 @@ impl RuntimeDir {
             .mode(0o700)
             .create(&dir)?;
         let created = Self { dir };
-        neodb_nvim::runtime::write(&created.runtime())?;
+        querymoon_nvim::runtime::write(&created.runtime())?;
         Ok(created)
     }
 
@@ -84,7 +84,7 @@ impl RuntimeDir {
         self.dir.join("lsp.sock")
     }
 
-    /// The Neovim runtime directory (contains `lua/neodb/`).
+    /// The Neovim runtime directory (contains `lua/querymoon/`).
     #[must_use]
     pub fn runtime(&self) -> PathBuf {
         self.dir.join("runtime")
@@ -113,7 +113,7 @@ mod tests {
         assert!(dir.starts_with(base.path()));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        assert!(runtime.runtime().join("lua/neodb/init.lua").is_file());
+        assert!(runtime.runtime().join("lua/querymoon/init.lua").is_file());
         assert_eq!(runtime.socket(), dir.join("lsp.sock"));
         drop(runtime);
         assert!(!dir.exists());
@@ -124,7 +124,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let stale = base
             .path()
-            .join(format!("neodb-connect-{}", std::process::id()));
+            .join(format!("querymoon-{}", std::process::id()));
         std::fs::create_dir_all(stale.join("junk")).unwrap();
         let runtime = RuntimeDir::create_in(base.path()).unwrap();
         assert!(!stale.join("junk").exists());
@@ -137,9 +137,9 @@ mod tests {
     #[tokio::test]
     async fn removes_stale_dirs_but_keeps_live_ones() {
         let base = tempfile::tempdir().unwrap();
-        let stale = base.path().join("neodb-connect-999999");
+        let stale = base.path().join("querymoon-999999");
         std::fs::create_dir_all(&stale).unwrap();
-        let live = base.path().join("neodb-connect-999998");
+        let live = base.path().join("querymoon-999998");
         std::fs::create_dir_all(&live).unwrap();
         let _listener = tokio::net::UnixListener::bind(live.join("lsp.sock")).unwrap();
         let unrelated = base.path().join("something-else");

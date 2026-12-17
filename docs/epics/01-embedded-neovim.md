@@ -16,7 +16,7 @@ In:
 - Locate the system `nvim` (config `nvim` path → `PATH` → well-known locations, since
   GUI apps on macOS get a minimal `PATH`); check minimum version **0.13**; clear
   error in the editor pane if missing / too old
-- Spawn with the working directory as cwd and `vim.g.neodb = true` set *before* the
+- Spawn with the working directory as cwd and `vim.g.querymoon = true` set *before* the
   user config runs (like `vim.g.vscode`); attach as a UI with `ext_linegrid`
 - Grid model in Rust (cells, highlight table, cursor, mode, scroll); frontend
   receives changed rows and draws them on a **canvas 2D**
@@ -26,7 +26,7 @@ In:
 - Keyboard input incl. modifiers and IME basics (hidden textarea), mouse (click,
   drag, scroll)
 - Resize: pane size → grid size
-- Font from `vim.o.guifont` (set by the user, e.g. under `if vim.g.neodb`), built-in
+- Font from `vim.o.guifont` (set by the user, e.g. under `if vim.g.querymoon`), built-in
   monospace fallback
 - Neovim exit / crash: editor pane shows the reason and a Restart button; the app
   stays open
@@ -41,7 +41,7 @@ Out:
 
 ## Slices
 1. **Process skeleton** — find and version-check nvim, spawn with flag + cwd,
-   attach, report status to the editor pane (version, cwd, `g:neodb` read back from
+   attach, report status to the editor pane (version, cwd, `g:querymoon` read back from
    Neovim). Missing/old nvim shows an error. CI installs Neovim 0.13 and runs a
    headless integration test.
 2. **Text on screen** — grid model for `grid_resize` / `grid_line` / `grid_clear` /
@@ -68,7 +68,7 @@ icons, colors, font, restart after `:qa` / crash, mouse, dead keys, responsivene
 (validated 2026-12-16). macOS so far only via CI.
 
 - Open the app, edit a file with the user's normal config, plugins and keymaps work.
-- `:echo g:neodb` shows the flag; a config snippet `if vim.g.neodb then ... end` works.
+- `:echo g:querymoon` shows the flag; a config snippet `if vim.g.querymoon then ... end` works.
 - Typing and scrolling feel responsive on Linux (WebKitGTK) and macOS.
 - `:qa` or killing nvim externally shows the exit reason and a working Restart.
 
@@ -76,7 +76,7 @@ icons, colors, font, restart after `:qa` / crash, mouse, dead keys, responsivene
 - Glyph fallback / wide characters: how far in this epic vs. later polish?
 
 ## Decisions
-- Flag: `vim.g.neodb = true` (plain boolean is enough).
+- Flag: `vim.g.querymoon = true` (plain boolean is enough).
 - Neovim is a system dependency; the app does not bundle it.
 - SQL files live per connection in the working directory (see Epic 02 / 03); plain
   Neovim file handling otherwise.
@@ -92,7 +92,7 @@ icons, colors, font, restart after `:qa` / crash, mouse, dead keys, responsivene
   in the single grid). The app adds no file tabs of its own; users keep their own
   workflow (`:b`, splits, Telescope, bufferline, …). Native tabs via `ext_tabline`
   and per-window panes via `ext_multigrid` are optional polish (backlog).
-- New crate `crates/nvim` (`neodb-nvim`): discovery, version probe, session. The app
+- New crate `crates/nvim` (`querymoon-nvim`): discovery, version probe, session. The app
   crate's `editor` module turns it into an `EditorStatus` for the UI.
 - `config.toml` key `nvim` (absolute or `~/...`) is used strictly — a wrong path is
   an error, not a silent fallback to another binary.

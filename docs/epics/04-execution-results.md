@@ -15,7 +15,7 @@ In:
   LSP actions (`workspace/executeCommand`, also offered as code actions)
 - Statement splitting appropriate for the dialect (quotes, comments, PostgreSQL
   dollar quoting, SQLite trigger bodies)
-- Default **buffer-local keymaps** in SQL buffers, plus `:NeodbRun…` commands and
+- Default **buffer-local keymaps** in SQL buffers, plus `:QuerymoonRun…` commands and
   `<Plug>` mappings. Keymaps are configured in the app's `config.toml`
   (`[keymaps]`), which the app hands to the plugin; an empty string disables one
 - Results delivered to the result panel (not into the buffer); **results belong to
@@ -41,11 +41,11 @@ Out:
 - Syntax checks without running (05)
 
 ## Slices
-1. **Execution core** (`neodb-db`) — statement splitter, `Session::execute` returning
+1. **Execution core** (`querymoon-db`) — statement splitter, `Session::execute` returning
    columns + first page or rows affected, typed cell values, paging of the open
    result, cancellation handle. Real-engine tests.
-2. **Language server commands** (`neodb-lsp`) — `neodb.run` (statement / selection /
-   buffer) and `neodb.cancel` commands, code actions, `$/progress`, diagnostics on
+2. **Language server commands** (`querymoon-lsp`) — `querymoon.run` (statement / selection /
+   buffer) and `querymoon.cancel` commands, code actions, `$/progress`, diagnostics on
    failure; execution behind a trait the app implements. Protocol tests.
 3. **App wiring** — results per buffer, events to the UI, `result_fetch` (next page)
    and `query_cancel` commands, config `[keymaps]` / `[results]`.
@@ -70,7 +70,7 @@ paging, closing a 100M-row result quickly, error positions, cancellation, explic
 transactions); language server protocol (run modes, UTF-8/16 positions, progress,
 diagnostics, cancel, code actions); app executor (events, one run per connection,
 paging by result id, cancel); end to end with real Neovim + language server +
-SQLite: default keymaps (statement, next line, visual selection), `:NeodbRunFile`,
+SQLite: default keymaps (statement, next line, visual selection), `:QuerymoonRunFile`,
 failure diagnostic at the token; result panel (tabs, virtualization, load more,
 errors, follows the active buffer).
 Done (by hand, Linux, real window): running statements, selections and files,
@@ -85,7 +85,7 @@ Pending: macOS (CI's macOS runner was unavailable for the last commits).
 - A failing statement shows the error in the panel and as a diagnostic.
 
 ## Decisions
-- **Trigger:** LSP `workspace/executeCommand` (`neodb.run` with `{uri, mode, range}`),
+- **Trigger:** LSP `workspace/executeCommand` (`querymoon.run` with `{uri, mode, range}`),
   also offered as code actions; the plugin maps keys to these. Keeps "everything SQL
   goes through LSP".
 - **Keymap configuration in `config.toml`** (user's choice): one place for app

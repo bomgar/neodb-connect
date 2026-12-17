@@ -6,17 +6,17 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Name of the app's subdirectory inside the config and data base directories.
-pub const APP_DIR: &str = "neodb-connect";
+pub const APP_DIR: &str = "querymoon";
 
 /// The user's home and the app's config / data directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseDirs {
     pub home: PathBuf,
-    /// `$XDG_CONFIG_HOME/neodb-connect`, default `~/.config/neodb-connect`.
+    /// `$XDG_CONFIG_HOME/querymoon`, default `~/.config/querymoon`.
     pub config: PathBuf,
-    /// `$XDG_DATA_HOME/neodb-connect`, default `~/.local/share/neodb-connect`.
+    /// `$XDG_DATA_HOME/querymoon`, default `~/.local/share/querymoon`.
     pub data: PathBuf,
-    /// `$XDG_STATE_HOME/neodb-connect`, default `~/.local/state/neodb-connect`.
+    /// `$XDG_STATE_HOME/querymoon`, default `~/.local/state/querymoon`.
     pub state: PathBuf,
 }
 
@@ -102,19 +102,13 @@ mod tests {
     fn defaults_under_home() {
         let dirs = BaseDirs::from_env(env(&[("HOME", "/home/u")])).unwrap();
         assert_eq!(dirs.home, PathBuf::from("/home/u"));
-        assert_eq!(dirs.config, PathBuf::from("/home/u/.config/neodb-connect"));
-        assert_eq!(
-            dirs.data,
-            PathBuf::from("/home/u/.local/share/neodb-connect")
-        );
+        assert_eq!(dirs.config, PathBuf::from("/home/u/.config/querymoon"));
+        assert_eq!(dirs.data, PathBuf::from("/home/u/.local/share/querymoon"));
         assert_eq!(
             dirs.config_file(),
-            PathBuf::from("/home/u/.config/neodb-connect/config.toml")
+            PathBuf::from("/home/u/.config/querymoon/config.toml")
         );
-        assert_eq!(
-            dirs.state,
-            PathBuf::from("/home/u/.local/state/neodb-connect")
-        );
+        assert_eq!(dirs.state, PathBuf::from("/home/u/.local/state/querymoon"));
     }
 
     #[test]
@@ -126,9 +120,9 @@ mod tests {
             ("XDG_STATE_HOME", "/state"),
         ]))
         .unwrap();
-        assert_eq!(dirs.state, PathBuf::from("/state/neodb-connect"));
-        assert_eq!(dirs.config, PathBuf::from("/cfg/neodb-connect"));
-        assert_eq!(dirs.data, PathBuf::from("/data/neodb-connect"));
+        assert_eq!(dirs.state, PathBuf::from("/state/querymoon"));
+        assert_eq!(dirs.config, PathBuf::from("/cfg/querymoon"));
+        assert_eq!(dirs.data, PathBuf::from("/data/querymoon"));
     }
 
     #[test]
@@ -139,11 +133,8 @@ mod tests {
             ("XDG_DATA_HOME", "relative/data"),
         ]))
         .unwrap();
-        assert_eq!(dirs.config, PathBuf::from("/home/u/.config/neodb-connect"));
-        assert_eq!(
-            dirs.data,
-            PathBuf::from("/home/u/.local/share/neodb-connect")
-        );
+        assert_eq!(dirs.config, PathBuf::from("/home/u/.config/querymoon"));
+        assert_eq!(dirs.data, PathBuf::from("/home/u/.local/share/querymoon"));
     }
 
     #[test]

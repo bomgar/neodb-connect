@@ -3,11 +3,11 @@
 //! everything to the result panel as [`QueryEvent`]s.
 
 use crate::connections::Connections;
-use neodb_db::config::{ConnectionId, Engine};
-use neodb_db::driver::catalog::Catalog;
-use neodb_db::driver::{ExecError, Outcome, Page, Session};
-use neodb_db::split::Dialect;
-use neodb_lsp::execute::{
+use querymoon_db::config::{ConnectionId, Engine};
+use querymoon_db::driver::catalog::Catalog;
+use querymoon_db::driver::{ExecError, Outcome, Page, Session};
+use querymoon_db::split::Dialect;
+use querymoon_lsp::execute::{
     BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest,
 };
 use serde::Serialize;
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 pub fn sorted_sql(sql: &str, column: usize, descending: bool) -> String {
     let direction = if descending { "desc" } else { "asc" };
     format!(
-        "select * from (\n{sql}\n) as neodb_sorted order by {} {direction}",
+        "select * from (\n{sql}\n) as querymoon_sorted order by {} {direction}",
         column + 1
     )
 }
@@ -150,7 +150,7 @@ impl Sessions for Connections {
 
 struct Running {
     cancelled: Arc<AtomicBool>,
-    canceller: neodb_db::driver::Canceller,
+    canceller: querymoon_db::driver::Canceller,
 }
 
 /// A result that can still fetch rows.
@@ -187,7 +187,7 @@ pub struct RevealTarget {
     pub connection_id: String,
     pub schema: String,
     pub relation: String,
-    pub kind: neodb_db::driver::RelationKind,
+    pub kind: querymoon_db::driver::RelationKind,
 }
 
 /// Tauri event carrying a [`RevealTarget`].
@@ -587,7 +587,7 @@ impl Execution {
         if request
             .statements
             .iter()
-            .any(|sql| SCHEMA_COMMANDS.contains(&neodb_db::driver::command_of(sql).as_str()))
+            .any(|sql| SCHEMA_COMMANDS.contains(&querymoon_db::driver::command_of(sql).as_str()))
         {
             self.refresh_catalog(&request.connection);
         }
@@ -683,7 +683,7 @@ impl Executor for Execution {
                     .relation(Some(schema), relation)
                     .map(|(_, r)| r.kind)
             })
-            .unwrap_or(neodb_db::driver::RelationKind::Table);
+            .unwrap_or(querymoon_db::driver::RelationKind::Table);
         (self.reveal)(RevealTarget {
             connection_id: connection.to_string(),
             schema: schema.to_owned(),
@@ -696,7 +696,7 @@ impl Executor for Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neodb_db::driver::ConnectTarget;
+    use querymoon_db::driver::ConnectTarget;
     use std::time::Duration;
 
     /// SQLite sessions for any connection id; ids starting with `down` fail.
@@ -1191,11 +1191,11 @@ mod tests {
         assert_eq!(problems[0], None);
         assert_eq!(
             problems[1].as_ref().map(|p| p.severity),
-            Some(neodb_db::driver::Severity::Error)
+            Some(querymoon_db::driver::Severity::Error)
         );
         assert_eq!(
             problems[2].as_ref().map(|p| p.severity),
-            Some(neodb_db::driver::Severity::Warning)
+            Some(querymoon_db::driver::Severity::Warning)
         );
     }
 
@@ -1274,9 +1274,9 @@ mod tests {
         execution.reveal(&id("db"), "main", "v");
         execution.reveal(&id("db"), "main", "unknown");
         let revealed = revealed.lock().unwrap().clone();
-        assert_eq!(revealed[0].kind, neodb_db::driver::RelationKind::View);
+        assert_eq!(revealed[0].kind, querymoon_db::driver::RelationKind::View);
         assert_eq!(revealed[0].relation, "v");
-        assert_eq!(revealed[1].kind, neodb_db::driver::RelationKind::Table);
+        assert_eq!(revealed[1].kind, querymoon_db::driver::RelationKind::Table);
         assert_eq!(
             serde_json::to_value(&revealed[0]).unwrap()["connectionId"],
             "db"
@@ -1287,7 +1287,7 @@ mod tests {
     fn wraps_statements_for_sorting() {
         assert_eq!(
             sorted_sql("select a, b from t -- note", 1, true),
-            "select * from (\nselect a, b from t -- note\n) as neodb_sorted order by 2 desc"
+            "select * from (\nselect a, b from t -- note\n) as querymoon_sorted order by 2 desc"
         );
         assert!(sorted_sql("values (1)", 0, false).ends_with("order by 1 asc"));
     }

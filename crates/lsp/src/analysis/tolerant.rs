@@ -7,7 +7,7 @@
 
 use super::lexer::{Kind, Token, tokenize};
 use super::{CompletionContext, Cte, Expected, Reference, SqlAnalysis, TableRef};
-use neodb_db::split::{Dialect, split};
+use querymoon_db::split::{Dialect, split};
 
 /// The tolerant analysis.
 #[derive(Debug, Default, Clone, Copy)]

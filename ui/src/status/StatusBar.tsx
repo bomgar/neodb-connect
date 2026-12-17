@@ -4,7 +4,7 @@ import type { WorkspaceState } from "../workspace/useWorkspace";
 const sourceLabels: Record<WorkingDirSource, string> = {
   default: "default",
   config: "from config",
-  env: "from NEODB_WORKING_DIR",
+  env: "from QUERYMOON_WORKING_DIR",
 };
 
 /** Bottom bar with the working directory and where it came from. */

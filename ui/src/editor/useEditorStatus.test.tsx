@@ -9,7 +9,7 @@ const ready: EditorStatus = {
   version: "0.13.0",
   nvimPath: "/usr/bin/nvim",
   cwd: "~/w",
-  neodbFlag: true,
+  querymoonFlag: true,
 };
 
 describe("useEditorStatus", () => {

@@ -29,10 +29,10 @@ Out:
 - AI-assisted features → backlog
 
 ## Slices
-1. **Catalog** (`neodb-db`) — `Session::catalog()`: schemas, tables/views with
+1. **Catalog** (`querymoon-db`) — `Session::catalog()`: schemas, tables/views with
    columns (type, nullability, key, default, comment), functions, search path, for
    PostgreSQL and SQLite. Real-engine tests.
-2. **Analysis** (`neodb-lsp`) — `SqlAnalysis` trait + tolerant implementation:
+2. **Analysis** (`querymoon-lsp`) — `SqlAnalysis` trait + tolerant implementation:
    completion context at the cursor (what to complete, tables/aliases in scope) and
    the reference under the cursor. Unit tests on incomplete SQL.
 3. **LSP features** — completion, hover, definition (asks the app to reveal).

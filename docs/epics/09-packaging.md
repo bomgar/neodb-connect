@@ -13,7 +13,7 @@ In:
 - **Release automation (GitHub Actions):** pushing a tag `vX.Y.Z` builds the
   packages and publishes a GitHub Release with them and their checksums
 - **Linux:** `.deb` (built on an older Ubuntu for wide glibc compatibility) and an
-  **AUR** package `neodb-connect-bin` (built from the release `.deb`)
+  **AUR** package `querymoon-bin` (built from the release `.deb`)
 - **macOS:** no Apple developer account, so no notarization. The `.app` is
   ad-hoc signed (required to run on Apple Silicon) as a universal binary
   (Apple Silicon + Intel), installed through a **Homebrew cask** in a tap; the
@@ -57,15 +57,15 @@ cask template and the workflow job stay ready (skipped without the token).
 
 - A clean machine with Neovim installed can install and run the app and connect to a
   database; without Neovim, the app explains what is missing.
-- Linux: `apt install ./neodb-connect_X.Y.Z_amd64.deb` and `yay -S
-  neodb-connect-bin` work; updates come with the package manager.
+- Linux: `apt install ./querymoon_X.Y.Z_amd64.deb` and `yay -S
+  querymoon-bin` work; updates come with the package manager.
 - macOS (tested by a colleague): the release zip, installed as in the README,
   starts on Apple Silicon and Intel (later: via `brew install --cask`).
 
 ## Needs from the user
 - Later: a tap repository `bomgar/homebrew-tap` and a token (`HOMEBREW_TAP_TOKEN`
   secret) allowed to push to it (deferred).
-- An AUR account with the package `neodb-connect-bin` and its SSH key as the
+- An AUR account with the package `querymoon-bin` and its SSH key as the
   `AUR_SSH_PRIVATE_KEY` secret.
 - The go-ahead for the first release tag (publishing is outward-facing).
 

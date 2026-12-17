@@ -1,7 +1,7 @@
 //! Resolves the central working directory at startup.
 //!
-//! Precedence: `NEODB_WORKING_DIR` env var > `working_dir` in the config > the data
-//! directory (`~/.local/share/neodb-connect`). Problems (invalid config, unusable
+//! Precedence: `QUERYMOON_WORKING_DIR` env var > `working_dir` in the config > the data
+//! directory (`~/.local/share/querymoon`). Problems (invalid config, unusable
 //! paths) never stop the app: they fall back to the default and are collected so the
 //! UI can show them.
 
@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Environment variable that overrides the working directory for one run.
-pub const WORKING_DIR_ENV: &str = "NEODB_WORKING_DIR";
+pub const WORKING_DIR_ENV: &str = "QUERYMOON_WORKING_DIR";
 
 /// Where the working directory setting came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -42,7 +42,7 @@ impl WorkspaceInfo {
     /// Window title showing the working directory.
     #[must_use]
     pub fn window_title(&self) -> String {
-        format!("neodb-connect — {}", self.working_dir)
+        format!("querymoon — {}", self.working_dir)
     }
 }
 
@@ -146,7 +146,7 @@ mod tests {
     fn defaults_to_data_dir() {
         let mut problems = vec![];
         let (dir, source) = resolve(&dirs(), &config(None), None, &mut problems);
-        assert_eq!(dir, PathBuf::from("/home/u/.local/share/neodb-connect"));
+        assert_eq!(dir, PathBuf::from("/home/u/.local/share/querymoon"));
         assert_eq!(source, WorkingDirSource::Default);
         assert_eq!(problems, Vec::<String>::new());
     }
@@ -208,10 +208,10 @@ mod tests {
             working_dir: "~/dbs".into(),
             working_dir_path: "/home/u/dbs".into(),
             working_dir_source: WorkingDirSource::Config,
-            config_file: "~/.config/neodb-connect/config.toml".into(),
+            config_file: "~/.config/querymoon/config.toml".into(),
             problems: vec![],
         };
-        assert_eq!(info.window_title(), "neodb-connect — ~/dbs");
+        assert_eq!(info.window_title(), "querymoon — ~/dbs");
     }
 
     #[test]
@@ -238,9 +238,9 @@ mod tests {
     fn load_without_config_creates_default_dir() {
         let home = tempfile::tempdir().unwrap();
         let info = load(env_in(home.path(), &[])).unwrap().info;
-        assert_eq!(info.working_dir, "~/.local/share/neodb-connect");
+        assert_eq!(info.working_dir, "~/.local/share/querymoon");
         assert_eq!(info.working_dir_source, WorkingDirSource::Default);
-        assert_eq!(info.config_file, "~/.config/neodb-connect/config.toml");
+        assert_eq!(info.config_file, "~/.config/querymoon/config.toml");
         assert_eq!(info.problems, Vec::<String>::new());
         assert!(info.working_dir_path.is_dir());
     }
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn load_uses_config_file() {
         let home = tempfile::tempdir().unwrap();
-        let cfg = home.path().join(".config/neodb-connect");
+        let cfg = home.path().join(".config/querymoon");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(
             cfg.join("config.toml"),
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn load_with_broken_config_still_succeeds() {
         let home = tempfile::tempdir().unwrap();
-        let cfg = home.path().join(".config/neodb-connect");
+        let cfg = home.path().join(".config/querymoon");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("config.toml"), "nonsense").unwrap();
         let info = load(env_in(home.path(), &[])).unwrap().info;

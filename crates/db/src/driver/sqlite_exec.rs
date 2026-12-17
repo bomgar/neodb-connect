@@ -243,7 +243,7 @@ impl SqliteExec {
         let (requests, receiver) = mpsc::channel();
         let (ready, opened) = oneshot::channel();
         std::thread::Builder::new()
-            .name("neodb-sqlite-exec".into())
+            .name("querymoon-sqlite-exec".into())
             .spawn(move || {
                 let conn = match Connection::open_with_flags(
                     &path,

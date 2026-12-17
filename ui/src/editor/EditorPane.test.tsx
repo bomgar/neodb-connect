@@ -31,11 +31,13 @@ describe("EditorPane", () => {
           version: "0.13.0",
           nvimPath: "/usr/bin/nvim",
           cwd: "~/w",
-          neodbFlag: true,
+          querymoonFlag: true,
         }}
       />,
     );
-    expect(screen.getByText("Neovim 0.13.0 · /usr/bin/nvim · g:neodb = true")).toBeInTheDocument();
+    expect(
+      screen.getByText("Neovim 0.13.0 · /usr/bin/nvim · g:querymoon = true"),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Editor input")).toBeInTheDocument();
   });
 
@@ -50,10 +52,10 @@ describe("EditorPane", () => {
     render(
       <EditorPane
         backend={backend}
-        status={{ state: "ready", version: "0.13.0", nvimPath: "n", cwd: "c", neodbFlag: null }}
+        status={{ state: "ready", version: "0.13.0", nvimPath: "n", cwd: "c", querymoonFlag: null }}
       />,
     );
-    expect(screen.getByText("Neovim 0.13.0 · n · g:neodb unknown")).toBeInTheDocument();
+    expect(screen.getByText("Neovim 0.13.0 · n · g:querymoon unknown")).toBeInTheDocument();
   });
 
   it("offers a restart after Neovim was closed", async () => {
@@ -107,7 +109,7 @@ describe("EditorPane", () => {
       version: "0.13.0",
       nvimPath: "n",
       cwd: "c",
-      neodbFlag: true,
+      querymoonFlag: true,
     } as const;
     const { rerender } = render(
       <EditorPane

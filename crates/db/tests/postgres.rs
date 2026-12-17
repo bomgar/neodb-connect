@@ -1,11 +1,11 @@
 //! Integration tests against a real PostgreSQL server. They run only when
-//! `NEODB_TEST_POSTGRES_URL` is set, e.g.
+//! `QUERYMOON_TEST_POSTGRES_URL` is set, e.g.
 //! `postgres://postgres:secret@localhost:5432/postgres` (CI provides one). The server
 //! must require passwords for TCP connections (e.g. start the official image with
 //! `POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`).
 
-use neodb_db::config::{PasswordSource, PostgresConfig, SslMode};
-use neodb_db::driver::{
+use querymoon_db::config::{PasswordSource, PostgresConfig, SslMode};
+use querymoon_db::driver::{
     Column, ColumnKind, ConnectTarget, Outcome, Page, Relation, RelationKind, ResultColumn,
     Session, test_connection,
 };
@@ -13,8 +13,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 fn target() -> Option<(PostgresConfig, Option<String>)> {
-    let url = std::env::var("NEODB_TEST_POSTGRES_URL").ok()?;
-    let pg = tokio_postgres::Config::from_str(&url).expect("valid NEODB_TEST_POSTGRES_URL");
+    let url = std::env::var("QUERYMOON_TEST_POSTGRES_URL").ok()?;
+    let pg = tokio_postgres::Config::from_str(&url).expect("valid QUERYMOON_TEST_POSTGRES_URL");
     let host = match pg.get_hosts().first() {
         Some(tokio_postgres::config::Host::Tcp(host)) => host.clone(),
         _ => "localhost".into(),
@@ -39,7 +39,7 @@ macro_rules! require_postgres {
         match target() {
             Some(t) => t,
             None => {
-                eprintln!("skipped: NEODB_TEST_POSTGRES_URL is not set");
+                eprintln!("skipped: QUERYMOON_TEST_POSTGRES_URL is not set");
                 return;
             }
         }
@@ -50,7 +50,7 @@ macro_rules! require_postgres {
 async fn reads_metadata() {
     let (config, password) = require_postgres!();
     let target = ConnectTarget::Postgres { config, password };
-    let schema = format!("neodb_test_{}", std::process::id());
+    let schema = format!("querymoon_test_{}", std::process::id());
     let session = Session::connect(&target).await.unwrap();
     for sql in [
         format!("drop schema if exists {schema} cascade"),
@@ -154,7 +154,7 @@ macro_rules! require_session {
         match connect().await {
             Some(s) => s,
             None => {
-                eprintln!("skipped: NEODB_TEST_POSTGRES_URL is not set");
+                eprintln!("skipped: QUERYMOON_TEST_POSTGRES_URL is not set");
                 return;
             }
         }
@@ -225,7 +225,7 @@ async fn selects_typed_values_as_text() {
 #[tokio::test]
 async fn statements_without_results_and_transactions() {
     let session = require_session!();
-    let table = format!("neodb_exec_{}", std::process::id());
+    let table = format!("querymoon_exec_{}", std::process::id());
     assert_eq!(
         session
             .execute(&format!("create temp table {table} (x int)"), 10)
@@ -334,7 +334,7 @@ async fn cancels_a_running_statement() {
         .unwrap_err();
     assert!(err.message.contains("cancel"), "{err}");
     assert!(session.execute("select 1", 1).await.is_ok());
-    assert_eq!(session.dialect(), neodb_db::split::Dialect::Postgres);
+    assert_eq!(session.dialect(), querymoon_db::split::Dialect::Postgres);
 }
 
 #[tokio::test]
@@ -357,9 +357,9 @@ async fn closing_a_huge_open_result_is_quick() {
 
 #[tokio::test]
 async fn checks_statements_without_running_them() {
-    use neodb_db::driver::Severity;
+    use querymoon_db::driver::Severity;
     let session = require_session!();
-    let table = format!("neodb_check_{}", std::process::id());
+    let table = format!("querymoon_check_{}", std::process::id());
     session
         .execute(&format!("create temp table {table} (x int)"), 1)
         .await
@@ -396,13 +396,13 @@ async fn checks_statements_without_running_them() {
 #[tokio::test]
 async fn loads_the_catalog() {
     let session = require_session!();
-    let schema = format!("neodb_cat_{}", std::process::id());
+    let schema = format!("querymoon_cat_{}", std::process::id());
     // Schemas left behind by earlier runs that failed before cleaning up.
     let (_, leftovers) = rows(
         session
             .execute(
                 "select string_agg(format('drop schema %I cascade', nspname), '; ') \
-                 from pg_namespace where nspname like 'neodb\\_cat\\_%'",
+                 from pg_namespace where nspname like 'querymoon\\_cat\\_%'",
                 1,
             )
             .await
@@ -483,7 +483,7 @@ async fn wrapped_statements_sort_with_ctes_and_values() {
             "5",
         ),
     ] {
-        let sql = format!("select * from (\n{inner}\n) as neodb_sorted order by 1 desc");
+        let sql = format!("select * from (\n{inner}\n) as querymoon_sorted order by 1 desc");
         let (_, page) = rows(session.execute(&sql, 10).await.unwrap());
         assert_eq!(cells(&page.rows[0]), [Some(first)], "{inner}");
     }
@@ -492,7 +492,7 @@ async fn wrapped_statements_sort_with_ctes_and_values() {
 #[tokio::test]
 async fn default_schema_applies_to_running_checking_and_the_catalog() {
     let (mut config, password) = require_postgres!();
-    let schema = format!("neodb_ds_{}", std::process::id());
+    let schema = format!("querymoon_ds_{}", std::process::id());
     let setup = Session::connect(&ConnectTarget::Postgres {
         config: config.clone(),
         password: password.clone(),
@@ -547,7 +547,7 @@ async fn default_schema_applies_to_running_checking_and_the_catalog() {
 
 #[test]
 fn search_path_statements_quote_the_schema() {
-    use neodb_db::driver::search_path_sql;
+    use querymoon_db::driver::search_path_sql;
     assert_eq!(
         search_path_sql(Some("shop")),
         "set search_path to \"shop\", public"

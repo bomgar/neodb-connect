@@ -2413,78 +2413,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "neodb-connect"
-version = "0.1.0"
-dependencies = [
- "fontdb",
- "neodb-db",
- "neodb-lsp",
- "neodb-nvim",
- "notify-debouncer-full",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "ttf-parser",
-]
-
-[[package]]
-name = "neodb-db"
-version = "0.1.0"
-dependencies = [
- "apple-native-keyring-store",
- "futures-util",
- "keyring-core",
- "native-tls",
- "postgres-native-tls",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-postgres",
- "toml",
- "toml_edit",
- "tracing",
- "zbus-secret-service-keyring-store",
-]
-
-[[package]]
-name = "neodb-lsp"
-version = "0.1.0"
-dependencies = [
- "neodb-db",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tower-lsp-server",
- "tracing",
-]
-
-[[package]]
-name = "neodb-nvim"
-version = "0.1.0"
-dependencies = [
- "nvim-rs",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3257,6 +3185,78 @@ name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
+
+[[package]]
+name = "querymoon"
+version = "0.1.0"
+dependencies = [
+ "fontdb",
+ "notify-debouncer-full",
+ "querymoon-db",
+ "querymoon-lsp",
+ "querymoon-nvim",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "ttf-parser",
+]
+
+[[package]]
+name = "querymoon-db"
+version = "0.1.0"
+dependencies = [
+ "apple-native-keyring-store",
+ "futures-util",
+ "keyring-core",
+ "native-tls",
+ "postgres-native-tls",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-postgres",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "querymoon-lsp"
+version = "0.1.0"
+dependencies = [
+ "querymoon-db",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower-lsp-server",
+ "tracing",
+]
+
+[[package]]
+name = "querymoon-nvim"
+version = "0.1.0"
+dependencies = [
+ "nvim-rs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "quick-error"

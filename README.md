@@ -1,4 +1,4 @@
-# neodb-connect
+# querymoon
 
 A database client in the spirit of DBeaver / DataGrip whose editor is a real,
 embedded **Neovim** with your own configuration. SQL features (execution,
@@ -15,20 +15,20 @@ diagnostics, completion) are provided through a built-in language server.
 
 ## Installing
 
-Packages are attached to each [GitHub release](https://github.com/bomgar/neodb-connect/releases);
+Packages are attached to each [GitHub release](https://github.com/bomgar/querymoon/releases);
 updates come through your package manager.
 
-- **Arch Linux (AUR):** `yay -S neodb-connect-bin` (or any AUR helper)
-- **Debian / Ubuntu:** download `neodb-connect_<version>_amd64.deb`, then
-  `sudo apt install ./neodb-connect_<version>_amd64.deb`. Distribution Neovim
+- **Arch Linux (AUR):** `yay -S querymoon-bin` (or any AUR helper)
+- **Debian / Ubuntu:** download `querymoon_<version>_amd64.deb`, then
+  `sudo apt install ./querymoon_<version>_amd64.deb`. Distribution Neovim
   packages are often older than 0.13; install a current Neovim from
   [neovim.io](https://github.com/neovim/neovim/releases) and, if it is not on
   `PATH`, set `nvim = "…"` in the config.
 - **macOS:** install Neovim (`brew install neovim`), download
-  `neodb-connect_<version>_universal.app.zip` (Apple Silicon and Intel), unzip it
-  and move `neodb-connect.app` to `/Applications`. The app is not notarized (no
+  `querymoon_<version>_universal.app.zip` (Apple Silicon and Intel), unzip it
+  and move `querymoon.app` to `/Applications`. The app is not notarized (no
   Apple developer account), so clear the quarantine flag once:
-  `xattr -dr com.apple.quarantine /Applications/neodb-connect.app`.
+  `xattr -dr com.apple.quarantine /Applications/querymoon.app`.
   (A Homebrew cask is prepared for later.)
 
 ## Running from source
@@ -43,12 +43,12 @@ just dev       # run the app
 
 ## Configuration
 
-`~/.config/neodb-connect/config.toml` (respects `XDG_CONFIG_HOME`, also on macOS).
+`~/.config/querymoon/config.toml` (respects `XDG_CONFIG_HOME`, also on macOS).
 Every key is optional:
 
 ```toml
 # Where connections and their SQL files live.
-# Default: ~/.local/share/neodb-connect
+# Default: ~/.local/share/querymoon
 working_dir = "~/databases"
 
 # Neovim executable. Default: searched on PATH and in common install locations
@@ -84,15 +84,15 @@ Environment variables:
 
 | Variable | Effect |
 |---|---|
-| `NEODB_WORKING_DIR` | Use another working directory for this run |
-| `NEODB_LOG` | Log filter, e.g. `debug` (default `info`) |
+| `QUERYMOON_WORKING_DIR` | Use another working directory for this run |
+| `QUERYMOON_LOG` | Log filter, e.g. `debug` (default `info`) |
 
 ## Connections
 
 Connections live in the working directory, one folder per connection:
 
 ```
-~/.local/share/neodb-connect/connections/
+~/.local/share/querymoon/connections/
 └── local-pg/
     ├── connection.toml
     └── sql/            # SQL files of this connection (shown in the tree)
@@ -132,10 +132,10 @@ and its connection are highlighted in the tree, however you opened it.
 ## Neovim integration
 
 Your normal Neovim config is loaded. Before it runs, the app sets
-`vim.g.neodb = true`, so you can configure things for neodb-connect only:
+`vim.g.querymoon = true`, so you can configure things for querymoon only:
 
 ```lua
-if vim.g.neodb then
+if vim.g.querymoon then
   vim.o.guifont = "JetBrains Mono:h12"   -- font and size in points
   vim.o.linespace = 2                    -- extra pixels between lines
 end
@@ -154,22 +154,22 @@ end
   `DiagnosticError`, `DiagnosticWarn`, `'background'`) and change with
   `:colorscheme`. Single colors can be overridden in `[theme]`.
 
-### The `neodb` plugin and language server
+### The `querymoon` plugin and language server
 
-The app ships a small Lua plugin (`require("neodb")`) and a built-in SQL language
-server named `neodb`, which attaches to every buffer with filetype `sql`. A file's
+The app ships a small Lua plugin (`require("querymoon")`) and a built-in SQL language
+server named `querymoon`, which attaches to every buffer with filetype `sql`. A file's
 connection follows from where it lives (`connections/<id>/sql/`); the plugin
-stores it in `b:neodb_connection`, e.g. for your statusline. Other SQL language
+stores it in `b:querymoon_connection`, e.g. for your statusline. Other SQL language
 servers you configure keep working alongside.
 
 ```lua
-if vim.g.neodb then
+if vim.g.querymoon then
   -- How files are opened from the tree: an Ex command (default "drop") or a function.
-  require("neodb").setup({ open = "tab drop" })
+  require("querymoon").setup({ open = "tab drop" })
 end
 ```
 
-`:checkhealth neodb` shows whether the plugin and the language server are attached.
+`:checkhealth querymoon` shows whether the plugin and the language server are attached.
 
 ### Diagnostics while typing
 
@@ -212,14 +212,14 @@ In a SQL file that belongs to a connection:
 
 | Keys (default) | Command | Runs |
 |---|---|---|
-| `<C-CR>` | `:NeodbRun` | the statement under the cursor |
-| `<C-CR>` in visual mode | `:'<,'>NeodbRun` | the selection (may hold several statements) |
-| `<C-S-CR>` | `:NeodbRunFile` | the whole file |
-| `<C-F2>` | `:NeodbCancel` | cancels the running query |
+| `<C-CR>` | `:QuerymoonRun` | the statement under the cursor |
+| `<C-CR>` in visual mode | `:'<,'>QuerymoonRun` | the selection (may hold several statements) |
+| `<C-S-CR>` | `:QuerymoonRunFile` | the whole file |
+| `<C-F2>` | `:QuerymoonCancel` | cancels the running query |
 
 The same actions are code actions (`vim.lsp.buf.code_action()`: "Run statement",
-"Run selection", "Run file"), and `<Plug>(neodb-run-statement)`,
-`<Plug>(neodb-run-selection)`, `<Plug>(neodb-run-file)`, `<Plug>(neodb-cancel)` are
+"Run selection", "Run file"), and `<Plug>(querymoon-run-statement)`,
+`<Plug>(querymoon-run-selection)`, `<Plug>(querymoon-run-file)`, `<Plug>(querymoon-cancel)` are
 there for your own mappings (turn the defaults off in `[keymaps]`).
 
 - **Results** appear in the result panel, one tab per statement. Results belong to
@@ -237,7 +237,7 @@ there for your own mappings (turn the defaults off in `[keymaps]`).
   then `y`, `Ctrl+C` or the toolbar's Copy. Rows and columns are copied in the
   toolbar's format (TSV pastes into spreadsheets; CSV; JSON Lines) with or without a
   header row; a single cell copies just its value. The choice is remembered
-  (`~/.local/state/neodb-connect/state.toml`); the defaults are in `[results]`.
+  (`~/.local/state/querymoon/state.toml`); the defaults are in `[results]`.
 - **Export:** the toolbar's CSV / TSV / JSON buttons ask for a file, run the
   statement again and stream all rows into it (results of any size; progress and
   Cancel in the toolbar). JSON is JSON Lines: one compact object per row.

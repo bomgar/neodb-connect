@@ -24,7 +24,7 @@ pub struct AppConfig {
     pub theme: std::collections::BTreeMap<String, String>,
 }
 
-/// Keys of the neodb plugin's mappings in SQL buffers. An empty string disables
+/// Keys of the querymoon plugin's mappings in SQL buffers. An empty string disables
 /// a mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -80,7 +80,7 @@ pub struct ResultsConfig {
     /// scrolling; then it is closed (freeing database locks). 0 keeps it open.
     pub idle_close_secs: u64,
     /// Default format for copying rows/columns (until changed in the toolbar).
-    pub copy_format: neodb_db::export::Format,
+    pub copy_format: querymoon_db::export::Format,
     /// Default for writing a header row (column names) when copying/exporting.
     pub header: bool,
 }
@@ -93,7 +93,7 @@ impl Default for ResultsConfig {
         Self {
             page_size: DEFAULT_PAGE_SIZE,
             idle_close_secs: DEFAULT_IDLE_CLOSE_SECS,
-            copy_format: neodb_db::export::Format::Tsv,
+            copy_format: querymoon_db::export::Format::Tsv,
             header: true,
         }
     }
@@ -212,10 +212,13 @@ mod tests {
             config.results.idle_timeout(),
             Some(std::time::Duration::from_secs(DEFAULT_IDLE_CLOSE_SECS))
         );
-        assert_eq!(config.results.copy_format, neodb_db::export::Format::Tsv);
+        assert_eq!(
+            config.results.copy_format,
+            querymoon_db::export::Format::Tsv
+        );
         assert!(config.results.header);
         let csv = parse("[results]\ncopy_format = \"csv\"\nheader = false").unwrap();
-        assert_eq!(csv.results.copy_format, neodb_db::export::Format::Csv);
+        assert_eq!(csv.results.copy_format, querymoon_db::export::Format::Csv);
         assert!(!csv.results.header);
         assert!(parse("[results]\ncopy_format = \"xml\"").is_err());
         let off = parse("[results]\nidle_close_secs = 0").unwrap();

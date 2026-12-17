@@ -1,8 +1,8 @@
--- neodb-connect's Neovim plugin. Loaded from the app's runtime directory.
+-- querymoon's Neovim plugin. Loaded from the app's runtime directory.
 --
 -- Users may configure it in their init.lua:
---   if vim.g.neodb then
---     require("neodb").setup({ open = "tab drop" })  -- or open = function(path) ... end
+--   if vim.g.querymoon then
+--     require("querymoon").setup({ open = "tab drop" })  -- or open = function(path) ... end
 --   end
 
 local M = {}
@@ -24,10 +24,10 @@ local state = {
 
 -- What each mapping action does: mode and <Plug> mapping.
 local actions = {
-  statement = { mode = "n", plug = "<Plug>(neodb-run-statement)", desc = "Run SQL statement" },
-  selection = { mode = "x", plug = "<Plug>(neodb-run-selection)", desc = "Run selected SQL" },
-  file = { mode = "n", plug = "<Plug>(neodb-run-file)", desc = "Run SQL file" },
-  cancel = { mode = "n", plug = "<Plug>(neodb-cancel)", desc = "Cancel running SQL" },
+  statement = { mode = "n", plug = "<Plug>(querymoon-run-statement)", desc = "Run SQL statement" },
+  selection = { mode = "x", plug = "<Plug>(querymoon-run-selection)", desc = "Run selected SQL" },
+  file = { mode = "n", plug = "<Plug>(querymoon-run-file)", desc = "Run SQL file" },
+  cancel = { mode = "n", plug = "<Plug>(querymoon-cancel)", desc = "Cancel running SQL" },
 }
 
 --- User configuration; may be called before or after the app attaches.
@@ -42,7 +42,7 @@ local function notify_app(event, payload)
   end
   payload = payload or {}
   payload.event = event
-  pcall(vim.rpcnotify, state.channel, "neodb", payload)
+  pcall(vim.rpcnotify, state.channel, "querymoon", payload)
 end
 
 local function buffer_payload(buf)
@@ -53,9 +53,9 @@ local function buffer_payload(buf)
   }
 end
 
---- Asks the server which connection a buffer belongs to (sets b:neodb_connection).
+--- Asks the server which connection a buffer belongs to (sets b:querymoon_connection).
 local function request_buffer_info(client, buf)
-  client:request("neodb/bufferInfo", { uri = vim.uri_from_bufnr(buf) }, function(err, result)
+  client:request("querymoon/bufferInfo", { uri = vim.uri_from_bufnr(buf) }, function(err, result)
     if err or not result or not vim.api.nvim_buf_is_valid(buf) then
       return
     end
@@ -63,7 +63,7 @@ local function request_buffer_info(client, buf)
     if id == vim.NIL then
       id = nil
     end
-    vim.b[buf].neodb_connection = id
+    vim.b[buf].querymoon_connection = id
     if buf == vim.api.nvim_get_current_buf() then
       notify_app("buf_enter", buffer_payload(buf))
     end
@@ -95,11 +95,11 @@ local function send_theme()
   notify_app("theme", M._theme())
 end
 
---- The neodb client attached to a buffer, or nil (with a message).
+--- The querymoon client attached to a buffer, or nil (with a message).
 local function client_for(buf)
-  local client = vim.lsp.get_clients({ bufnr = buf, name = "neodb" })[1]
+  local client = vim.lsp.get_clients({ bufnr = buf, name = "querymoon" })[1]
   if not client then
-    vim.notify("neodb: this buffer is not attached to the neodb language server", vim.log.levels.WARN)
+    vim.notify("querymoon: this buffer is not attached to the querymoon language server", vim.log.levels.WARN)
   end
   return client
 end
@@ -157,9 +157,9 @@ function M.run(mode)
   elseif mode == "file" then
     args.mode = "buffer"
   else
-    error("neodb.run: unknown mode " .. tostring(mode))
+    error("querymoon.run: unknown mode " .. tostring(mode))
   end
-  client:request("workspace/executeCommand", { command = "neodb.run", arguments = { args } }, nil, buf)
+  client:request("workspace/executeCommand", { command = "querymoon.run", arguments = { args } }, nil, buf)
 end
 
 --- Cancels the SQL running for the current buffer's connection.
@@ -169,7 +169,7 @@ function M.cancel()
   if client then
     client:request(
       "workspace/executeCommand",
-      { command = "neodb.cancel", arguments = { { uri = vim.uri_from_bufnr(buf) } } },
+      { command = "querymoon.cancel", arguments = { { uri = vim.uri_from_bufnr(buf) } } },
       nil,
       buf
     )
@@ -181,7 +181,7 @@ local function define_commands()
   vim.keymap.set("n", actions.statement.plug, function()
     M.run("statement")
   end, { desc = actions.statement.desc })
-  vim.keymap.set("x", actions.selection.plug, ":<C-u>lua require('neodb').run('selection')<CR>", {
+  vim.keymap.set("x", actions.selection.plug, ":<C-u>lua require('querymoon').run('selection')<CR>", {
     silent = true,
     desc = actions.selection.desc,
   })
@@ -190,17 +190,17 @@ local function define_commands()
   end, { desc = actions.file.desc })
   vim.keymap.set("n", actions.cancel.plug, M.cancel, { desc = actions.cancel.desc })
 
-  vim.api.nvim_create_user_command("NeodbRun", function(cmd)
+  vim.api.nvim_create_user_command("QuerymoonRun", function(cmd)
     if cmd.range > 0 then
       M.run("selection")
     else
       M.run("statement")
     end
   end, { range = true, desc = "Run the SQL statement under the cursor, or the selection" })
-  vim.api.nvim_create_user_command("NeodbRunFile", function()
+  vim.api.nvim_create_user_command("QuerymoonRunFile", function()
     M.run("file")
   end, { desc = "Run the whole SQL file" })
-  vim.api.nvim_create_user_command("NeodbCancel", M.cancel, { desc = "Cancel the running SQL" })
+  vim.api.nvim_create_user_command("QuerymoonCancel", M.cancel, { desc = "Cancel the running SQL" })
 end
 
 --- Sets the configured buffer-local mappings in a SQL buffer.
@@ -213,13 +213,13 @@ local function map_keys(buf)
   end
 end
 
---- Starts (or reuses) the neodb language server client for a buffer.
+--- Starts (or reuses) the querymoon language server client for a buffer.
 local function start_client(buf)
   if not state.socket or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
   vim.lsp.start({
-    name = "neodb",
+    name = "querymoon",
     cmd = vim.lsp.rpc.connect(state.socket),
     root_dir = state.working_dir,
     on_attach = function(client, bufnr)
@@ -237,7 +237,7 @@ function M._attach(opts)
   state.keymaps = opts.keymaps or {}
   define_commands()
 
-  local group = vim.api.nvim_create_augroup("neodb", { clear = true })
+  local group = vim.api.nvim_create_augroup("querymoon", { clear = true })
   vim.api.nvim_create_autocmd("FileType", {
     group = group,
     pattern = "sql",

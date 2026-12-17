@@ -82,7 +82,7 @@ Done (by hand, Linux, real window): copy, export with save dialog. Pending: macO
   as JSON values, other values as strings, NULL as `null`. No header.
 - **NULL:** empty field in CSV/TSV, `null` in JSON, `NULL` for a single copied cell.
 - **Export on its own connection**, so the visible result keeps paging.
-- **Remembered settings in `$XDG_STATE_HOME/neodb-connect/state.toml`**; the app
+- **Remembered settings in `$XDG_STATE_HOME/querymoon/state.toml`**; the app
   never writes `config.toml`.
 - **Column selection with Ctrl-click on a header** (plain click sorts since epic 08).
 - **Copy and save dialog run in the backend** (Tauri clipboard and dialog plugins):

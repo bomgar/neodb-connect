@@ -1,6 +1,6 @@
 [package]
-name = "neodb-db"
-description = "Connections, secrets and database drivers for neodb-connect"
+name = "querymoon-db"
+description = "Connections, secrets and database drivers for querymoon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

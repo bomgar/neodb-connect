@@ -26,6 +26,9 @@ pub struct DocumentDiagnostics {
     pub generation: u64,
     /// Check results by statement text (`None`: no problem).
     pub checked: HashMap<String, Option<Problem>>,
+    /// Bumped when the check results are thrown away (the schema may have
+    /// changed); a check started in an older epoch must not store its results.
+    pub epoch: u64,
     pub run_failure: Option<RunFailure>,
 }
 
@@ -70,6 +73,24 @@ impl DocumentDiagnostics {
             .map(|s| s.text(text).to_owned())
             .filter(|sql| !self.checked.contains_key(sql) && seen.insert(sql.clone()))
             .collect()
+    }
+
+    /// Throws the check results away (the schema may have changed); checks still
+    /// in flight will not store theirs.
+    pub fn invalidate_checks(&mut self) {
+        self.checked.clear();
+        self.epoch += 1;
+    }
+
+    /// Stores results of a check started in `epoch`, unless they went stale since.
+    pub fn store_checked(
+        &mut self,
+        epoch: u64,
+        results: impl IntoIterator<Item = (String, Option<Problem>)>,
+    ) {
+        if epoch == self.epoch {
+            self.checked.extend(results);
+        }
     }
 
     /// The document changed from `old` to `new`: the run failure follows the edit,
@@ -297,6 +318,21 @@ mod tests {
         );
         state.prune("select 2", Dialect::Postgres);
         assert_eq!(state.run_failure, None);
+    }
+
+    #[test]
+    fn checks_from_before_an_invalidation_are_discarded() {
+        let mut state = DocumentDiagnostics::default();
+        state.store_checked(0, [("select 1".to_owned(), None)]);
+        let started = state.epoch;
+        state.invalidate_checks();
+        assert!(state.checked.is_empty());
+        // A check that started before is stale; one started after counts.
+        let outdated = problem("relation \"t\" does not exist", None, Severity::Warning);
+        state.store_checked(started, [("select * from t".to_owned(), outdated)]);
+        assert!(state.checked.is_empty());
+        state.store_checked(state.epoch, [("select * from t".to_owned(), None)]);
+        assert_eq!(state.checked.get("select * from t"), Some(&None));
     }
 
     #[test]

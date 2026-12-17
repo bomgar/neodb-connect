@@ -193,10 +193,10 @@ impl Shared {
         let Ok(dialect) = self.context.executor.dialect(&connection) else {
             return;
         };
-        let unchecked = self
-            .state()
-            .get(uri)
-            .map_or_else(Vec::new, |d| d.unchecked(&document.text, dialect));
+        let (unchecked, epoch) = self.state().get(uri).map_or_else(
+            || (Vec::new(), 0),
+            |d| (d.unchecked(&document.text, dialect), d.epoch),
+        );
         if !unchecked.is_empty() {
             match self
                 .context
@@ -205,9 +205,11 @@ impl Shared {
                 .await
             {
                 Ok(problems) => {
-                    let mut state = self.state();
-                    let entry = state.entry(uri.to_owned()).or_default();
-                    entry.checked.extend(unchecked.into_iter().zip(problems));
+                    // A run may have changed the schema meanwhile: then the
+                    // results are stale and the re-check it scheduled decides.
+                    if let Some(entry) = self.state().get_mut(uri) {
+                        entry.store_checked(epoch, unchecked.into_iter().zip(problems));
+                    }
                 }
                 Err(CheckUnavailable { notice }) => {
                     if let Some(notice) = notice {
@@ -263,7 +265,7 @@ impl Shared {
                         .is_some_and(|d| d.connection.as_ref() == Some(connection))
                 })
                 .map(|(uri, entry)| {
-                    entry.checked.clear();
+                    entry.invalidate_checks();
                     uri.clone()
                 })
                 .collect()

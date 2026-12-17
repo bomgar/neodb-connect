@@ -152,6 +152,14 @@ struct FakeExecutor {
     notified: std::sync::atomic::AtomicBool,
     /// Tables revealed in the tree: (connection, schema, relation).
     revealed: Mutex<Vec<(String, String, String)>>,
+    /// The next check computes its results, then waits for `release`.
+    hold_next_check: std::sync::atomic::AtomicBool,
+    holding: std::sync::atomic::AtomicBool,
+    release: tokio::sync::Notify,
+    /// Checks that have returned.
+    finished_checks: std::sync::atomic::AtomicUsize,
+    /// `missing` exists (as if created by a run).
+    created: std::sync::atomic::AtomicBool,
 }
 
 fn test_catalog() -> querymoon_db::driver::catalog::Catalog {
@@ -256,7 +264,8 @@ impl Executor for FakeExecutor {
                 .lock()
                 .unwrap()
                 .extend(statements.iter().cloned());
-            Ok(statements
+            let created = self.created.load(Ordering::SeqCst);
+            let results = statements
                 .iter()
                 .map(|sql| {
                     if let Some(at) = sql.find("frm") {
@@ -265,7 +274,7 @@ impl Executor for FakeExecutor {
                             position: Some(at),
                             severity: Severity::Error,
                         })
-                    } else if sql.contains("missing") {
+                    } else if sql.contains("missing") && !created {
                         Some(Problem {
                             message: "relation \"missing\" does not exist".into(),
                             position: None,
@@ -275,7 +284,13 @@ impl Executor for FakeExecutor {
                         None
                     }
                 })
-                .collect())
+                .collect();
+            if self.hold_next_check.swap(false, Ordering::SeqCst) {
+                self.holding.store(true, Ordering::SeqCst);
+                self.release.notified().await;
+            }
+            self.finished_checks.fetch_add(1, Ordering::SeqCst);
+            Ok(results)
         })
     }
 }
@@ -1027,6 +1042,49 @@ async fn runs_trigger_a_fresh_check() {
         *f.executor.checked.lock().unwrap(),
         ["select 1", "select 1"]
     );
+}
+
+#[tokio::test]
+async fn checks_started_before_a_run_do_not_outlive_its_recheck() {
+    use std::sync::atomic::Ordering;
+    let executor = FakeExecutor::default();
+    executor.hold_next_check.store(true, Ordering::SeqCst);
+    let mut f = fixture_with(
+        "pg",
+        "select x from missing;\n",
+        Duration::from_millis(10),
+        executor,
+    )
+    .await;
+    // The first check sees no table and is still in flight when a run creates it.
+    eventually(|| f.executor.holding.load(Ordering::SeqCst)).await;
+    f.executor.created.store(true, Ordering::SeqCst);
+    f.client
+        .request(
+            "workspace/executeCommand",
+            run_args(&f.uri, "buffer", json!({})),
+        )
+        .await;
+    // Answer the progress request until the run is over.
+    while f.client.expect("$/progress").await["value"]["kind"] != "end" {}
+    // The re-check after the run finds the table; then the old check returns.
+    eventually(|| f.executor.finished_checks.load(Ordering::SeqCst) == 1).await;
+    f.executor.release.notify_one();
+    eventually(|| f.executor.finished_checks.load(Ordering::SeqCst) == 2).await;
+    f.client
+        .notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": f.uri, "version": 2}, "contentChanges": [{"text": "select x from missing;\nselect 1;\n"}]}),
+        )
+        .await;
+    let published = loop {
+        let published = f.client.expect("textDocument/publishDiagnostics").await;
+        if published["version"] == 2 {
+            break published;
+        }
+    };
+    // The stale "does not exist" from the first check is not shown.
+    assert_eq!(published["diagnostics"], json!([]));
 }
 
 fn at(uri: &str, line: u32, character: u32) -> Value {

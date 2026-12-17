@@ -152,6 +152,9 @@ struct Open {
     session: Arc<Session>,
 }
 
+/// Told when a connection's session closed (see [`Connections::on_closed`]).
+pub type ClosedListener = Box<dyn Fn(&ConnectionId) + Send + Sync>;
+
 /// The connections of one working directory.
 pub struct Connections {
     store: Store,
@@ -160,6 +163,7 @@ pub struct Connections {
     env: EnvLookup,
     open: tokio::sync::Mutex<HashMap<ConnectionId, Open>>,
     failures: std::sync::Mutex<HashMap<ConnectionId, String>>,
+    closed: std::sync::Mutex<Vec<ClosedListener>>,
 }
 
 impl Connections {
@@ -172,6 +176,28 @@ impl Connections {
             env,
             open: tokio::sync::Mutex::default(),
             failures: std::sync::Mutex::default(),
+            closed: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Registers a dependant (e.g. the catalog cache) that is told whenever a
+    /// connection is closed: disconnected, saved, deleted, or its config changed
+    /// on disk. What it derived from the old session or config is stale then.
+    pub fn on_closed(&self, listener: impl Fn(&ConnectionId) + Send + Sync + 'static) {
+        self.closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Box::new(listener));
+    }
+
+    /// The one place that tells dependants a connection closed.
+    fn notify_closed(&self, id: &ConnectionId) {
+        let listeners = self
+            .closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for listener in listeners.iter() {
+            listener(id);
         }
     }
 
@@ -371,7 +397,8 @@ impl Connections {
         Ok(())
     }
 
-    /// Closes a connection's session (no-op if not open) and clears its error.
+    /// Closes a connection's session (no-op if not open), clears its error and
+    /// tells dependants.
     ///
     /// # Errors
     ///
@@ -380,16 +407,25 @@ impl Connections {
         let id = parse_id(raw_id)?;
         self.open.lock().await.remove(&id);
         self.set_failure(&id, None);
+        self.notify_closed(&id);
         Ok(())
     }
 
-    /// Drops sessions whose config changed or disappeared on disk. Returns
-    /// whether any session was dropped.
+    /// Drops sessions whose config changed or disappeared on disk and tells
+    /// dependants. Returns whether any session was dropped.
     pub async fn reconcile(&self) -> bool {
-        let mut open = self.open.lock().await;
-        let before = open.len();
-        open.retain(|id, o| self.store.load(id).is_ok_and(|config| config == o.config));
-        open.len() != before
+        let mut dropped = Vec::new();
+        self.open.lock().await.retain(|id, o| {
+            let keep = self.store.load(id).is_ok_and(|config| config == o.config);
+            if !keep {
+                dropped.push(id.clone());
+            }
+            keep
+        });
+        for id in &dropped {
+            self.notify_closed(id);
+        }
+        !dropped.is_empty()
     }
 
     /// Children of a tree node.
@@ -1143,6 +1179,40 @@ mod tests {
             f.connections.list().await.unwrap()[0].status,
             ConnectionStatus::Disconnected
         );
+    }
+
+    #[tokio::test]
+    async fn dependants_are_told_when_a_connection_closes() {
+        let f = fixture();
+        let closed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&closed);
+        f.connections
+            .on_closed(move |id| seen.lock().unwrap().push(id.to_string()));
+        let take = || std::mem::take(&mut *closed.lock().unwrap());
+        add_sqlite(&f, "a");
+        add_sqlite(&f, "b");
+
+        f.connections.disconnect("a").await.unwrap();
+        assert_eq!(take(), ["a"]);
+        f.connections
+            .save("a", false, &sqlite("other.sqlite"), PasswordChange::Keep)
+            .await
+            .unwrap();
+        assert_eq!(take(), ["a"]);
+        f.connections.delete("a").await.unwrap();
+        assert_eq!(take(), ["a"]);
+
+        // On-disk changes: only sessions whose config changed close.
+        f.connections.session("b").await.unwrap();
+        assert!(!f.connections.reconcile().await);
+        assert_eq!(take(), Vec::<String>::new());
+        let id = ConnectionId::new("b").unwrap();
+        f.connections
+            .store
+            .update(&id, &sqlite("moved.sqlite"))
+            .unwrap();
+        assert!(f.connections.reconcile().await);
+        assert_eq!(take(), ["b"]);
     }
 
     #[tokio::test]

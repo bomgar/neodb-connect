@@ -403,6 +403,15 @@ impl Execution {
         lock(&self.catalogs).remove(connection);
     }
 
+    /// Forgets what was derived from a connection's closed session or old
+    /// config: its catalog, its open result, and a failed check (so checks
+    /// retry at once). Registered with [`Connections::on_closed`].
+    pub fn connection_closed(&self, connection: &ConnectionId) {
+        self.refresh_catalog(connection);
+        lock(&self.check_failures).remove(connection);
+        lock(&self.open_results).remove(connection);
+    }
+
     fn id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -1255,6 +1264,30 @@ mod tests {
             &f.execution.catalog_of(&db).await.unwrap()
         ));
         assert!(f.execution.catalog(&id("down")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_closed_connection_forgets_its_catalog_and_check_failures() {
+        let f = fixture(10);
+        let db = id("db");
+        let first = f.execution.catalog_of(&db).await.unwrap();
+        f.execution.connection_closed(&db);
+        assert!(!Arc::ptr_eq(
+            &first,
+            &f.execution.catalog_of(&db).await.unwrap()
+        ));
+        // An unreachable connection is not retried for a while; closing it
+        // (e.g. after its config was fixed) retries at once.
+        let down = id("down");
+        assert!(
+            f.execution
+                .check(&down, vec!["select 1".into()])
+                .await
+                .is_err()
+        );
+        assert!(lock(&f.execution.check_failures).contains_key(&down));
+        f.execution.connection_closed(&down);
+        assert!(!lock(&f.execution.check_failures).contains_key(&down));
     }
 
     #[tokio::test]

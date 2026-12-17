@@ -93,6 +93,11 @@ A connection session has **two database connections**: a *metadata* connection
 never waits behind a running query or an open result. Exports use a third,
 separate session.
 
+A session closes when the connection is disconnected, saved, deleted, or its
+`connection.toml` changes on disk. The connection manager then notifies its
+dependants in one place (`Connections::on_closed`): the execution layer drops the
+connection's catalog, its open result and a remembered check failure.
+
 ## Running SQL
 
 1. A keymap or code action sends `workspace/executeCommand` `querymoon.run`
@@ -125,8 +130,8 @@ separate session.
   finds the completion context and the reference under the cursor in incomplete
   SQL (aliases, CTEs, subqueries, DML targets).
 - **Catalog:** schemas, tables/views with columns, functions and the search path,
-  loaded at once per connection, cached by the app, reloaded after DDL and on
-  Refresh. Completion, hover and definition combine analysis and catalog;
+  loaded at once per connection, cached by the app, reloaded after DDL, on
+  Refresh and when the connection's session closes. Completion, hover and definition combine analysis and catalog;
   definition asks the app to reveal the table in the tree.
 
 ## Result panel

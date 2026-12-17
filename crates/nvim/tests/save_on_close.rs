@@ -17,6 +17,9 @@ fn isolated(sandbox: &Path) -> LaunchOptions {
     std::fs::write(config.join("nvim/init.lua"), "").unwrap();
     let cwd = sandbox.join("work");
     std::fs::create_dir_all(&cwd).unwrap();
+    // Neovim reports its cwd with symlinks resolved (macOS: /var -> /private/var);
+    // buffer names must use the same spelling to be shown relative to it.
+    let cwd = cwd.canonicalize().unwrap();
     let ctx = SearchContext {
         configured: None,
         path_var: std::env::var_os("PATH"),

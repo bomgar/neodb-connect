@@ -77,7 +77,7 @@ lint:
 test: test-rust test-ui
 
 test-rust:
-    cargo test --workspace --locked
+    cargo test --workspace --locked --no-fail-fast
 
 test-ui:
     pnpm test

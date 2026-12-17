@@ -121,6 +121,9 @@ mod tests {
         let root = dir.path().join("connections");
         std::fs::create_dir(&root).unwrap();
         let (_watcher, rx) = notifications(&root);
+        // macOS (FSEvents) may still deliver the creation of `root` above, which
+        // happened just before watching started: let that settle first.
+        while rx.recv_timeout(DEBOUNCE * 4).is_ok() {}
 
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         std::fs::write(dir.path().join(".git/HEAD"), "ref").unwrap();

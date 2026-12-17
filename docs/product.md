@@ -64,10 +64,12 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
 ### Result grid
 - Virtualized grid with type-aware cells, resizable and reorderable columns,
   row detail view with formatted JSON.
-- Sorting re-runs the statement with `ORDER BY` (correct for the whole result).
+- Sorting re-runs the statement with `ORDER BY` (correct for the whole result);
+  only read-only statements are run again (sort, export).
 - Vim-like keys inside the grid; cell, row and column selection.
 - Copy as TSV (default), CSV or JSON Lines (values as the grid shows them, long
-  ones cut); export of the full result to a file, streamed, values in full.
+  ones cut); export of the full result to a file, streamed, values in full, in
+  the current sort order.
 
 ### Theme
 - Colors derived from Neovim highlight groups, live on `:colorscheme`;

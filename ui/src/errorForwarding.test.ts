@@ -65,6 +65,22 @@ describe("installErrorForwarding", () => {
     expect(log).toHaveBeenCalledWith("error", "unhandled promise rejection: nope");
   });
 
+  it("forwards content security policy violations", () => {
+    const log = vi.fn().mockResolvedValue(undefined);
+    uninstall = installErrorForwarding(window, log);
+    const violation = (blockedURI: string, violatedDirective: string) => {
+      const event = new Event("securitypolicyviolation");
+      Object.assign(event, { blockedURI, violatedDirective });
+      return event;
+    };
+    window.dispatchEvent(violation("https://evil.example/x.js", "script-src-elem"));
+    window.dispatchEvent(violation("", "style-src-attr"));
+    expect(log.mock.calls).toEqual([
+      ["error", "content security policy blocked https://evil.example/x.js (script-src-elem)"],
+      ["error", "content security policy blocked inline content (style-src-attr)"],
+    ]);
+  });
+
   it("stops forwarding after uninstall", () => {
     const log = vi.fn().mockResolvedValue(undefined);
     installErrorForwarding(window, log)();

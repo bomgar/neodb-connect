@@ -22,6 +22,8 @@ export function nextSort(current: SortOrder | null, column: number): SortOrder |
 /** One statement of a run, as the panel shows it. */
 export type StatementState = {
   sql: string;
+  /** It only reads: sorting and export (which run it again) are offered. */
+  readOnly: boolean;
   status: "pending" | "running" | "done" | "error" | "cancelled";
   elapsedMs: number | null;
   /** Set for statements that produced a result set. */
@@ -70,9 +72,10 @@ export function bufferKey(path: string | null): string {
   return path ?? "";
 }
 
-function pending(sql: string): StatementState {
+function pending(sql: string, readOnly: boolean): StatementState {
   return {
     sql,
+    readOnly,
     status: "pending",
     elapsedMs: null,
     columns: null,
@@ -228,7 +231,7 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
         runId: event.runId,
         connectionId: event.connectionId,
         status: "running",
-        statements: event.statements.map(pending),
+        statements: event.statements.map((sql, i) => pending(sql, event.readOnly[i] ?? false)),
         selected: 0,
       };
       return {

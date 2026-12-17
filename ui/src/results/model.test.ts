@@ -26,12 +26,13 @@ function run(state: ResultsState, path = "/w/q.sql"): RunState {
   return shown.run;
 }
 
-const started: QueryEvent = {
+const started: Extract<QueryEvent, { type: "runStarted" }> = {
   type: "runStarted",
   runId: 1,
   path: "/w/q.sql",
   connectionId: "pg",
   statements: ["select n from t", "update t set n = 1"],
+  readOnly: [true, false],
 };
 
 const rowsFinished: QueryEvent = {
@@ -67,6 +68,8 @@ describe("results reducer", () => {
     let state = apply(started);
     expect(run(state).status).toBe("running");
     expect(run(state).statements.map((s) => s.status)).toEqual(["pending", "pending"]);
+    // Whether a statement only reads comes from the backend.
+    expect(run(state).statements.map((s) => s.readOnly)).toEqual([true, false]);
     state = apply(started, { type: "statementStarted", runId: 1, index: 0 });
     expect(run(state).statements[0]?.status).toBe("running");
     state = apply(started, { type: "statementStarted", runId: 1, index: 0 }, rowsFinished, {
@@ -329,6 +332,7 @@ describe("results reducer", () => {
 function statement(overrides: Partial<StatementState>): StatementState {
   return {
     sql: "select 1",
+    readOnly: true,
     status: "done",
     elapsedMs: 5,
     columns: null,

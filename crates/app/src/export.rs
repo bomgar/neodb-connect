@@ -1,11 +1,13 @@
 //! Exporting a statement's result to a file: the statement runs again on a session
 //! of its own and its rows stream page by page into the file, so results of any
-//! size work and nothing is rendered.
+//! size work and nothing is rendered. Callers only export read-only statements
+//! (`split::read_only`); the session is made read-only as well.
 
 use crate::execution::Sessions;
 use querymoon_db::config::ConnectionId;
 use querymoon_db::driver::{Canceller, CellValues, MAX_PAGE_SIZE, Outcome};
 use querymoon_db::export::{Format, RowWriter};
+use querymoon_db::split::Dialect;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::BufWriter;
@@ -53,6 +55,14 @@ fn partial(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".partial");
     path.with_file_name(name)
+}
+
+/// Makes a session refuse to change data.
+fn read_only_guard(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::Postgres => "set default_transaction_read_only = on",
+        Dialect::Sqlite => "pragma query_only = on",
+    }
 }
 
 /// A file name suggested in the save dialog, e.g. `orders.csv`.
@@ -150,6 +160,12 @@ impl Exports {
         let session = self.sessions.separate(&request.connection).await?;
         let outcome = async {
             session.prepare_execution().await.map_err(|e| e.0)?;
+            // Only read-only statements are exported; the session refuses writes
+            // too, in case the check missed one.
+            session
+                .execute(read_only_guard(session.dialect()), 1)
+                .await
+                .map_err(|e| e.message)?;
             if let Some(running) = lock(&self.running).get_mut(&id) {
                 running.canceller = Some(session.canceller());
             }
@@ -205,7 +221,6 @@ impl Exports {
 mod tests {
     use super::*;
     use querymoon_db::driver::{ConnectTarget, Session};
-    use querymoon_db::split::Dialect;
     use querymoon_lsp::execute::BoxFuture;
     use std::time::Duration;
 
@@ -333,7 +348,13 @@ mod tests {
         let (dir, exports) = setup();
         for (connection, sql, expected) in [
             ("db", "select * frm n", "syntax error"),
-            ("db", "create table m (x int)", "no rows"),
+            ("db", "pragma query_only = 1", "no rows"),
+            ("db", "create table m (x int)", "readonly"),
+            (
+                "db",
+                "insert into n values (1, 'x') returning *",
+                "readonly",
+            ),
             ("down", "select 1", "connection refused"),
         ] {
             let req = request(dir.path(), connection, sql, Format::Csv);

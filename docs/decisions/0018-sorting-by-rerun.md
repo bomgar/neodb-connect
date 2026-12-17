@@ -22,3 +22,7 @@ result.
 
 - Statements with side effects should not be sorted (they would run again); only
   results with rows offer sorting.
+
+2026-12-17 (#45, #40): sorting refers to a backend-held statement (run id and
+index; the webview sends no SQL) and is only offered for read-only statements
+(ADR 0025). The backend remembers the current sort; export uses it.

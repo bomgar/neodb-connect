@@ -16,8 +16,7 @@ export function fakeResultsSource() {
   let handler: ((event: QueryEvent) => void) | undefined;
   const fetches: { connectionId: string; resultId: number }[] = [];
   const cancels: string[] = [];
-  const sorts: { connectionId: string; sql: string; column: number | null; descending: boolean }[] =
-    [];
+  const sorts: { runId: number; index: number; column: number | null; descending: boolean }[] = [];
   let sortResults: (SingleResult | Error)[] = [];
   let settings: ResultSettings = { copyFormat: "tsv", header: true };
   const settingChanges: Partial<ResultSettings>[] = [];
@@ -52,8 +51,8 @@ export function fakeResultsSource() {
       cancels.push(connectionId);
       return Promise.resolve();
     },
-    sort: (connectionId, sql, column, descending) => {
-      sorts.push({ connectionId, sql, column, descending });
+    sort: (runId, index, column, descending) => {
+      sorts.push({ runId, index, column, descending });
       const next = sortResults.shift() ?? {
         outcome: { type: "rows", columns: [], page: { rows: [], more: false } },
         resultId: null,

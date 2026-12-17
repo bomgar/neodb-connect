@@ -10,9 +10,15 @@ const FORMATS: { value: ExportFormat; label: string }[] = [
   { value: "json", label: "JSON" },
 ];
 
+/** Why a statement that changes data offers no export. */
+export const NOT_EXPORTED =
+  "Export runs the statement again; this one changes data, so it is not exported (copy the loaded rows instead)";
+
 export type ResultToolbarProps = {
   run: RunState;
   statement: StatementState;
+  /** The statement's position in the run. */
+  index: number;
   results: QueryResults;
   /** Base name for exported files. */
   name: string;
@@ -28,6 +34,7 @@ export type ResultToolbarProps = {
 export function ResultToolbar({
   run,
   statement,
+  index,
   results,
   name,
   selection,
@@ -47,7 +54,7 @@ export function ResultToolbar({
     // export has already finished; they must not bring the indicator back.
     let finished = false;
     const { id, done } = results.exportStatement(
-      { connectionId: run.connectionId, sql: statement.sql, format, name },
+      { runId: run.runId, index, format, name },
       (rows) => {
         if (!finished) {
           setExporting({ id, rows });
@@ -111,8 +118,12 @@ export function ResultToolbar({
           key={f.value}
           type="button"
           className="result-toolbar-button"
-          disabled={exporting !== null}
-          title={`Run the statement again and save all rows as ${f.label}`}
+          disabled={exporting !== null || !statement.readOnly}
+          title={
+            statement.readOnly
+              ? `Run the statement again${statement.sort ? " (sorted)" : ""} and save all rows as ${f.label}`
+              : NOT_EXPORTED
+          }
           onClick={() => startExport(f.value)}
         >
           {f.label}

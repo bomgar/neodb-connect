@@ -28,6 +28,50 @@ pub fn sorted_sql(sql: &str, column: usize, descending: bool) -> String {
     )
 }
 
+/// How a result is sorted: by a column of its output (0-based).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub column: usize,
+    pub descending: bool,
+}
+
+/// A statement of a run, as the backend keeps it: the result panel refers to it
+/// by run id and index (it never sends SQL), and sorting and export run it again
+/// from here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldStatement {
+    pub connection: ConnectionId,
+    pub sql: String,
+    /// Only reads, so it may run again (see [`querymoon_db::split::read_only`]).
+    pub read_only: bool,
+    /// The current sort of its result.
+    pub sort: Option<Sort>,
+}
+
+impl HeldStatement {
+    /// The SQL that produces its result as currently shown (sorted or not).
+    #[must_use]
+    pub fn current_sql(&self) -> String {
+        match self.sort {
+            Some(sort) => sorted_sql(&self.sql, sort.column, sort.descending),
+            None => self.sql.clone(),
+        }
+    }
+}
+
+/// A run's statements, kept while the panel may show its results.
+struct HeldRun {
+    path: Option<PathBuf>,
+    statements: Vec<HeldStatement>,
+}
+
+/// How many runs are kept at most (one per buffer; the oldest go first).
+const MAX_HELD_RUNS: usize = 100;
+
+/// Why a statement cannot run again.
+pub const NOT_READ_ONLY: &str =
+    "This statement changes data; it is not run again (copy the loaded rows instead)";
+
 /// The result of running one statement on its own (e.g. re-sorted).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +124,8 @@ pub enum QueryEvent {
         path: Option<PathBuf>,
         connection_id: String,
         statements: Vec<String>,
+        /// Per statement: whether it only reads (sorting and export are offered).
+        read_only: Vec<bool>,
     },
     StatementStarted {
         run_id: u64,
@@ -178,6 +224,8 @@ pub struct Execution {
     /// Schema catalogs, loaded once per connection (shared by concurrent requests).
     catalogs: Mutex<HashMap<ConnectionId, Arc<tokio::sync::OnceCell<Arc<Catalog>>>>>,
     reveal: RevealSink,
+    /// The statements of recent runs (the last one per buffer), by run id.
+    held: Mutex<HashMap<u64, HeldRun>>,
 }
 
 /// A table or view to show in the connection tree.
@@ -251,7 +299,83 @@ impl Execution {
             check_failures: Mutex::default(),
             catalogs: Mutex::default(),
             reveal: Arc::new(|_| {}),
+            held: Mutex::default(),
         }
+    }
+
+    /// Keeps a run's statements; the buffer's previous run is forgotten.
+    fn hold(&self, run_id: u64, path: Option<PathBuf>, statements: Vec<HeldStatement>) {
+        let mut held = lock(&self.held);
+        held.retain(|_, run| run.path != path);
+        while held.len() >= MAX_HELD_RUNS {
+            let Some(oldest) = held.keys().min().copied() else {
+                break;
+            };
+            held.remove(&oldest);
+        }
+        held.insert(run_id, HeldRun { path, statements });
+    }
+
+    /// A statement of a run, if the run is still kept.
+    ///
+    /// # Errors
+    ///
+    /// The run is gone (its buffer ran again) or has no such statement.
+    pub fn statement(&self, run_id: u64, index: usize) -> Result<HeldStatement, String> {
+        lock(&self.held)
+            .get(&run_id)
+            .and_then(|run| run.statements.get(index))
+            .cloned()
+            .ok_or_else(|| {
+                "This result is no longer available (its buffer ran again); run the statement again"
+                    .to_owned()
+            })
+    }
+
+    /// The statement to export: read-only, with its current sort applied.
+    ///
+    /// # Errors
+    ///
+    /// The run is gone, or the statement changes data.
+    pub fn export_source(
+        &self,
+        run_id: u64,
+        index: usize,
+    ) -> Result<(ConnectionId, String), String> {
+        let statement = self.statement(run_id, index)?;
+        if !statement.read_only {
+            return Err(NOT_READ_ONLY.to_owned());
+        }
+        Ok((statement.connection.clone(), statement.current_sql()))
+    }
+
+    /// Runs a statement of a run again, sorted (`None`: unsorted), and remembers
+    /// the sort when that worked.
+    ///
+    /// # Errors
+    ///
+    /// The run is gone, the statement changes data, or running it failed.
+    pub async fn sort(
+        &self,
+        run_id: u64,
+        index: usize,
+        sort: Option<Sort>,
+    ) -> Result<SingleResult, String> {
+        let mut statement = self.statement(run_id, index)?;
+        if !statement.read_only {
+            return Err(NOT_READ_ONLY.to_owned());
+        }
+        statement.sort = sort;
+        let result = self
+            .run_one(&statement.connection, &statement.current_sql())
+            .await?;
+        if let Some(held) = lock(&self.held)
+            .get_mut(&run_id)
+            .and_then(|run| run.statements.get_mut(index))
+        {
+            held.sort = sort;
+        }
+        Ok(result)
     }
 
     /// Registers an open result and closes it once it was not used for the idle
@@ -349,11 +473,7 @@ impl Execution {
     /// # Errors
     ///
     /// The connection is busy or unreachable, or the statement failed.
-    pub async fn run_one(
-        &self,
-        connection: &ConnectionId,
-        sql: &str,
-    ) -> Result<SingleResult, String> {
+    async fn run_one(&self, connection: &ConnectionId, sql: &str) -> Result<SingleResult, String> {
         let busy = || format!("A query is already running on {connection}; cancel it first");
         if lock(&self.running).contains_key(connection) {
             return Err(busy());
@@ -583,11 +703,33 @@ impl Execution {
             );
         }
         let run_id = self.id();
+        let dialect = session.dialect();
+        let read_only: Vec<bool> = request
+            .statements
+            .iter()
+            .map(|sql| querymoon_db::split::read_only(sql, dialect))
+            .collect();
+        self.hold(
+            run_id,
+            request.path.clone(),
+            request
+                .statements
+                .iter()
+                .zip(&read_only)
+                .map(|(sql, &read_only)| HeldStatement {
+                    connection: request.connection.clone(),
+                    sql: sql.clone(),
+                    read_only,
+                    sort: None,
+                })
+                .collect(),
+        );
         self.emit(QueryEvent::RunStarted {
             run_id,
             path: request.path.clone(),
             connection_id,
             statements: request.statements.clone(),
+            read_only,
         });
         let outcome = self
             .run_statements(&request, &session, run_id, &cancelled, &progress)
@@ -835,10 +977,12 @@ mod tests {
             path,
             connection_id,
             statements,
+            read_only,
         } = &events[0]
         else {
             panic!("{:?}", events[0]);
         };
+        assert_eq!(read_only, &[true, false]);
         assert_eq!(path.as_deref(), Some(std::path::Path::new("/w/q.sql")));
         assert_eq!(connection_id, "db");
         assert_eq!(statements.len(), 2);
@@ -1391,6 +1535,100 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(outcome, Err("Cancelled".to_owned()));
+    }
+
+    fn run_started(events: &[QueryEvent]) -> (u64, Vec<bool>) {
+        events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                QueryEvent::RunStarted {
+                    run_id, read_only, ..
+                } => Some((*run_id, read_only.clone())),
+                _ => None,
+            })
+            .expect("a run")
+    }
+
+    #[tokio::test]
+    async fn keeps_statements_for_sorting_and_export() {
+        let f = fixture(10);
+        let (progress, _) = sink();
+        f.execution
+            .run(
+                request("db", &["select v from n", "update n set v = v returning v"]),
+                progress.clone(),
+            )
+            .await;
+        let (run_id, read_only) = run_started(&f.events.lock().unwrap());
+        assert_eq!(read_only, [true, false]);
+        let held = f.execution.statement(run_id, 0).unwrap();
+        assert_eq!(held.sql, "select v from n");
+        assert_eq!(held.connection, id("db"));
+
+        // Sorting refers to the statement and is remembered for export.
+        let sort = Sort {
+            column: 0,
+            descending: true,
+        };
+        let sorted = f.execution.sort(run_id, 0, Some(sort)).await.unwrap();
+        let Outcome::Rows { page, .. } = &sorted.outcome else {
+            panic!("{sorted:?}");
+        };
+        assert_eq!(page.rows[0][0].as_deref(), Some("25"));
+        let (connection, sql) = f.execution.export_source(run_id, 0).unwrap();
+        assert_eq!(connection, id("db"));
+        assert_eq!(sql, sorted_sql("select v from n", 0, true));
+        // Unsorted again: export runs the plain statement.
+        f.execution.sort(run_id, 0, None).await.unwrap();
+        assert_eq!(
+            f.execution.export_source(run_id, 0).unwrap().1,
+            "select v from n"
+        );
+        // A failed sort keeps the previous one.
+        f.execution.sort(run_id, 0, Some(sort)).await.unwrap();
+        let bad = Sort {
+            column: 5,
+            descending: false,
+        };
+        assert!(f.execution.sort(run_id, 0, Some(bad)).await.is_err());
+        assert_eq!(f.execution.statement(run_id, 0).unwrap().sort, Some(sort));
+
+        // Data-modifying statements are neither sorted nor exported.
+        assert_eq!(
+            f.execution.sort(run_id, 1, None).await.unwrap_err(),
+            NOT_READ_ONLY
+        );
+        assert_eq!(
+            f.execution.export_source(run_id, 1).unwrap_err(),
+            NOT_READ_ONLY
+        );
+        assert!(f.execution.export_source(run_id, 7).is_err());
+
+        // Running the buffer again forgets the previous run.
+        f.execution
+            .run(request("db", &["select 1"]), progress)
+            .await;
+        let err = f.execution.export_source(run_id, 0).unwrap_err();
+        assert!(err.contains("no longer available"), "{err}");
+        assert!(f.execution.sort(run_id, 0, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn keeps_one_run_per_buffer_and_a_bounded_number() {
+        let f = fixture(10);
+        let (progress, _) = sink();
+        let mut first = None;
+        for i in 0..=MAX_HELD_RUNS {
+            let mut req = request("db", &["select 1"]);
+            req.path = Some(format!("/w/{i}.sql").into());
+            f.execution.run(req, progress.clone()).await;
+            first.get_or_insert(run_started(&f.events.lock().unwrap()).0);
+        }
+        assert_eq!(lock(&f.execution.held).len(), MAX_HELD_RUNS);
+        assert!(f.execution.statement(first.unwrap(), 0).is_err());
+        let (last, _) = run_started(&f.events.lock().unwrap());
+        assert!(f.execution.statement(last, 0).is_ok());
     }
 
     #[test]

@@ -438,25 +438,24 @@ pub fn theme_current(
     theme.current()
 }
 
-/// Re-runs a statement sorted by a column (`column: None` runs it unsorted).
+/// Re-runs statement `index` of run `run_id` sorted by a column (`column: None`
+/// runs it unsorted). The statement is the one the backend ran; the frontend only
+/// refers to it.
 ///
 /// # Errors
 ///
-/// Invalid id, busy or unreachable connection, or the statement failed.
+/// The run is gone, the statement changes data, busy or unreachable connection,
+/// or the statement failed.
 #[tauri::command]
 pub async fn result_sort(
     execution: tauri::State<'_, Arc<Execution>>,
-    connection_id: String,
-    sql: String,
+    run_id: u64,
+    index: usize,
     column: Option<usize>,
     descending: bool,
 ) -> Result<crate::execution::SingleResult, String> {
-    let id = ConnectionId::new(&connection_id)?;
-    let statement = match column {
-        Some(column) => crate::execution::sorted_sql(&sql, column, descending),
-        None => sql,
-    };
-    execution.run_one(&id, &statement).await
+    let sort = column.map(|column| crate::execution::Sort { column, descending });
+    execution.sort(run_id, index, sort).await
 }
 
 /// The copy/export settings (config defaults + remembered choices).
@@ -515,19 +514,22 @@ pub fn copy_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
-/// Asks where to save, then exports a statement's result there (re-run and
-/// streamed). `None` if the save dialog was cancelled.
+/// Asks where to save, then exports the result of statement `index` of run
+/// `run_id` there (re-run with its current sort, streamed). `None` if the save
+/// dialog was cancelled.
 ///
 /// # Errors
 ///
-/// Invalid id, or the export failed or was cancelled.
+/// The run is gone, the statement changes data, or the export failed or was
+/// cancelled.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One flat command for the frontend.
 pub async fn result_export(
     app: tauri::AppHandle,
+    execution: tauri::State<'_, Arc<Execution>>,
     exports: tauri::State<'_, Arc<crate::export::Exports>>,
-    connection_id: String,
-    sql: String,
+    run_id: u64,
+    index: usize,
     format: querymoon_db::export::Format,
     header: bool,
     name: String,
@@ -535,7 +537,7 @@ pub async fn result_export(
     on_progress: Channel<u64>,
 ) -> Result<Option<crate::export::ExportSummary>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let connection = ConnectionId::new(&connection_id)?;
+    let (connection, sql) = execution.export_source(run_id, index)?;
     let (chosen, picked) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()

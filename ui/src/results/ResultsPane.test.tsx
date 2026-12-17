@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
 import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
 import { exportName, ResultsPane } from "./ResultsPane";
+import { NOT_EXPORTED } from "./ResultToolbar";
 import { useQueryResults } from "./useQueryResults";
 
 function Harness({
@@ -20,7 +21,9 @@ function Harness({
 const FILE: ActiveBuffer = { path: "/w/q.sql", connectionId: "pg" };
 
 function startRun(statements: string[], runId = 1, path: string | null = FILE.path): QueryEvent {
-  return { type: "runStarted", runId, path, connectionId: "pg", statements };
+  // The backend decides; here everything but DML only reads.
+  const readOnly = statements.map((s) => !/^\s*(insert|update|delete)\b/i.test(s));
+  return { type: "runStarted", runId, path, connectionId: "pg", statements, readOnly };
 }
 
 function rows(index: number, page: Cell[][], more = false, runId = 1): QueryEvent {
@@ -405,9 +408,8 @@ describe("ResultsPane", () => {
     );
     await userEvent.click(screen.getByRole("columnheader", { name: "n" }));
     await screen.findByText("2 rows · 3 ms");
-    expect(fake.sorts).toEqual([
-      { connectionId: "pg", sql: "select n, name from t", column: 0, descending: false },
-    ]);
+    // The statement is referred to by run and index; the backend holds its SQL.
+    expect(fake.sorts).toEqual([{ runId: 1, index: 0, column: 0, descending: false }]);
     const n = screen.getByRole("columnheader", { name: "n" });
     expect(n).toHaveAttribute("aria-sort", "ascending");
     expect(n).toHaveTextContent("n▲");
@@ -534,9 +536,14 @@ describe("ResultsPane", () => {
     const { fake } = await setup();
     fake.push(startRun(["select n, name from t"]), rows(0, [["1", "a"]]));
     await userEvent.click(screen.getByRole("button", { name: "CSV" }));
-    expect(fake.exports[0]?.request).toMatchObject({
-      connectionId: "pg",
-      sql: "select n, name from t",
+    expect(screen.getByRole("button", { name: "CSV" })).toHaveAttribute(
+      "title",
+      "Run the statement again and save all rows as CSV",
+    );
+    expect(fake.exports[0]?.request).toEqual({
+      runId: 1,
+      index: 0,
+      exportId: expect.any(Number),
       format: "csv",
       header: true,
       name: "q",
@@ -558,6 +565,47 @@ describe("ResultsPane", () => {
     await userEvent.click(screen.getByRole("button", { name: "JSON" }));
     await fake.finishExport(null);
     expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();
+  });
+
+  it("neither sorts nor exports statements that change data", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["update t set n = n + 1 returning n, name"]), rows(0, [["2", "a"]]), {
+      type: "runFinished",
+      runId: 1,
+      status: "completed",
+    });
+    for (const format of ["TSV", "CSV", "JSON"]) {
+      const button = screen.getByRole("button", { name: format });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", NOT_EXPORTED);
+    }
+    const header = screen.getByRole("columnheader", { name: "n" });
+    expect(header).not.toHaveClass("grid-sortable");
+    await userEvent.click(header);
+    expect(fake.sorts).toEqual([]);
+    // Copying the loaded rows still works.
+    await userEvent.click(screen.getAllByRole("rowheader")[0] as HTMLElement);
+    expect(screen.getByRole("button", { name: "Copy" })).toBeEnabled();
+  });
+
+  it("names the sort in the export button's title", async () => {
+    const { fake } = await setup();
+    fake.push(startRun(["select n, name from t"]), rows(0, [["1", "a"]]));
+    fake.queueSorts({
+      outcome: {
+        type: "rows",
+        columns: [NUMBER_COLUMN, TEXT_COLUMN],
+        page: { rows: [["1", "a"]], more: false },
+      },
+      resultId: null,
+      elapsedMs: 1,
+    });
+    await userEvent.click(screen.getByRole("columnheader", { name: "n" }));
+    await screen.findByText(/1 row/);
+    expect(screen.getByRole("button", { name: "TSV" })).toHaveAttribute(
+      "title",
+      "Run the statement again (sorted) and save all rows as TSV",
+    );
   });
 
   it("offers Cancel query in the toolbar while the run goes on", async () => {

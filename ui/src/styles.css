@@ -606,8 +606,10 @@ button.danger {
   overflow: auto;
   font-family: ui-monospace, monospace;
   font-size: 12px;
-  -webkit-user-select: text;
-  user-select: text;
+  /* The grid has its own selection and copy; native text selection would
+     highlight the text of rows selected with Shift+click. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* A real table for semantics, laid out as blocks and grid rows for virtualization. */
@@ -685,6 +687,9 @@ button.danger {
 .grid-body {
   display: block;
   position: relative;
+  /* Closes the table below the last row; content-box keeps the rows' space. */
+  box-sizing: content-box;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .grid-body .grid-row {

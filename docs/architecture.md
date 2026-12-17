@@ -1,0 +1,148 @@
+# Architecture
+
+## Overview
+
+querymoon is a [Tauri](https://tauri.app/) v2 application: a Rust core and a
+React + TypeScript frontend in the system webview. Neovim runs as a child process
+(`nvim --embed`); the app is both its UI (msgpack-RPC, `ext_linegrid`) and its SQL
+language server (LSP over a private Unix socket).
+
+```
+ ┌──────────── Tauri app (Rust) ──────────────┐        ┌─ Webview (frontend) ─┐
+ │  nvim UI bridge  ◄── msgpack-RPC ──► nvim  │◄──────►│ editor grid (canvas) │
+ │  SQL language server ◄── LSP ──────► nvim  │ events │ connection tree      │
+ │  DB driver layer (pg, sqlite, ...)         │◄──────►│ result tables        │
+ │  connection/config store, theme service    │        │ theme (CSS vars)     │
+ └────────────────────────────────────────────┘        └──────────────────────┘
+```
+
+The language server, the database layer and the UI bridge share state in-process
+("which connection is this buffer bound to", "deliver this result set to the
+result panel").
+
+## Crates and frontend
+
+| Part | Responsibility |
+|---|---|
+| `crates/app` (`querymoon`) | Tauri app: startup glue, Tauri commands (thin wrappers), editor lifecycle, connection manager, execution (runs, paging, cancel), exports, theme, settings, file watcher |
+| `crates/nvim` (`querymoon-nvim`) | Find and version-check Neovim, spawn it, UI session (nvim-rs), redraw parsing and grid model; the embedded Lua plugin in `runtime/` |
+| `crates/lsp` (`querymoon-lsp`) | In-process language server (tower-lsp-server): documents, connection binding, `querymoon.run`/`querymoon.cancel`, diagnostics, SQL analysis, completion/hover/definition; the app implements its `Executor` trait |
+| `crates/db` (`querymoon-db`) | `connection.toml` schema, working-directory store, keychain secrets, drivers (PostgreSQL, SQLite), statement splitter, paged execution, checks, schema catalog, CSV/TSV/JSON Lines writers |
+| `ui/` | React frontend: editor canvas, connection tree and dialogs, result panel, theme as CSS variables. `ui/src/backend.ts` is the only place that calls Tauri commands |
+
+## Startup
+
+1. Read `config.toml` once (missing → defaults, invalid → defaults plus a visible
+   problem) and resolve the working directory.
+2. Create a private runtime directory (`$XDG_RUNTIME_DIR/querymoon-<pid>/`, mode
+   0700), write the embedded Lua runtime into it and start the language server on
+   a Unix socket there. Stale directories of dead processes are removed.
+3. Spawn Neovim with the working directory as cwd. `--cmd` sets
+   `vim.g.querymoon = true` and prepends the runtime to `runtimepath` before the
+   user config runs; socket and runtime paths are passed as environment variables,
+   never spliced into commands.
+4. Attach as a UI, then call `require("querymoon")._attach(...)` over RPC: the
+   plugin starts the LSP client for `sql` buffers, sets keymaps from
+   `config.toml`, reports the active buffer and the theme, and closes start
+   screens.
+
+## Editor rendering
+
+`redraw` notifications are parsed in Rust into a grid model (cells, highlights,
+cursor, modes). Changed rows (full content as highlight runs) go to the frontend
+through a Tauri `Channel`; the frontend draws them on a canvas 2D. Input goes
+through a hidden textarea (keys, IME) and pointer events (mouse). The frontend
+measures the pane and asks Neovim to resize the grid when the cell count changes.
+Attaching sends a snapshot first; frames may repeat but are never lost.
+
+Status values the frontend needs (editor status, theme, …) follow one pattern: the
+backend keeps the latest value (command) and pushes changes (event); the frontend
+subscribes first, then fetches, and ignores a fetch older than an event.
+
+## Connections
+
+Each connection is `<working_dir>/connections/<id>/connection.toml` with a `sql/`
+directory; a SQL file's connection follows from its location. The app edits TOML
+with `toml_edit`, keeping comments. A watcher reports changes on disk to the tree.
+
+A connection session has **two database connections**: a *metadata* connection
+(tree, live checks, catalog) and an *execution* connection (runs). Metadata work
+never waits behind a running query or an open result. Exports use a third,
+separate session.
+
+## Running SQL
+
+1. A keymap or code action sends `workspace/executeCommand` `querymoon.run`
+   (`statement`, `selection` or `file`) to the language server.
+2. The server splits the text into statements (dialect-aware: quotes, comments,
+   dollar quoting, trigger bodies) and calls the app's `Executor`.
+3. The app runs the statements one by one on the execution connection (one run per
+   connection at a time) and emits query events; the result panel keeps results
+   per buffer.
+4. The first page of a result arrives at once; more pages are fetched on scroll.
+   PostgreSQL uses the simple query protocol with client backpressure (values
+   arrive as text), SQLite keeps the open statement on a worker thread. Results
+   left idle are closed after a minute.
+5. Progress is reported with `$/progress`; failures become diagnostics on the
+   failed statement and are shown in the panel. Cancel is repeated until the run
+   stops.
+
+## Diagnostics and intelligence
+
+- **Live checks:** shortly after typing stops, changed statements are prepared
+  (PostgreSQL) or compiled (SQLite) on the metadata connection; syntax errors are
+  errors, other problems warnings. Results are cached by statement text. Run
+  failures stay attached to their statement until it changes or runs again.
+- **Analysis:** a tolerant, token-based analysis behind the `SqlAnalysis` trait
+  finds the completion context and the reference under the cursor in incomplete
+  SQL (aliases, CTEs, subqueries, DML targets).
+- **Catalog:** schemas, tables/views with columns, functions and the search path,
+  loaded at once per connection, cached by the app, reloaded after DDL and on
+  Refresh. Completion, hover and definition combine analysis and catalog;
+  definition asks the app to reveal the table in the tree.
+
+## Result panel
+
+A reducer over query events keeps runs and result sets per buffer; the grid is a
+virtualized table. Sorting, copy and export are backend operations:
+
+- **Sort** re-runs the statement wrapped as
+  `select * from (<sql>) as querymoon_sorted order by <n>`.
+- **Copy** formats the selection with the same Rust writers as export and puts it
+  on the clipboard.
+- **Export** asks for a file (backend dialog), re-runs the statement on its own
+  session and streams pages into `<file>.partial`, renamed when complete.
+
+## Theme
+
+The plugin reads Neovim highlight groups (`Normal`, `NormalFloat`, `Comment`,
+`WinSeparator`, `Title`, `Visual`, `Pmenu`, …) on attach and on every
+`:colorscheme` and sends them to the app, which maps them to theme tokens, applies
+`[theme]` overrides and pushes them to the frontend as CSS variables.
+
+## Files and paths
+
+| What | Where |
+|---|---|
+| Config (read once at startup) | `$XDG_CONFIG_HOME/querymoon/config.toml` |
+| Working directory (connections, SQL files) | `working_dir`, default `$XDG_DATA_HOME/querymoon`; `QUERYMOON_WORKING_DIR` overrides it for one run |
+| Remembered UI settings (copy format, header) | `$XDG_STATE_HOME/querymoon/state.toml` |
+| Runtime (LSP socket, Lua runtime) | `$XDG_RUNTIME_DIR/querymoon-<pid>/` |
+| Secrets | OS keychain (service `querymoon`, account = connection directory) or an env var |
+| Webview data | `$XDG_DATA_HOME/dev.querymoon.app` |
+
+XDG paths are used on Linux **and** macOS. The app never writes `config.toml`.
+
+## Testing
+
+- Rust and frontend tests with ≥ 70% line coverage each, enforced in CI.
+- Database tests against real engines: SQLite in-process, PostgreSQL when
+  `QUERYMOON_TEST_POSTGRES_URL` is set (a service in CI).
+- Neovim tests against a real headless Neovim with isolated `XDG_*` directories;
+  end-to-end tests run Neovim, the language server and SQLite together.
+- Logic stays out of thin glue (Tauri commands, React components, I/O) so it can
+  be tested.
+
+## Releases
+
+See [releasing.md](releasing.md). Packaging decisions: [ADR 0022](decisions/0022-packaging-and-distribution.md).

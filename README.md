@@ -6,7 +6,9 @@ diagnostics, completion) are provided through a built-in language server.
 
 > **Status:** early development: editor, connections (PostgreSQL, SQLite), running
 > SQL with paged results, diagnostics, completion and theming work. See
-> [`docs/epics/`](docs/epics/README.md).
+> [`docs/product.md`](docs/product.md), [`docs/architecture.md`](docs/architecture.md),
+> the [decision records](docs/decisions/README.md) and the
+> [issues](https://github.com/bomgar/querymoon/issues) for what is planned.
 
 ## Requirements
 

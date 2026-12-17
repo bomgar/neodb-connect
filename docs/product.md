@@ -1,0 +1,84 @@
+# Product
+
+querymoon is a desktop database client in the spirit of DBeaver or DataGrip,
+for people who live in Neovim. The editor is a real, embedded Neovim with the
+user's own configuration; SQL intelligence comes from a language server built
+into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
+
+## Principles
+
+- **Neovim is the editor, not a widget imitation.** The app embeds a real
+  `nvim --embed` process and draws its UI. The user's config, plugins and keymaps
+  load as usual; Neovim owns files, buffers, windows and tabs.
+- **Everything SQL-related flows through LSP.** Running a query is an LSP command
+  or code action, errors are LSP diagnostics, completion and hover are LSP
+  features. The UI does not bypass the language server for editor interactions,
+  so the user's completion plugin, diagnostic setup and keymaps just work.
+- **Real UI where the editor is weak.** The connection tree and the result tables
+  are native app UI (virtualized tables, not text buffers).
+- **One look.** The app's theme comes from the active Neovim colorscheme; single
+  colors can be overridden.
+- **Plain files.** Connections and their SQL files live in one working directory
+  as TOML and `.sql` files, so they can be edited by hand and put under version
+  control. Secrets never go into those files.
+- **The database is the authority.** Syntax and semantic checks are done by the
+  database itself (prepare, not execute), not by a parser of our own that could
+  disagree with it.
+
+## Features
+
+### Editor
+- Embedded system Neovim (0.13+) with the user's config; `vim.g.querymoon = true`
+  is set before the config runs, so it can adapt (like `vim.g.vscode`).
+- Fonts from `guifont`, Nerd Font icons found automatically, mouse, IME and dead
+  keys, restart after `:qa` or a crash.
+- Starts on an empty buffer (start screens of popular plugins are closed).
+
+### Connections and tree
+- PostgreSQL and SQLite connections, created and edited in a dialog or by hand
+  (`connections/<id>/connection.toml`); passwords in the OS keychain or an
+  environment variable.
+- Tree: connection → schemas → tables/views → columns, next to the connection's
+  SQL files. Changes on disk appear immediately.
+- Open SQL files from the tree; the tree follows the active buffer; new SQL files
+  per connection.
+- Default schema per PostgreSQL connection, chosen in the tree.
+
+### Running SQL
+- Run the statement under the cursor, a selection or the whole file (keymaps,
+  commands, code actions); several statements give several result tabs.
+- Results belong to the buffer that ran them; large results are paged and load
+  on scroll; cancel from Neovim or the panel.
+- Autocommit; explicit transactions work because each buffer's connection keeps
+  its session.
+
+### Diagnostics and intelligence
+- Errors and warnings while typing, checked by the database without running.
+- Run failures as diagnostics on the failing statement.
+- Schema-aware completion (aliases, CTEs, subqueries), hover with column types,
+  keys and comments, go to definition reveals the table in the tree.
+
+### Result grid
+- Virtualized grid with type-aware cells, resizable and reorderable columns,
+  row detail view with formatted JSON.
+- Sorting re-runs the statement with `ORDER BY` (correct for the whole result).
+- Vim-like keys inside the grid; cell, row and column selection.
+- Copy as TSV (default), CSV or JSON Lines; export of the full result to a file,
+  streamed.
+
+### Theme
+- Colors derived from Neovim highlight groups, live on `:colorscheme`;
+  overrides in `config.toml`.
+
+## Non-goals
+
+- Windows (for now; tracked as an idea).
+- Bundling Neovim: it is a system dependency.
+- An in-app updater: updates come through the package manager.
+- Filtering in the result grid: write a `WHERE` clause instead.
+
+## Where to go next
+
+- [Architecture](architecture.md): how the pieces fit together.
+- [Decision records](decisions/README.md): why things are the way they are.
+- Planned work and ideas: [GitHub issues](https://github.com/bomgar/querymoon/issues).

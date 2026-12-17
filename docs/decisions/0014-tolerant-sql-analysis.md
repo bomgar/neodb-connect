@@ -1,0 +1,22 @@
+# 0014. Tolerant SQL analysis of our own, behind a trait
+
+- Status: Accepted
+- Date: 2026-12-16
+
+## Context
+
+Completion and hover need to understand incomplete SQL while typing (aliases, CTEs,
+subqueries). Full parsers fail on incomplete input or differ per dialect.
+
+## Decision
+
+- A **tolerant, token-based analysis** (`analysis/tolerant.rs`) finds the
+  completion context at the cursor and the reference under the cursor: FROM/JOIN
+  tables and aliases, CTEs, subqueries and derived tables, INSERT/UPDATE/DELETE
+  targets, quoting, only the statement at the cursor.
+- It sits behind the **`SqlAnalysis` trait**, so a real parser can replace it.
+
+## Consequences
+
+- Analysis gaps show up as missing completions, never as wrong diagnostics
+  (diagnostics come from the database, ADR 0013).

@@ -14,9 +14,13 @@ language server**. Runs on macOS and Linux.
 - **Real UI where the editor is weak.** The connection tree and result tables are
   native app UI (virtualized tables, not text buffers).
 - **One look.** The app theme is derived from the active Neovim colorscheme by default;
-  users can override tokens in a theme file.
-- **Iterative.** Work proceeds epic by epic; each epic ends in a demonstrable,
-  user-validated result. See `docs/epics/`.
+  users can override tokens in `config.toml` (`[theme]`).
+- **Iterative.** Work proceeds in small, demonstrable steps that the user validates
+  in the running app. Planned work and ideas are GitHub issues.
+
+Product overview: `docs/product.md`. Architecture: `docs/architecture.md`. Why things
+are the way they are: decision records in `docs/decisions/` (read the relevant ones
+before changing an area).
 
 ## Decided architecture (high level)
 
@@ -77,7 +81,7 @@ under version control:
 - A SQL file's connection is determined by where it lives: `<connection>/sql/`.
 - Passwords and other secrets are never written to TOML (OS keychain or env var
   references).
-- Connection TOML schema: see `docs/epics/02-connections-tree.md` (Decisions).
+- Connection TOML schema: see `docs/decisions/0006-connections-as-files.md`.
 
 ## Repository layout
 
@@ -121,13 +125,15 @@ ui/                 # React + TypeScript frontend (Vite root)
   src/results/      # result panel: reducer over query events, virtualized grid
   src/theme/        # applies theme tokens as CSS variables (live)
   src/test/         # test setup and fixtures
-docs/epics/         # the plan
+docs/product.md     # what querymoon is: principles, features, non-goals
+docs/architecture.md # components, flows, paths, testing
+docs/decisions/     # decision records (NNNN-*.md, index in README.md, template.md)
 docs/releasing.md   # versioning and the release workflow
 packaging/          # Homebrew cask and AUR templates (rendered on release)
 justfile            # single entry point for all tasks
 ```
 
-New crates (nvim bridge, lsp, db, ...) go under `crates/` when their epic needs them.
+New crates go under `crates/` when a feature needs them.
 
 ## License
 
@@ -136,14 +142,23 @@ must be compatible with it (no GPL-only crates/packages).
 
 ## Working agreements
 
-- Plan lives in `docs/epics/`. `docs/epics/README.md` is the index with status.
-  Update the epic's status and "Validation" notes when work on it lands.
-- Do not start an epic's implementation without agreeing its scope first; epics
-  are intentionally high-level until we pick them up.
+- **Plan in GitHub issues** (`gh issue list`). Labels: `enhancement`, `bug`,
+  `idea` (unrefined: agree the scope with the user before implementing),
+  `packaging`, `macos`. Do not start work on an issue without agreeing its scope
+  first; record the agreed scope in the issue. Reference the issue in commits
+  (`Closes #N` when done). New ideas or follow-ups that come up go into new issues,
+  not into docs.
+- **Decision records:** a significant decision (architecture, product behaviour,
+  dependencies, data formats, user-visible conventions) gets a record in
+  `docs/decisions/` in the same change: copy `template.md` to the next number, add
+  it to the index in `docs/decisions/README.md`. A changed decision gets a new
+  record and the old one is marked `Superseded by NNNN`; small additions to an
+  existing decision may be a dated line in it.
+- **Keep `docs/product.md` and `docs/architecture.md` current** when features or
+  structure change, and the user-facing `README.md` when behaviour or configuration
+  changes.
 - Prefer small vertical slices that can be run and looked at over broad scaffolding.
-- Implementation decisions taken during an epic are recorded in that epic's file
-  under "Decisions" (short, with the reason).
-- Keep Rust and frontend code formatted and lint-clean (tooling defined in Epic 00).
+- Keep Rust and frontend code formatted and lint-clean.
 - **Tests are part of every change.** Coverage minimum is 70% (line coverage, Rust and
   frontend measured separately) and CI fails below it. Keep logic out of thin glue
   layers (Tauri commands, React components, nvim/webview I/O) so it stays testable;

@@ -160,6 +160,7 @@ function RowsView({
           onSelection={(next) => {
             setSelection(next);
             setNotice(null);
+            results.clearExport(run.runId, index);
           }}
           onCopy={copy}
         />

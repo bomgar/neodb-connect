@@ -1,8 +1,7 @@
-import { useState } from "react";
 import type { ExportFormat } from "../backend";
 import type { RunState, StatementState } from "./model";
 import { type CopyPayload, copyPayload, describeSelection, type Selection } from "./selection";
-import type { QueryResults } from "./useQueryResults";
+import { exportKey, type QueryResults } from "./useQueryResults";
 
 const FORMATS: { value: ExportFormat; label: string }[] = [
   { value: "tsv", label: "TSV" },
@@ -43,40 +42,18 @@ export function ResultToolbar({
   onNotice,
   onCopy,
 }: ResultToolbarProps) {
-  const [exporting, setExporting] = useState<{ id: number; rows: number } | null>(null);
+  const exported = results.exports[exportKey(run.runId, index)];
+  const exporting = exported?.status === "running" ? exported : null;
   const columns = statement.columns ?? [];
   const payload = copyPayload(selection, columns, statement.rows, order);
   const { settings } = results;
 
   const startExport = (format: ExportFormat) => {
     onNotice(null);
-    // Progress messages travel on their own channel and can arrive after the
-    // export has already finished; they must not bring the indicator back.
-    let finished = false;
-    const { id, done } = results.exportStatement(
-      { runId: run.runId, index, format, name },
-      (rows) => {
-        if (!finished) {
-          setExporting({ id, rows });
-        }
-      },
-    );
-    setExporting({ id, rows: 0 });
-    done.then(
-      (summary) => {
-        finished = true;
-        setExporting(null);
-        if (summary) {
-          onNotice(`Exported ${summary.rows.toLocaleString("en-US")} rows to ${summary.path}`);
-        }
-      },
-      (err: unknown) => {
-        finished = true;
-        setExporting(null);
-        onNotice(String(err));
-      },
-    );
+    results.exportStatement({ runId: run.runId, index, format, name });
   };
+  const info =
+    notice ?? (exported?.status === "finished" ? exported.message : describeSelection(selection));
 
   return (
     <div className="result-toolbar" role="toolbar" aria-label="Result actions">
@@ -135,7 +112,7 @@ export function ResultToolbar({
           <button
             type="button"
             className="result-toolbar-button"
-            onClick={() => results.cancelExport(exporting.id)}
+            onClick={() => results.cancelExport(run.runId, index)}
           >
             Cancel export
           </button>
@@ -150,7 +127,7 @@ export function ResultToolbar({
           Cancel query
         </button>
       )}
-      <span className="result-toolbar-info">{notice ?? describeSelection(selection)}</span>
+      <span className="result-toolbar-info">{info}</span>
     </div>
   );
 }

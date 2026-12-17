@@ -594,6 +594,42 @@ describe("ResultsPane", () => {
     expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();
   });
 
+  it("keeps an export's progress, Cancel and outcome across tabs and buffers", async () => {
+    const { fake, view } = await setup();
+    fake.push(
+      startRun(["select n, name from t", "select n, name from u"]),
+      rows(0, [["1", "a"]]),
+      rows(1, [["2", "b"]]),
+      { type: "runFinished", runId: 1, status: "completed" },
+    );
+    // The last result set is shown; export it, then look at the other statement.
+    await userEvent.click(screen.getByRole("button", { name: "CSV" }));
+    act(() => fake.exports[0]?.progress(500));
+    await userEvent.click(screen.getByRole("tab", { name: /^1:/ }));
+    expect(screen.queryByText(/Exporting/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "CSV" })).toBeEnabled();
+    // Another buffer and back.
+    view.rerender(
+      <Harness source={fake.source} active={{ path: "/w/other.sql", connectionId: "pg" }} />,
+    );
+    view.rerender(<Harness source={fake.source} active={FILE} />);
+    await userEvent.click(screen.getByRole("tab", { name: /^2:/ }));
+    expect(screen.getByText("Exporting… 500 rows")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "CSV" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel export" }));
+    expect(fake.exportCancels).toEqual([fake.exports[0]?.request.exportId]);
+    // It ends while another tab is shown; the outcome waits for its statement.
+    await userEvent.click(screen.getByRole("tab", { name: /^1:/ }));
+    await fake.finishExport({ rows: 500, elapsedMs: 9, path: "/tmp/q.csv" });
+    expect(screen.queryByText(/Exported/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /^2:/ }));
+    expect(screen.getByText("Exported 500 rows to /tmp/q.csv")).toBeInTheDocument();
+    // Selecting rows replaces it with the selection.
+    await userEvent.click(screen.getAllByRole("rowheader")[0] as HTMLElement);
+    expect(screen.queryByText(/Exported/)).not.toBeInTheDocument();
+    expect(screen.getByText("1 row selected")).toBeInTheDocument();
+  });
+
   it("neither sorts nor exports statements that change data", async () => {
     const { fake } = await setup();
     fake.push(startRun(["update t set n = n + 1 returning n, name"]), rows(0, [["2", "a"]]), {

@@ -47,8 +47,8 @@ result panel").
    never spliced into commands.
 4. Attach as a UI, then call `require("querymoon")._attach(...)` over RPC: the
    plugin starts the LSP client for `sql` buffers, sets keymaps from
-   `config.toml`, reports the active buffer and the theme, and closes start
-   screens.
+   `config.toml`, reports the active buffer and the theme, closes start
+   screens and shows the welcome page in a blank start buffer (decision 0026).
 
 ## Closing
 

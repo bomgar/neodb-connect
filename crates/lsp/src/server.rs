@@ -37,8 +37,9 @@ use tower_lsp_server::{Client, LanguageServer, LspService};
 pub const SERVER_NAME: &str = "querymoon";
 
 /// Message for running SQL in a file that belongs to no connection.
-pub const NOT_BOUND: &str = "This file belongs to no connection: SQL files under \
-    connections/<id>/sql/ in the working directory run on that connection.";
+pub const NOT_BOUND: &str = "This file belongs to no connection, so there is nothing to run it \
+    on. SQL runs in files under connections/<id>/sql/ in the working directory: open one from \
+    the connection tree, or create one (right-click a connection: New SQL file…).";
 
 /// Parameters of the `querymoon/bufferInfo` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

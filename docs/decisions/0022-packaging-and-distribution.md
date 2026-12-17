@@ -25,6 +25,9 @@ Apple developer account.
   `HOMEBREW_TAP_TOKEN` exists).
 - **Updates via the package manager**; no in-app updater. Neovim is never bundled.
 - Bundle identifier `dev.querymoon.app`.
+- 2026-12-17: Releases are gated on a successful CI run for the tagged commit;
+  pre-release tags (with `-`) skip Homebrew and AUR; workflow actions are pinned
+  to commit SHAs (updated by Dependabot); the AUR host key is pinned (#51, #52).
 
 ## Consequences
 

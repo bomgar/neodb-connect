@@ -34,10 +34,19 @@ export function installErrorForwarding(target: Window = window, log: Log = logTo
   const onRejection = (event: PromiseRejectionEvent) => {
     forward(`unhandled promise rejection: ${describeError(event.reason)}`);
   };
+  // Something the content security policy blocked: a bug in the app (or an
+  // injection attempt), worth seeing in the log.
+  const onViolation = (event: SecurityPolicyViolationEvent) => {
+    forward(
+      `content security policy blocked ${event.blockedURI || "inline content"} (${event.violatedDirective})`,
+    );
+  };
   target.addEventListener("error", onError);
   target.addEventListener("unhandledrejection", onRejection);
+  target.addEventListener("securitypolicyviolation", onViolation);
   return () => {
     target.removeEventListener("error", onError);
     target.removeEventListener("unhandledrejection", onRejection);
+    target.removeEventListener("securitypolicyviolation", onViolation);
   };
 }

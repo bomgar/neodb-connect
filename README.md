@@ -120,7 +120,10 @@ path = "app.db"              # relative to the connection folder, ~/…, or abso
 
 Passwords are never written to `connection.toml`: they go to the OS keychain
 (macOS Keychain, Secret Service on Linux) or come from an environment variable,
-so the working directory can be put under version control.
+so the working directory can be put under version control. **Test** in the
+connection dialog uses the stored password only while host, port, database and
+user still match the saved connection; after changing one of them, type the
+password to test.
 
 The tree shows each connection's SQL files and, once connected, its schemas,
 tables, views and columns. Right-click (or Shift+F10) a connection to connect,

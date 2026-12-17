@@ -601,7 +601,9 @@ impl Connections {
     }
 
     /// Tests a (possibly unsaved) config. Without an explicit password, the
-    /// configured source is used (keychain entry of `raw_id`, or env).
+    /// configured source is used: an environment variable, or the keychain entry
+    /// of `raw_id` — the latter only while the tested config still points at the
+    /// server it was stored for (see [`test_password`](Self::test_password)).
     ///
     /// # Errors
     ///
@@ -613,13 +615,47 @@ impl Connections {
         password: Option<String>,
     ) -> Result<String, String> {
         let id = parse_id(raw_id)?;
-        let password = match password {
-            Some(p) => Some(p),
-            None => self.resolve_password(&id, config).await?,
-        };
+        let password = self.test_password(&id, config, password).await?;
         querymoon_db::driver::test_connection(&self.target(&id, config, password))
             .await
             .map_err(|e| e.0)
+    }
+
+    /// The password a test of `config` connects with. The keychain password of
+    /// `id` is only sent when the saved config of `id` has the same engine, host,
+    /// port, database and user: the dialog may have changed the server, and a
+    /// stored password must never go to a server it was not saved for. Otherwise
+    /// the test needs an explicitly entered password (it connects without one).
+    async fn test_password(
+        &self,
+        id: &ConnectionId,
+        config: &ConnectionConfig,
+        password: Option<String>,
+    ) -> Result<Option<String>, String> {
+        if password.is_some() {
+            return Ok(password);
+        }
+        if uses_keychain(config)
+            && !self
+                .store
+                .load(id)
+                .is_ok_and(|saved| same_server(&saved, config))
+        {
+            return Ok(None);
+        }
+        self.resolve_password(id, config).await
+    }
+}
+
+/// Whether two configs connect to the same server as the same user (what a
+/// stored password belongs to).
+fn same_server(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
+    match (&a.engine, &b.engine) {
+        (Engine::Postgres(a), Engine::Postgres(b)) => {
+            a.host == b.host && a.port == b.port && a.database == b.database && a.user == b.user
+        }
+        (Engine::Sqlite(_), Engine::Sqlite(_)) => true,
+        _ => false,
     }
 }
 
@@ -1028,6 +1064,68 @@ mod tests {
             .await
             .unwrap_err();
         assert_ne!(err, "");
+    }
+
+    #[tokio::test]
+    async fn stored_passwords_are_only_tested_against_their_own_server() {
+        let f = fixture();
+        let id = ConnectionId::new("pg").unwrap();
+        let saved = postgres(PasswordSource::Keyring);
+        f.connections
+            .save("pg", true, &saved, PasswordChange::Set("s3cret".into()))
+            .await
+            .unwrap();
+        let password = |config: ConnectionConfig, given: Option<&'static str>| {
+            let connections = &f.connections;
+            let id = id.clone();
+            async move {
+                connections
+                    .test_password(&id, &config, given.map(str::to_owned))
+                    .await
+                    .unwrap()
+            }
+        };
+        let stored = Some("s3cret".to_owned());
+        assert_eq!(password(saved.clone(), None).await, stored);
+        // Fields that do not decide the server keep it.
+        let mut renamed = saved.clone();
+        renamed.name = Some("Other name".into());
+        if let Engine::Postgres(pg) = &mut renamed.engine {
+            pg.ssl_mode = SslMode::Require;
+        }
+        assert_eq!(password(renamed, None).await, stored);
+
+        let changes: [fn(&mut PostgresConfig); 4] = [
+            |pg| pg.host = "evil.example".into(),
+            |pg| pg.port = 2,
+            |pg| pg.database = "other".into(),
+            |pg| pg.user = "other".into(),
+        ];
+        for change in changes {
+            let mut moved = saved.clone();
+            if let Engine::Postgres(pg) = &mut moved.engine {
+                change(pg);
+            }
+            assert_eq!(password(moved.clone(), None).await, None);
+            assert_eq!(
+                password(moved, Some("typed")).await,
+                Some("typed".to_owned())
+            );
+        }
+        // A different engine, or an id without a saved config, never gets it.
+        assert!(!same_server(&saved, &sqlite("db.sqlite")));
+        assert!(same_server(&sqlite("a"), &sqlite("b")));
+        let unsaved = f
+            .connections
+            .test_password(&ConnectionId::new("new").unwrap(), &saved, None)
+            .await
+            .unwrap();
+        assert_eq!(unsaved, None);
+        // Environment sources are not keychain secrets.
+        assert_eq!(
+            password(postgres(PasswordSource::Env("TEST_PW".into())), None).await,
+            Some("from-env".to_owned())
+        );
     }
 
     #[tokio::test]

@@ -273,6 +273,38 @@ describe("results reducer", () => {
     expect(unknown).toBe(rejected);
   });
 
+  it("shows results closed because another statement ran as complete as loaded", () => {
+    const twoQueries = { ...started, statements: ["select n from t", "select n from u"] };
+    let state = apply(
+      twoQueries,
+      rowsFinished,
+      { type: "statementStarted", runId: 1, index: 1 },
+      {
+        type: "resultClosed",
+        connectionId: "pg",
+        resultId: 9,
+        message: "Closed when another statement ran on pg",
+      },
+      { ...rowsFinished, index: 1, result: { ...rowsFinished.result, resultId: 10 } } as QueryEvent,
+    );
+    expect(run(state).statements[0]).toMatchObject({
+      more: false,
+      resultId: null,
+      rows: numberRows(1, 3),
+      message: "Closed when another statement ran on pg",
+    });
+    expect(summarize(run(state).statements[0] as StatementState)).toBe("3 rows · 12 ms");
+    expect(run(state).statements[1]).toMatchObject({ more: true, resultId: 10 });
+    // A page that was on its way when the result closed does not offer more.
+    state = resultsReducer(state, {
+      type: "pageLoaded",
+      runId: 1,
+      index: 0,
+      page: { rows: numberRows(4, 4), more: true },
+    });
+    expect(run(state).statements[0]).toMatchObject({ more: false, resultId: null });
+  });
+
   it("cycles sorting ascending, descending, off", () => {
     expect(nextSort(null, 2)).toEqual({ column: 2, descending: false });
     expect(nextSort({ column: 2, descending: false }, 2)).toEqual({ column: 2, descending: true });

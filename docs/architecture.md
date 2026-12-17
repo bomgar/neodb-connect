@@ -109,8 +109,10 @@ connection's catalog, its open result and a remembered check failure.
    per buffer.
 4. The first page of a result arrives at once; more pages are fetched on scroll.
    PostgreSQL uses the simple query protocol with client backpressure (values
-   arrive as text), SQLite keeps the open statement on a worker thread. Results
-   left idle are closed after a minute. Data-modifying statements (`... RETURNING`)
+   arrive as text), SQLite keeps the open statement on a worker thread. A
+   connection has one open result: the next statement on it, a minute without
+   scrolling or the session closing closes it, and the panel is told
+   (`ResultClosed`) and keeps the loaded rows as the result. Data-modifying statements (`... RETURNING`)
    are read to the end at once (at most 10 000 rows kept, the rest counted), so
    they commit and release their locks. Cells are cut for the grid; export asks
    for full values.

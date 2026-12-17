@@ -322,7 +322,8 @@ export function resultsReducer(state: ResultsState, action: Action): ResultsStat
         statement: {
           ...statement,
           rows: statement.rows.concat(action.page.rows),
-          more: action.page.more,
+          // A result the backend closed meanwhile stays complete as loaded.
+          more: action.page.more && statement.resultId !== null,
           resultId: action.page.more ? statement.resultId : null,
           loadingMore: false,
         },

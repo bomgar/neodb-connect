@@ -1680,22 +1680,48 @@ mod tests {
         assert_eq!(editor.input("i"), Err(NOT_RUNNING.to_owned()));
     }
 
+    /// What Neovim shows instead of the expected swap file prompt.
+    async fn describe_missing_prompt(
+        nvim: &querymoon_nvim::session::Nvim,
+        mode: &[(querymoon_nvim::Value, querymoon_nvim::Value)],
+        swap_file: &Path,
+    ) -> String {
+        let state = nvim
+            .exec_lua(
+                "return vim.inspect({ name = vim.api.nvim_buf_get_name(0), \
+                 swap = vim.fn.swapname('%'), directory = vim.o.directory, \
+                 messages = vim.fn.execute('messages'), \
+                 autocmds = vim.fn.execute('autocmd SwapExists') })",
+                vec![],
+            )
+            .await;
+        format!(
+            "no swap file prompt; mode {mode:?}, expected swap {}, swap dir {:?}, state {state:?}",
+            swap_file.display(),
+            std::fs::read_dir(swap_file.parent().unwrap())
+                .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()),
+        )
+    }
+
     /// Regression for opening a file whose swap file makes Neovim prompt (E325):
     /// the open returns, the session stays usable and the prompt is answered with
     /// keys typed in the editor.
     #[tokio::test]
     async fn opening_a_file_with_a_swap_file_prompts_in_the_editor() {
         let home = tempfile::tempdir().unwrap();
-        let wd = home.path().join("work");
+        // Swap file names encode the file's full path; on macOS the temp dir is
+        // behind a symlink (/var -> /private/var), so use one spelling throughout.
+        let root = home.path().canonicalize().unwrap();
+        let wd = root.join("work");
         std::fs::create_dir_all(&wd).unwrap();
         let file = wd.join("a.sql");
         std::fs::write(&file, "select 1;").unwrap();
-        let launch_input = input(&wd, home.path());
+        let launch_input = input(&wd, root.as_path());
 
         // A crashed Neovim leaves a swap file with unsaved changes behind. It
         // writes a marker (naming the swap file) only once `:preserve` has written
         // the change: an unmodified swap file would be deleted without a prompt.
-        let marker = home.path().join("preserved");
+        let marker = root.join("preserved");
         let mut crashed = std::process::Command::new("nvim")
             .args(["--headless", "-c", "normal! ix", "-c", "preserve", "-c"])
             .arg(format!(
@@ -1740,13 +1766,22 @@ mod tests {
             .expect("open_file returns while Neovim prompts")
             .unwrap();
         let nvim = editor.nvim().await.unwrap();
-        wait_for("the swap file prompt", async || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
             let mode = nvim.get_mode().await.unwrap();
-            mode.iter()
-                .any(|(k, v)| k.as_str() == Some("mode") && v.as_str() == Some("r?"))
-                .then_some(())
-        })
-        .await;
+            let prompting = mode
+                .iter()
+                .any(|(k, v)| k.as_str() == Some("mode") && v.as_str() == Some("r?"));
+            if prompting {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                describe_missing_prompt(&nvim, &mode, &swap_file).await
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         // The session lock is free and queued writes still go through.
         assert!(
             tokio::time::timeout(quick, editor.has_session())

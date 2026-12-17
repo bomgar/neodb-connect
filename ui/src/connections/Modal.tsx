@@ -1,6 +1,11 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
+import { focusableIn, trapTab, useRestoreFocus } from "../focus";
 
-/** A centered modal dialog; Escape or the backdrop closes it. */
+/**
+ * A centered modal dialog; Escape or the backdrop closes it. Like a native
+ * dialog, its first control gets focus (once its content is shown, e.g. after
+ * loading), Tab stays inside, and focus returns to where it was on close.
+ */
 export function Modal({
   title,
   onClose,
@@ -12,16 +17,30 @@ export function Modal({
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  useRestoreFocus();
+  useEffect(
+    () => () => {
+      focused.current = false;
+    },
+    [],
+  );
+  // After every render until a control got focus: the content may arrive later.
   useEffect(() => {
-    // Focus the first enabled control, like a native dialog.
-    dialogRef.current
-      ?.querySelector<HTMLElement>("input:not(:disabled), select, textarea, button")
-      ?.focus();
-  }, []);
+    if (!focused.current && dialogRef.current) {
+      const first = focusableIn(dialogRef.current)[0];
+      if (first) {
+        first.focus();
+        focused.current = true;
+      }
+    }
+  });
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         onClose();
+      } else if (dialogRef.current) {
+        trapTab(event, dialogRef.current);
       }
     };
     document.addEventListener("keydown", onKey);

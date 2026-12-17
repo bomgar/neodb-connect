@@ -231,8 +231,14 @@ describe("ConnectionTree", () => {
     expect(fake.refreshed).toEqual(["a"]);
     fireEvent.keyDown(screen.getByRole("tree"), { key: "F10" });
     expect(screen.queryByRole("menu")).toBeNull();
+    screen.getByRole("tree").focus();
     fireEvent.keyDown(screen.getByRole("tree"), { key: "ContextMenu" });
     expect(screen.getByRole("menu")).toBeInTheDocument();
+    expect(screen.getAllByRole("menuitem")[0]).toHaveFocus();
+    // Closing the menu gives focus back to the tree.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("tree")).toHaveFocus();
   });
 
   it("hook state can be driven directly", async () => {

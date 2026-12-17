@@ -34,11 +34,22 @@ describe("ConnectionsPane", () => {
       />,
     );
     const row = await screen.findByRole("treeitem", { name: /local/ });
+    screen.getByRole("tree").focus();
     fireEvent.contextMenu(row);
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit…" }));
     expect(
       await screen.findByRole("dialog", { name: "Edit connection local" }),
     ).toBeInTheDocument();
+    await waitFor(() =>
+      expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("db"),
+    );
+    expect(screen.getByLabelText("Display name")).toHaveFocus();
+    // Closing returns focus to the tree the dialog was opened from.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("tree")).toHaveFocus();
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit…" }));
     await waitFor(() =>
       expect((screen.getByLabelText("Host") as HTMLInputElement).value).toBe("db"),
     );

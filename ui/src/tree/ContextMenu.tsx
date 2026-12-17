@@ -1,8 +1,13 @@
 import { useEffect, useRef } from "react";
+import { useRestoreFocus } from "../focus";
 
 export type MenuItem = { label: string; onSelect: () => void; danger?: boolean };
 
-/** A small context menu at a screen position; closes on outside click or Escape. */
+/**
+ * A small context menu at a screen position; closes on outside click or Escape
+ * and gives focus back to where it was (so a dialog opened from it returns
+ * focus there too).
+ */
 export function ContextMenu({
   x,
   y,
@@ -15,6 +20,7 @@ export function ContextMenu({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  useRestoreFocus();
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
     const onPointer = (event: MouseEvent) => {

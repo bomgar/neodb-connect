@@ -3,7 +3,7 @@
 
 use crate::analysis::SqlAnalysis;
 use crate::analysis::tolerant::Tolerant;
-use crate::diagnostics::{DocumentDiagnostics, RunFailure};
+use crate::diagnostics::{DocumentDiagnostics, RunFailure, remap};
 use crate::documents::Documents;
 use crate::execute::{
     CANCEL_COMMAND, CancelArgs, CheckUnavailable, Executor, PlannedStatement, RUN_COMMAND, RunArgs,
@@ -193,10 +193,10 @@ impl Shared {
         let Ok(dialect) = self.context.executor.dialect(&connection) else {
             return;
         };
-        let unchecked = self
-            .state()
-            .get(uri)
-            .map_or_else(Vec::new, |d| d.unchecked(&document.text, dialect));
+        let (unchecked, epoch) = self.state().get(uri).map_or_else(
+            || (Vec::new(), 0),
+            |d| (d.unchecked(&document.text, dialect), d.epoch),
+        );
         if !unchecked.is_empty() {
             match self
                 .context
@@ -205,9 +205,11 @@ impl Shared {
                 .await
             {
                 Ok(problems) => {
-                    let mut state = self.state();
-                    let entry = state.entry(uri.to_owned()).or_default();
-                    entry.checked.extend(unchecked.into_iter().zip(problems));
+                    // A run may have changed the schema meanwhile: then the
+                    // results are stale and the re-check it scheduled decides.
+                    if let Some(entry) = self.state().get_mut(uri) {
+                        entry.store_checked(epoch, unchecked.into_iter().zip(problems));
+                    }
                 }
                 Err(CheckUnavailable { notice }) => {
                     if let Some(notice) = notice {
@@ -219,6 +221,34 @@ impl Shared {
         if self.is_current(uri, generation) {
             self.publish(uri).await;
         }
+    }
+
+    /// Shows that `statement` (planned in `planned_text`) failed, where its text is
+    /// now: the document may have been edited while it ran.
+    async fn record_failure(
+        &self,
+        uri: &str,
+        planned_text: &str,
+        statement: &PlannedStatement,
+        message: &str,
+        position: Option<usize>,
+    ) {
+        let planned_range = statement.start..statement.start + statement.sql.len();
+        let Some(range) = self
+            .context
+            .documents
+            .get(uri)
+            .and_then(|current| remap(&planned_range, planned_text, &current.text))
+        else {
+            return;
+        };
+        self.state().entry(uri.to_owned()).or_default().run_failure = Some(RunFailure {
+            range,
+            sql: statement.sql.clone(),
+            message: message.to_owned(),
+            position,
+        });
+        self.publish(uri).await;
     }
 
     /// After a run, the schema may have changed: check every document of the
@@ -235,7 +265,7 @@ impl Shared {
                         .is_some_and(|d| d.connection.as_ref() == Some(connection))
                 })
                 .map(|(uri, entry)| {
-                    entry.checked.clear();
+                    entry.invalidate_checks();
                     uri.clone()
                 })
                 .collect()
@@ -372,15 +402,8 @@ async fn run(shared: Shared, args: RunArgs) {
         } => {
             if let Some(statement) = planned.get(index) {
                 shared
-                    .state()
-                    .entry(args.uri.clone())
-                    .or_default()
-                    .run_failure = Some(RunFailure {
-                    sql: statement.sql.clone(),
-                    message: message.clone(),
-                    position,
-                });
-                shared.publish(&args.uri).await;
+                    .record_failure(&args.uri, &document.text, statement, &message, position)
+                    .await;
             }
             format!("failed: {message}")
         }
@@ -507,11 +530,18 @@ impl LanguageServer for Backend {
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         // Full sync: the last change carries the whole text.
         if let Some(change) = params.content_changes.into_iter().last() {
-            self.shared.context.documents.change(
-                params.text_document.uri.as_str(),
-                params.text_document.version,
-                change.text,
-            );
+            let uri = params.text_document.uri.as_str();
+            let documents = &self.shared.context.documents;
+            // Held while the text changes, so no publish sees the failure moved
+            // but the text not yet (nothing locks documents, then this).
+            let mut state = self.shared.state();
+            if let Some(old) = documents.get(uri)
+                && let Some(entry) = state.get_mut(uri)
+            {
+                entry.edited(&old.text, &change.text);
+            }
+            documents.change(uri, params.text_document.version, change.text);
+            drop(state);
             self.shared
                 .schedule_check(params.text_document.uri.as_str());
         }

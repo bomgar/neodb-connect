@@ -110,8 +110,10 @@ separate session.
 
 - **Live checks:** shortly after typing stops, changed statements are prepared
   (PostgreSQL) or compiled (SQLite) on the metadata connection; syntax errors are
-  errors, other problems warnings. Results are cached by statement text. Run
-  failures stay attached to their statement until it changes or runs again.
+  errors, other problems warnings. Results are cached by statement text; a run
+  discards them (and those of checks still in flight) and checks again. Run
+  failures (of a statement or a selection) stay attached to the text that ran,
+  following edits around it, until that text changes or the next run.
 - **Analysis:** a tolerant, token-based analysis behind the `SqlAnalysis` trait
   finds the completion context and the reference under the cursor in incomplete
   SQL (aliases, CTEs, subqueries, DML targets).

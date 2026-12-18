@@ -813,12 +813,43 @@ mod tests {
     }
 
     #[test]
+    fn completes_columns_of_the_altered_table() {
+        for sql in [
+            "alter table users alter column |",
+            "alter table if exists only users drop column if exists |",
+            "alter table users rename column |",
+            "alter table users add check (|",
+        ] {
+            let items = complete_at(sql);
+            assert_eq!(
+                labels(&items, CompletionItemKind::FIELD),
+                ["id", "name", "Email"],
+                "{sql}"
+            );
+            assert_eq!(items[0].kind, Some(CompletionItemKind::FIELD), "{sql}");
+        }
+        let items = complete_at("alter table shop.orders add check (orders.|");
+        assert_eq!(labels(&items, CompletionItemKind::FIELD), ["id", "total"]);
+        let items = complete_at("alter table if exists |");
+        assert_eq!(labels(&items, CompletionItemKind::STRUCT), ["users"]);
+    }
+
+    #[test]
     fn resolves_tables_of_ddl() {
         let users = Some(Resolved::Relation {
             schema: "public".into(),
             name: "users".into(),
         });
         assert_eq!(resolve_at("create index bla on us|ers (id)"), users);
+        assert_eq!(resolve_at("alter table if exists us|ers add x int"), users);
+        assert_eq!(
+            resolve_at("alter table users add check (users.na|me <> '')"),
+            Some(Resolved::Column {
+                schema: "public".into(),
+                relation: "users".into(),
+                column: "name".into()
+            })
+        );
         assert_eq!(
             resolve_at("create table x (u int references us|ers (id))"),
             users

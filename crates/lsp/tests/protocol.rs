@@ -1213,6 +1213,28 @@ async fn completes_columns_of_create_index_insert_and_references() {
 }
 
 #[tokio::test]
+async fn completes_columns_of_the_altered_table() {
+    let text = "alter table users alter column ;\n\
+                alter table if exists users drop column if exists ;\n\
+                alter table users add check (users.);";
+    let mut f = fixture("pg", text).await;
+    for (line, character) in [(0, 31), (1, 50), (2, 35)] {
+        let items = f
+            .client
+            .request("textDocument/completion", at(&f.uri, line, character))
+            .await;
+        let fields: Vec<&str> = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == 5)
+            .map(|i| i["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(fields, ["id", "name"], "line {line}");
+    }
+}
+
+#[tokio::test]
 async fn completion_without_a_catalog_still_offers_keywords() {
     let mut f = fixture("offline", "sel").await;
     let items = f

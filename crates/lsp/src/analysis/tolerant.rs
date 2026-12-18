@@ -2,8 +2,9 @@
 //!
 //! It finds the statement at the cursor, splits it into parenthesised groups
 //! (subqueries), collects table references (FROM/JOIN lists, INSERT INTO,
-//! UPDATE, derived tables, CTEs, `CREATE INDEX ... ON`, `REFERENCES`) per group, and looks at the tokens just before
-//! the cursor to decide what is expected there.
+//! UPDATE, derived tables, CTEs, `CREATE INDEX ... ON`, `REFERENCES`, `ALTER TABLE`)
+//! per group, and looks at the tokens just before the cursor to decide what is
+//! expected there.
 
 use super::lexer::{Kind, Token, tokenize};
 use super::{CompletionContext, Cte, Expected, Reference, SqlAnalysis, TableRef};
@@ -86,6 +87,46 @@ fn create_index_table_slot(st: &Statement) -> Option<usize> {
     } else {
         on
     })
+}
+
+/// After `TABLE` (`ALTER TABLE`, `CREATE TABLE`, ...): the index of the table name,
+/// skipping `IF [NOT] EXISTS` and `ONLY`.
+fn table_name_start(st: &Statement, mut i: usize) -> usize {
+    while st
+        .token(i)
+        .is_some_and(|t| ["if", "not", "exists", "only"].iter().any(|w| t.is(w)))
+    {
+        i += 1;
+    }
+    i
+}
+
+/// Whether the table name follows the token at `p`: the last of the words
+/// skipped by [`table_name_start`] after a `TABLE`.
+fn is_table_name_slot(st: &Statement, p: usize) -> bool {
+    (0..p)
+        .rev()
+        .find(|&j| st.tokens[j].is("table"))
+        .is_some_and(|j| {
+            let start = table_name_start(st, j + 1);
+            start > j + 1 && start == p + 1
+        })
+}
+
+/// Whether a column of the altered table follows the token at `p`:
+/// `ALTER COLUMN`, `DROP COLUMN [IF EXISTS]`, `RENAME COLUMN`.
+fn is_existing_column_slot(st: &Statement, p: usize) -> bool {
+    let is = |i: usize, w: &str| st.token(i).is_some_and(|t| t.is(w));
+    let column = if is(p, "exists") && p >= 3 && is(p - 1, "if") && is(p - 3, "drop") {
+        p - 2
+    } else {
+        p
+    };
+    is(column, "column")
+        && column >= 1
+        && ["alter", "drop", "rename"]
+            .iter()
+            .any(|w| is(column - 1, w))
 }
 
 /// The statement around `offset`: its start (byte offset) and text. The last
@@ -335,6 +376,16 @@ fn scope(st: &Statement) -> (Vec<(usize, TableRef)>, Vec<Cte>) {
             i = after.max(i + 1);
             continue;
         }
+        if t.is("table") {
+            // `ALTER TABLE [IF EXISTS] [ONLY] t <action>`, `CREATE TABLE [IF NOT
+            // EXISTS] t`, ...: the next word is an action, never an alias.
+            let (table, after) = plain_table(st, table_name_start(st, i + 1));
+            if let Some(table) = table {
+                tables.push((group, table));
+            }
+            i = after.max(i + 1);
+            continue;
+        }
         if t.is("with") {
             // Record the CTEs, then keep scanning inside their bodies too.
             ctes(st, i + 1, &mut derived);
@@ -508,10 +559,12 @@ impl SqlAnalysis for Tolerant {
             Some((p, t))
                 if TABLE_WORDS.iter().any(|w| t.is(w))
                     || t.is("references")
-                    || Some(p) == table_slot =>
+                    || Some(p) == table_slot
+                    || is_table_name_slot(&st, p) =>
             {
                 Expected::Table
             }
+            Some((p, _)) if is_existing_column_slot(&st, p) => Expected::Column,
             Some((p, t)) if t.kind == Kind::Comma => {
                 // In a FROM list if the last clause word of this group is FROM.
                 let clause = (0..p)
@@ -762,6 +815,74 @@ mod tests {
     }
 
     #[test]
+    fn alter_table_actions_are_not_aliases() {
+        for sql in [
+            "alter table o add check (o.|",
+            "alter table o add column x int check (|",
+            "ALTER TABLE IF EXISTS ONLY o ADD CONSTRAINT c CHECK (|",
+            "alter table o drop constraint c, add check (|",
+            "alter table o alter column a type text using |",
+            "alter table o add foreign key (|",
+            "alter table only o rename column a to b, add check (|",
+        ] {
+            let c = context(sql);
+            assert_eq!(c.expected, Expected::Column, "{sql}");
+            assert_eq!(c.tables, [table(None, "o", None)], "{sql}");
+        }
+        let c = context("alter table if exists shop.orders rename to x; select |");
+        assert_eq!(c.tables, []);
+        let c = context("alter table if exists shop.orders add check (|");
+        assert_eq!(c.tables, [table(Some("shop"), "orders", None)]);
+        let c = context("create table if not exists o (a int check (|");
+        assert_eq!(c.tables, [table(None, "o", None)]);
+        let r = reference("alter table o add check (o.a|)").unwrap();
+        assert_eq!(r.parts, ["o", "a"]);
+        assert_eq!(r.tables, [table(None, "o", None)]);
+        let r = reference("alter table if exists shop.ord|ers add x int").unwrap();
+        assert_eq!(r.parts, ["shop", "orders"]);
+    }
+
+    #[test]
+    fn expects_the_table_after_alter_table_modifiers() {
+        for sql in [
+            "alter table |",
+            "alter table if exists |",
+            "alter table only |",
+            "ALTER TABLE IF EXISTS ONLY |",
+            "create table if not exists |",
+        ] {
+            assert_eq!(context(sql).expected, Expected::Table, "{sql}");
+        }
+        assert_eq!(
+            context("alter table o add column x int not |").expected,
+            Expected::Column
+        );
+    }
+
+    #[test]
+    fn expects_existing_columns_after_alter_drop_rename_column() {
+        for sql in [
+            "alter table o alter column |",
+            "alter table o drop column |",
+            "alter table o drop column if exists |",
+            "ALTER TABLE o RENAME COLUMN |",
+            "alter table o alter column a set not null, alter column |",
+            "alter table o alter column na|",
+        ] {
+            let c = context(sql);
+            assert_eq!(c.expected, Expected::Column, "{sql}");
+            assert_eq!(c.tables, [table(None, "o", None)], "{sql}");
+        }
+        // A new column name: columns are not what is expected.
+        for sql in [
+            "alter table o add column |",
+            "alter table o rename column a to |",
+        ] {
+            assert_eq!(context(sql).expected, Expected::Keyword, "{sql}");
+        }
+    }
+
+    #[test]
     fn finds_the_create_index_table_under_the_cursor() {
         let r = reference("create index bla on shop.ord|ers (id)").unwrap();
         assert_eq!(r.parts, ["shop", "orders"]);
@@ -823,6 +944,12 @@ mod tests {
             "create index x on t (a) include (|",
             "alter table t add foreign key (a) references|",
             "references (|",
+            "table|",
+            "alter table|",
+            "alter table if exists|",
+            "column|",
+            "drop column if exists|",
+            "exists|",
         ] {
             let _ = context(sql);
             let _ = reference(sql);

@@ -262,9 +262,15 @@ export function ConnectionDialog({
               </>
             )}
             {form.passwordKind === "prompt" && (
-              <p className="form-hint">
-                Asked for when connecting; kept in memory until querymoon quits.
-              </p>
+              <>
+                <Field label="Password">
+                  <input type="password" autoComplete="current-password" {...text("password")} />
+                </Field>
+                <p className="form-hint">
+                  Kept in memory until querymoon quits, never stored; asked for when connecting
+                  without one.
+                </p>
+              </>
             )}
             {form.passwordKind === "env" && (
               <Field label="Environment variable" error={shown.envVar}>

@@ -89,13 +89,30 @@ describe("ConnectionDialog", () => {
     type("User", "me");
     fireEvent.change(screen.getByLabelText("Password source"), { target: { value: "prompt" } });
     expect(screen.getByRole("option", { name: "Ask (keep until restart)" })).toBeInTheDocument();
-    expect(screen.getByText(/kept in memory until querymoon quits/)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.getByText(/Kept in memory until querymoon quits/)).toBeInTheDocument();
+    // The password can be given right away: Test connection uses it ...
+    type("Password", "temp");
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(await screen.findByText("Connected: PostgreSQL 17.2")).toBeInTheDocument();
+    expect(fake.test).toHaveBeenCalledWith("pg", expect.anything(), "temp");
+    // ... and saving keeps it in memory (never stored).
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(fake.save.mock.calls[0]?.[2]).toMatchObject({
       engine: { password: { kind: "prompt" } },
     });
+    expect(fake.save.mock.calls[0]?.[3]).toEqual({ action: "remember", value: "temp" });
+  });
+
+  it("asks for the password later when none was given", async () => {
+    const fake = fakeConnectionBackend();
+    const onSaved = vi.fn();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={onSaved} />);
+    type(/Id/, "pg");
+    type("User", "me");
+    fireEvent.change(screen.getByLabelText("Password source"), { target: { value: "prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(fake.save.mock.calls[0]?.[3]).toEqual({ action: "keep" });
   });
 

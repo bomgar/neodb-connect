@@ -14,7 +14,7 @@ export type ConnectionForm = {
   sslMode: SslMode;
   passwordKind: PasswordKind;
   envVar: string;
-  /** New password to store in the keychain; empty keeps the stored one. */
+  /** New password: stored in the keychain, or kept in memory for "prompt"; empty keeps the current one. */
   password: string;
   clearStoredPassword: boolean;
   path: string;
@@ -129,11 +129,23 @@ export function toConfig(form: ConnectionForm): ConnectionConfig {
   };
 }
 
-/** How the stored keychain password changes on save. */
+/** Whether the form's password field is shown: keychain, or asked and kept until restart. */
+export function takesPassword(form: ConnectionForm): boolean {
+  return (
+    form.engine === "postgres" &&
+    (form.passwordKind === "keyring" || form.passwordKind === "prompt")
+  );
+}
+
+/** How the stored keychain password (or the one kept in memory) changes on save. */
 export function passwordChange(form: ConnectionForm, hasStoredPassword: boolean): PasswordChange {
   const usesKeychain = form.engine === "postgres" && form.passwordKind === "keyring";
   if (usesKeychain && form.password !== "") {
     return { action: "set", value: form.password };
+  }
+  if (form.engine === "postgres" && form.passwordKind === "prompt" && form.password !== "") {
+    // Kept in memory until querymoon quits; a stored password is removed.
+    return { action: "remember", value: form.password };
   }
   if (hasStoredPassword && (!usesKeychain || form.clearStoredPassword)) {
     // A stored password nobody uses anymore should not linger in the keychain.
@@ -144,7 +156,5 @@ export function passwordChange(form: ConnectionForm, hasStoredPassword: boolean)
 
 /** Password for "Test connection": the typed one, else let the backend resolve it. */
 export function testPassword(form: ConnectionForm): string | null {
-  return form.engine === "postgres" && form.passwordKind === "keyring" && form.password !== ""
-    ? form.password
-    : null;
+  return takesPassword(form) && form.password !== "" ? form.password : null;
 }

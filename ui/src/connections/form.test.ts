@@ -101,20 +101,24 @@ describe("connection form", () => {
       action: "clear",
     });
     expect(passwordChange(pg({ passwordKind: "none" }), false)).toEqual({ action: "keep" });
-    // Asking instead of the keychain removes the stored password.
+    // Asking instead of the keychain removes the stored password; a typed one is kept in memory.
+    expect(passwordChange(pg({ passwordKind: "prompt" }), true)).toEqual({ action: "clear" });
     expect(passwordChange(pg({ passwordKind: "prompt", password: "pw" }), true)).toEqual({
-      action: "clear",
+      action: "remember",
+      value: "pw",
     });
+    expect(passwordChange(pg({ passwordKind: "prompt" }), false)).toEqual({ action: "keep" });
     expect(passwordChange({ ...emptyForm(), engine: "sqlite", path: "a" }, true)).toEqual({
       action: "clear",
     });
   });
 
-  it("uses a typed password for tests only with the keychain source", () => {
+  it("uses a typed password for tests with the keychain and asking sources", () => {
     expect(testPassword(pg({ password: "pw" }))).toBe("pw");
     expect(testPassword(pg())).toBeNull();
     expect(testPassword(pg({ passwordKind: "env", envVar: "X", password: "pw" }))).toBeNull();
-    // The backend asks for it.
-    expect(testPassword(pg({ passwordKind: "prompt", password: "pw" }))).toBeNull();
+    expect(testPassword(pg({ passwordKind: "prompt", password: "pw" }))).toBe("pw");
+    // Not typed: the backend asks for it.
+    expect(testPassword(pg({ passwordKind: "prompt" }))).toBeNull();
   });
 });

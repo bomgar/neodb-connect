@@ -1,7 +1,7 @@
 //! Connections of the working directory: the tree shown in the UI, lazily opened
 //! metadata sessions, and create/update/delete/test of connections.
 
-use crate::passwords::{NO_PASSWORD, PasswordRequest, Passwords};
+use crate::passwords::{NO_PASSWORD, PasswordRequest, Passwords, Purpose};
 use querymoon_db::config::{ConnectionConfig, ConnectionId, Engine, PasswordSource};
 use querymoon_db::driver::{ConnectTarget, Index, RelationKind, Session};
 use querymoon_db::secrets::{self, SecretStore};
@@ -164,6 +164,9 @@ pub enum PasswordChange {
     Keep,
     Set(String),
     Clear,
+    /// A password for a source that asks: kept in memory until the app quits,
+    /// never stored (a stored one is removed, nothing uses it).
+    Remember(String),
 }
 
 /// A connection as edited in the dialog.
@@ -500,7 +503,7 @@ impl Connections {
         id: &ConnectionId,
         config: &ConnectionConfig,
         wrong: bool,
-        can_save: bool,
+        session: bool,
     ) -> PasswordRequest {
         let (target, keyring) = match &config.engine {
             Engine::Postgres(pg) => (
@@ -515,8 +518,15 @@ impl Connections {
             label: config.name.clone().unwrap_or_else(|| id.to_string()),
             target,
             wrong,
-            can_save,
-            save: can_save && keyring,
+            purpose: if session {
+                Purpose::Session
+            } else {
+                Purpose::Test
+            },
+            // Only a keychain connection offers (and ticks) saving: one that
+            // asks keeps the password in memory only.
+            can_save: session && keyring,
+            save: session && keyring,
         }
     }
 
@@ -536,11 +546,11 @@ impl Connections {
             return Ok(()); // Already answered or cancelled.
         };
         if let Some(answer) = &answer
-            && request.can_save
+            && request.purpose == Purpose::Session
         {
             let id = parse_id(&request.connection_id)?;
             let config = self.store.load(&id).map_err(store_err)?;
-            if answer.save {
+            if request.can_save && answer.save {
                 self.save_in_keychain(&id, config, &answer.password).await?;
                 self.passwords.forget(&id);
             } else {
@@ -966,14 +976,15 @@ impl Connections {
         }
         let account = secrets::account_for(&self.store.dir(&id));
         let store = Arc::clone(&self.secrets);
-        match password {
+        match &password {
             PasswordChange::Keep => {}
             PasswordChange::Set(secret) => {
+                let secret = secret.clone();
                 blocking(move || store.set(&account, &secret))
                     .await
                     .map_err(|e| format!("saved, but the password could not be stored: {e}"))?;
             }
-            PasswordChange::Clear => {
+            PasswordChange::Clear | PasswordChange::Remember(_) => {
                 blocking(move || store.delete(&account))
                     .await
                     .map_err(|e| format!("saved, but the password could not be removed: {e}"))?;
@@ -982,9 +993,14 @@ impl Connections {
         // A typed password is only kept while the source still asks for one
         // (it is tied to its server anyway). Otherwise it would come before a
         // password just stored in the keychain.
-        if !matches!(&config.engine, Engine::Postgres(pg) if pg.password == PasswordSource::Prompt)
-        {
-            self.passwords.forget(&id);
+        match (&config.engine, password) {
+            (Engine::Postgres(pg), PasswordChange::Remember(secret))
+                if pg.password == PasswordSource::Prompt =>
+            {
+                self.passwords.keep(&id, &server_of(config), secret);
+            }
+            (Engine::Postgres(pg), _) if pg.password == PasswordSource::Prompt => {}
+            _ => self.passwords.forget(&id),
         }
         // Saving goes back to the configured database (decision record 0029).
         self.switched().remove(&id);
@@ -1986,7 +2002,8 @@ mod tests {
         // Nothing listens on port 1: the typed password was used, connecting failed.
         let err = f.connections.session("pg").await.err().unwrap();
         assert!(!err.contains(NO_PASSWORD), "{err}");
-        assert_eq!(requests(&seen), [(false, true, false)]);
+        // Kept until restart: saving in the keychain is not offered.
+        assert_eq!(requests(&seen), [(false, false, false)]);
         let request = seen.lock().unwrap()[0].clone();
         assert_eq!(request.label, "PG");
         assert_eq!(request.target, "u@127.0.0.1:1/d");
@@ -2051,27 +2068,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saving_in_the_keychain_switches_the_source() {
+    async fn answers_for_a_source_that_asks_are_never_saved() {
         let f = fixture();
         let id = ConnectionId::new("pg").unwrap();
         let dir = f.connections.store().dir(&id);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("connection.toml"),
-            "# production\nname = \"PG\"\nengine = \"postgres\"\nhost = \"127.0.0.1\"\nport = 1\n\
-             database = \"d\"\nuser = \"u\"\nssl_mode = \"disable\"\npassword = \"prompt\"\n",
-        )
-        .unwrap();
-        let seen = answering(&f.connections, vec![Some(("saved", true))]);
+        let toml = "# production\nname = \"PG\"\nengine = \"postgres\"\nhost = \"127.0.0.1\"\n\
+                    port = 1\ndatabase = \"d\"\nuser = \"u\"\nssl_mode = \"disable\"\n\
+                    password = \"prompt\"\n";
+        std::fs::write(dir.join("connection.toml"), toml).unwrap();
+        // Even an answer that asks to save is only kept in memory.
+        let seen = answering(&f.connections, vec![Some(("typed", true))]);
         assert!(f.connections.session("pg").await.is_err());
         assert_eq!(seen.lock().unwrap().len(), 1);
-        let text = std::fs::read_to_string(dir.join("connection.toml")).unwrap();
-        assert!(text.starts_with("# production\n"), "{text}");
-        assert!(text.contains("password = \"keyring\""), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("connection.toml")).unwrap(),
+            toml
+        );
         let account = secrets::account_for(&dir);
-        assert_eq!(f.secrets.get(&account), Ok(Some("saved".into())));
+        assert_eq!(f.secrets.get(&account), Ok(None));
         let config = f.connections.store().load(&id).unwrap();
-        assert_eq!(kept(&f, &id, &config), None);
+        assert_eq!(kept(&f, &id, &config).as_deref(), Some("typed"));
+    }
+
+    #[tokio::test]
+    async fn saving_with_a_remembered_password_keeps_it_in_memory() {
+        let f = fixture();
+        let config = postgres(PasswordSource::Prompt);
+        let id = ConnectionId::new("pg").unwrap();
+        f.connections
+            .save(
+                "pg",
+                true,
+                &config,
+                PasswordChange::Remember("typed".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kept(&f, &id, &config).as_deref(), Some("typed"));
+        // Never stored, and a stored one goes (nothing uses it).
+        let account = secrets::account_for(&f.connections.store().dir(&id));
+        assert_eq!(f.secrets.get(&account), Ok(None));
+        f.secrets.set(&account, "old").unwrap();
+        f.connections
+            .save("pg", false, &config, PasswordChange::Remember("new".into()))
+            .await
+            .unwrap();
+        assert_eq!(f.secrets.get(&account), Ok(None));
+        assert_eq!(kept(&f, &id, &config).as_deref(), Some("new"));
+        // Saving without one keeps what was typed; another source forgets it.
+        f.connections
+            .save("pg", false, &config, PasswordChange::Keep)
+            .await
+            .unwrap();
+        assert_eq!(kept(&f, &id, &config).as_deref(), Some("new"));
+        let keyring = postgres(PasswordSource::Keyring);
+        f.connections
+            .save("pg", false, &keyring, PasswordChange::Remember("x".into()))
+            .await
+            .unwrap();
+        assert_eq!(kept(&f, &id, &keyring), None);
     }
 
     #[tokio::test]
@@ -2209,7 +2265,10 @@ mod tests {
         );
         f.connections.session("pg").await.unwrap();
         // First asked, then told it was wrong.
-        assert_eq!(requests(&seen), [(false, true, false), (true, true, false)]);
+        assert_eq!(
+            requests(&seen),
+            [(false, false, false), (true, false, false)]
+        );
         assert_eq!(kept(&f, &id, &config), Some(right.clone()));
         // A wrong password that is cancelled fails with "no password given".
         f.connections.disconnect("pg").await.unwrap();
@@ -2221,7 +2280,7 @@ mod tests {
             f.connections.session("pg").await.err().as_deref(),
             Some(NO_PASSWORD)
         );
-        assert_eq!(requests(&seen), [(true, true, false)]);
+        assert_eq!(requests(&seen), [(true, false, false)]);
         assert_eq!(kept(&f, &id, &config), None);
         // Background work does not ask: the error stays.
         f.connections

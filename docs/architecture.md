@@ -124,8 +124,9 @@ or a password the server rejected (`ConnectError::auth_failed`; `prompt` and
 `password-request` event, joins concurrent waiters for the same connection into
 one request, and wakes them when the frontend answers (`password_answer`; `None`
 fails them with "no password given"). Answers are kept in memory per connection
-and server (user, host, port), or saved in the keychain, which switches the source
-to `keyring`. Background work uses `Sessions::background_session`, which never
+and server (user, host, port); only a `keyring` connection's answer may update the
+keychain. Saving a `prompt` connection with a password from the connection dialog
+keeps it the same way (`PasswordChange::Remember`). Background work uses `Sessions::background_session`, which never
 asks and yields `None` while no password is known.
 
 A session closes when the connection is disconnected, saved, deleted, or its

@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/large_logo.png" alt="querymoon" width="480"></p>
+<p align="center"><img src="assets/logo.webp" alt="querymoon" width="480"></p>
 
 # querymoon
 

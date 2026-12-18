@@ -369,7 +369,11 @@ async fn initialize_reports_capabilities() {
     let mut client = in_memory(&docs);
     let result = client.initialize().await;
     assert_eq!(result["serverInfo"]["name"], "querymoon");
-    assert_eq!(result["capabilities"]["textDocumentSync"], 1);
+    // Full sync, open/close, and no save notifications (not handled).
+    assert_eq!(
+        result["capabilities"]["textDocumentSync"],
+        serde_json::json!({ "openClose": true, "change": 1 })
+    );
     assert_eq!(result["capabilities"]["positionEncoding"], "utf-16");
     assert_eq!(result["capabilities"]["codeActionProvider"], true);
     assert_eq!(

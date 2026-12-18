@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/large_logo.png" alt="querymoon" width="480"></p>
+
 # querymoon
 
 A database client in the spirit of DBeaver / DataGrip whose editor is a real,

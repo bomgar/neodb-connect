@@ -136,6 +136,9 @@ docs/architecture.md # components, flows, paths, testing
 docs/decisions/     # decision records (NNNN-*.md, index in README.md, template.md)
 docs/releasing.md   # versioning and the release workflow
 about.toml          # cargo-about: license allowlist (Rust + frontend), nvim-rs exception
+assets/             # logo (large_logo.png, README) and icon artwork; app-icon.png =
+                    #   icon.png cut out and padded, source of crates/app/icons
+                    #   (`pnpm tauri icon assets/app-icon.png -o <tmp>`, copy the ones in tauri.conf.json)
 packaging/          # Homebrew cask and AUR templates (rendered on release);
                     #   licenses/ = notices template + frontend notices/check script
 justfile            # single entry point for all tasks

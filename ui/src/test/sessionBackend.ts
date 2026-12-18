@@ -5,6 +5,7 @@ export function sessionState(overrides: Partial<SessionState> = {}): SessionStat
   return {
     connectionId: "pg",
     label: "Local PG",
+    database: "shop",
     autoCommit: true,
     transaction: "idle",
     ...overrides,

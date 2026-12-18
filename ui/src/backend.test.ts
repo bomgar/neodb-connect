@@ -46,6 +46,7 @@ import {
   sendEditorInput,
   sendEditorMouse,
   setAutoCommit,
+  switchDatabase,
   type Theme,
   testConnection,
 } from "./backend";
@@ -269,6 +270,7 @@ describe("backend", () => {
     const state: SessionState = {
       connectionId: "pg",
       label: "Local",
+      database: "shop",
       autoCommit: false,
       transaction: "active",
     };
@@ -284,11 +286,13 @@ describe("backend", () => {
     await setAutoCommit("pg", false);
     await endTransaction("pg", "rollback");
     await quitApp();
+    await switchDatabase("pg", "other");
     expect(calls).toEqual([
       { cmd: "session_state", payload: { connectionId: "pg" } },
       { cmd: "session_set_auto_commit", payload: { connectionId: "pg", enabled: false } },
       { cmd: "transaction_end", payload: { connectionId: "pg", end: "rollback" } },
       { cmd: "app_quit", payload: {} },
+      { cmd: "connection_switch_database", payload: { id: "pg", database: "other" } },
     ]);
     const seen: unknown[] = [];
     const unlistenState = await onSessionState((s) => seen.push(s));

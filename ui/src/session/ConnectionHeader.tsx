@@ -56,6 +56,11 @@ export function ConnectionHeader({
       <span className="connection-header-name" title={`Connection ${state.connectionId}`}>
         {state.label}
       </span>
+      {state.database !== null && (
+        <span className="connection-header-database" title="Database (switch it in the tree)">
+          {state.database}
+        </span>
+      )}
       <span className="result-toolbar-separator" />
       <label
         title={

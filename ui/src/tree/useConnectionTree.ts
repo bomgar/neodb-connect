@@ -9,6 +9,7 @@ import {
   onTreeReveal,
   type RevealTarget,
   refreshCatalog,
+  switchDatabase,
   type TreeNode,
 } from "../backend";
 import { describeError } from "../errorForwarding";
@@ -23,6 +24,8 @@ export type TreeBackend = {
   refresh: (id: string) => Promise<void>;
   /** Requests to show a table or view (e.g. "go to definition" in the editor). */
   onReveal: (handler: (target: RevealTarget) => void) => Promise<() => void>;
+  /** Switches a PostgreSQL connection to another database (its session reconnects). */
+  switchDatabase: (id: string, database: string) => Promise<void>;
 };
 
 export const defaultTreeBackend: TreeBackend = {
@@ -32,14 +35,23 @@ export const defaultTreeBackend: TreeBackend = {
   onChanged: onConnectionsChanged,
   refresh: refreshCatalog,
   onReveal: onTreeReveal,
+  switchDatabase,
 };
+
+/** Key of a database node (PostgreSQL) under its connection. */
+export function databaseKey(connectionId: string, database: string): string {
+  return `${connectionKey(connectionId)}/db:${database}`;
+}
 
 /** Keys of the nodes from a connection down to a relation. */
 export function revealKeys(target: RevealTarget): { open: string[]; relation: string } {
   const root = connectionKey(target.connectionId);
-  const schema = `${root}/s:${target.schema}`;
+  const database =
+    target.database === null ? null : databaseKey(target.connectionId, target.database);
+  const schema = `${database ?? root}/s:${target.schema}`;
   const group = `${schema}/g:${target.kind}`;
-  return { open: [root, schema, group], relation: `${group}/r:${target.relation}` };
+  const open = database === null ? [root, schema, group] : [root, database, schema, group];
+  return { open, relation: `${group}/r:${target.relation}` };
 }
 
 /**
@@ -207,6 +219,27 @@ export function useConnectionTree(backend: TreeBackend = defaultTreeBackend) {
     [backend, invalidate, reloadList],
   );
 
+  /**
+   * Switches a connection to another database: what was loaded or expanded
+   * under the connection is dropped, and the new database is expanded and
+   * selected.
+   */
+  const switchTo = useCallback(
+    (id: string, database: string): Promise<void> => {
+      const root = connectionKey(id);
+      return backend.switchDatabase(id, database).then(() => {
+        const key = databaseKey(id, database);
+        setExpanded(
+          (current) => new Set([...[...current].filter((k) => !isWithin(k, root)), root, key]),
+        );
+        setSelected(key);
+        invalidate((k) => isWithin(k, root));
+        reloadList();
+      });
+    },
+    [backend, invalidate, reloadList],
+  );
+
   return {
     rows,
     loaded: connections !== null,
@@ -219,7 +252,9 @@ export function useConnectionTree(backend: TreeBackend = defaultTreeBackend) {
     toggle: (row: Row) => setOpen(row, !row.expanded),
     refreshConnection,
     disconnect,
+    switchDatabase: switchTo,
     reload: reloadList,
+
     /** Key of a revealed row waiting to be scrolled into view. */
     revealing,
     revealDone: () => setRevealing(null),

@@ -71,6 +71,9 @@ async fn reads_metadata() {
             .unwrap()
             .starts_with("PostgreSQL ")
     );
+    let databases = session.databases().await.unwrap().unwrap();
+    assert!(databases.iter().any(|d| d == "postgres"), "{databases:?}");
+    assert!(!databases.iter().any(|d| d.starts_with("template")));
     let schemas = session.schemas().await.unwrap();
     assert!(schemas.contains(&schema), "{schemas:?}");
     assert!(

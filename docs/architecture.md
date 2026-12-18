@@ -99,13 +99,23 @@ never waits behind a running query or an open result. Exports use a third,
 separate session.
 
 The tree loads children lazily, one level per expand (`Connections::children`):
-connection → schemas → Tables/Views groups → relations → Columns / Indexes
-folders → columns or indexes. Relation nodes carry `indexable` (tables and
+connection → (PostgreSQL: databases →) schemas → Tables/Views groups →
+relations → Columns / Indexes folders → columns or indexes. Relation nodes carry `indexable` (tables and
 PostgreSQL materialized views), which decides whether an Indexes folder exists
 without another query. Indexes come from `pg_index` (key columns via
 `pg_get_indexdef`, constraint-backed via `pg_constraint.conindid`) and SQLite's
 `index_list` / `index_xinfo` pragmas. "Reveal in tree" (go to definition) expands
 down to the relation and selects it; its folders stay closed.
+
+**Switching the database** (PostgreSQL, ADR 0029): `Connections` keeps a switched
+database per connection in memory, applied to the config whenever a session is
+opened (`active_config`), so the shared session, live checks and exports all use
+it; the cached `Open.config` stays the `connection.toml` one, so the file watcher
+does not mistake a switch for a change. `connection_switch_database` cancels a
+running query (`Execution::cancel_connection`) and closes the session; the
+closed-listeners clear the open result and catalog and publish the session state,
+whose `database` the connection header shows. Saving, deleting, a changed
+`connection.toml` and restarting go back to the configured database.
 
 **Passwords typed in the app** (ADR 0028): connecting resolves the password
 source (`Connections::open_session`); a `prompt` source without a known password,

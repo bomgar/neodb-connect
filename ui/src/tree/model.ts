@@ -34,6 +34,8 @@ export function childKey(parentKey: string, node: TreeNode, index: number): stri
       return `${parentKey}/sql`;
     case "sqlFile":
       return `${parentKey}/f:${node.name}`;
+    case "database":
+      return `${parentKey}/db:${node.name}`;
     case "schema":
       return `${parentKey}/s:${node.name}`;
     case "group":
@@ -56,6 +58,11 @@ export function refOf(node: TreeNode): NodeRef | null {
   switch (node.kind) {
     case "sqlFolder":
       return { kind: "sqlFolder", connectionId: node.connectionId };
+    case "database":
+      // Only the active database expands: the others are switched to first.
+      return node.active
+        ? { kind: "database", connectionId: node.connectionId, database: node.name }
+        : null;
     case "schema":
       return { kind: "schema", connectionId: node.connectionId, schema: node.name };
     case "group":
@@ -100,6 +107,7 @@ export function labelOf(node: TreeNode): string {
     case "message":
       return node.text;
     case "sqlFile":
+    case "database":
     case "schema":
     case "relation":
     case "column":
@@ -115,8 +123,11 @@ export function detailOf(node: TreeNode): string | null {
       return String(node.count);
     case "column":
       return `${node.dataType}${node.nullable ? "" : " not null"}`;
+    case "database":
+      return node.active ? "active" : null;
     case "schema":
       return node.isDefault ? "default" : null;
+
     case "index":
       return indexDetail(node);
     default:

@@ -12,13 +12,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// What the connection header shows about a connection's session. Grows with
-/// what the header needs (e.g. the active database, #11).
+/// what the header needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     pub connection_id: String,
     /// The connection's name (its id when it has none).
     pub label: String,
+    /// The database the session uses (PostgreSQL; decision record 0029):
+    /// switched to in the tree, else the configured one. `None` for SQLite.
+    pub database: Option<String>,
     /// Statements commit on their own; off: a run opens a transaction first.
     pub auto_commit: bool,
     pub transaction: TransactionState,
@@ -85,6 +88,7 @@ impl Execution {
         SessionState {
             connection_id: connection.to_string(),
             label: self.sessions.label(connection),
+            database: self.sessions.database(connection),
             auto_commit: flags.auto_commit,
             transaction: flags.transaction,
         }
@@ -135,11 +139,11 @@ impl Execution {
     }
 
     /// The session closed: its transaction is gone and auto-commit is back on.
+    /// Always published: the session may come back for another database (a
+    /// switch, or a changed `connection.toml`).
     pub(super) fn forget_session(&self, connection: &ConnectionId) {
-        let known = lock(&self.transactions).remove(connection).is_some();
-        if known {
-            (self.session_events)(self.session_state(connection));
-        }
+        lock(&self.transactions).remove(connection);
+        (self.session_events)(self.session_state(connection));
     }
 
     /// Commits or rolls back the transaction of a connection's session; nothing

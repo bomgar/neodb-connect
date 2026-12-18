@@ -29,9 +29,12 @@ dialog (#81).
     it waits silently until an action made the password known.
   - Several actions waiting for the same connection share **one dialog**.
   - **Cancel** aborts the action, which fails with "no password given".
-- **"Save in keychain"** in the dialog stores the password in the keychain and
-  switches the connection's source to `keyring` (in `connection.toml`, keeping
-  comments). Without it, the password is kept in memory.
+- **The connection dialog takes the password** for a `prompt` source as well:
+  Test connection uses it, and saving keeps it in memory (`PasswordChange::Remember`;
+  a password stored in the keychain earlier is removed). Left empty, the app asks
+  when it connects.
+- **A `prompt` connection's password is never stored**: its password dialog
+  offers no "Save in keychain" (only `keyring` connections do, below).
 - **Rejected passwords** (PostgreSQL `28P01`, or a password the server requires
   but none was sent) are asked for again, saying that the password was wrong, for
   `prompt` *and* `keyring` connections; for `keyring`, "Save in keychain" starts
@@ -39,10 +42,10 @@ dialog (#81).
   comes before the keychain for that run of the app. `env` and `none` keep the
   plain error. The driver reports this as `ConnectError::auth_failed`, so the
   decision does not depend on the message text.
-- **Test connection** asks like any action for a `prompt` source (and again if
-  rejected), but its dialog offers no "Save in keychain": the form may be unsaved
-  and the connection dialog decides the source. A typed password is kept like any
-  other. A password typed in the connection dialog itself is used as is.
+- **Test connection** uses the password typed in the connection dialog; for a
+  `prompt` source without one it asks like any action (and again if rejected).
+  Its dialog offers no "Save in keychain": the form may be unsaved. A password it
+  asked for is kept like any other.
 
 Rejected: asking from Neovim (`vim.ui.input`) — runs also start from the result
 panel and the tree, and a masked input is not dependable across user configs;
@@ -56,3 +59,8 @@ an answer.
 - Switching databases on the same server (#11) can reuse the kept password: it is
   tied to user, host and port, not the database.
 - Live checks of a `prompt` connection start once a run or the tree connected it.
+
+2026-12-18: after trying it, the connection dialog takes the password of a
+`prompt` source (Test connection works, saving keeps it in memory), and the
+password dialog of a `prompt` connection no longer offers "Save in keychain" (it
+used to switch the source to `keyring`): asking means kept until restart.

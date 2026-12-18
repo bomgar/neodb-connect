@@ -127,7 +127,8 @@ Passwords are never written to `connection.toml`: they go to the OS keychain
 so the working directory can be put under version control. With
 `password = "prompt"` ("Ask (keep until restart)" in the dialog) querymoon asks
 for the password when it first connects (also for a run started in Neovim) and
-keeps it in memory until it quits; tick **Save in keychain** to store it after all.
+keeps it in memory until it quits, never storing it. The connection dialog takes
+it too, so **Test** works and the first connect does not ask.
 Background checks never ask: they start once the password is known. When the server
 rejects a password from the keychain or a prompt, querymoon asks again (and, for
 the keychain, updates the stored one). **Test** in the

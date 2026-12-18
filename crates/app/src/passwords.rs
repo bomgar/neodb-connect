@@ -17,6 +17,16 @@ pub const PASSWORD_REQUEST_EVENT: &str = "password-request";
 /// Why an action waiting for a password fails when the dialog is cancelled.
 pub const NO_PASSWORD: &str = "no password given";
 
+/// What a password request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    /// A session of the saved connection: the answer is kept for it.
+    Session,
+    /// A test of the connection dialog's form, which may be unsaved: the test
+    /// keeps the answer itself.
+    Test,
+}
+
 /// Asks the user for a connection's password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,8 +40,11 @@ pub struct PasswordRequest {
     pub target: String,
     /// The previous password was rejected by the server.
     pub wrong: bool,
-    /// Whether the answer may be saved in the keychain (not for a test of an
-    /// unsaved form), and whether that is ticked to begin with.
+    /// What the password is for (backend only).
+    #[serde(skip)]
+    pub purpose: Purpose,
+    /// Whether the answer may be saved in the keychain (only for a connection
+    /// whose source is the keychain), and whether that is ticked to begin with.
     pub can_save: bool,
     pub save: bool,
 }
@@ -42,7 +55,7 @@ pub type RequestSink = Arc<dyn Fn(PasswordRequest) + Send + Sync>;
 struct Pending {
     request: PasswordRequest,
     /// Requests with the same key share one dialog.
-    key: (ConnectionId, bool),
+    key: (ConnectionId, Purpose),
     waiters: Vec<oneshot::Sender<Option<String>>>,
 }
 
@@ -109,7 +122,7 @@ impl Passwords {
     }
 
     /// Asks for a password and waits for the answer. A request for the same
-    /// connection (and the same `can_save`) that is still open is joined
+    /// connection (and the same purpose) that is still open is joined
     /// instead of showing a second dialog; the request's id is assigned here.
     ///
     /// # Errors
@@ -121,7 +134,7 @@ impl Passwords {
         mut request: PasswordRequest,
     ) -> Result<String, String> {
         let (tx, rx) = oneshot::channel();
-        let key = (id.clone(), request.can_save);
+        let key = (id.clone(), request.purpose);
         let emit = {
             let mut pending = lock(&self.pending);
             if let Some(open) = pending.values_mut().find(|p| p.key == key) {
@@ -189,14 +202,15 @@ mod tests {
         ConnectionId::new(raw).unwrap()
     }
 
-    fn request(connection: &str, can_save: bool) -> PasswordRequest {
+    fn request(connection: &str, purpose: Purpose) -> PasswordRequest {
         PasswordRequest {
             request_id: 0,
             connection_id: connection.into(),
             label: connection.into(),
             target: format!("u@h:5432/{connection}"),
             wrong: false,
-            can_save,
+            purpose,
+            can_save: false,
             save: false,
         }
     }
@@ -219,25 +233,25 @@ mod tests {
     async fn waiters_for_one_connection_share_a_dialog() {
         let passwords = Arc::new(Passwords::default());
         let seen = recording(&passwords);
-        let ask = |connection: &'static str, can_save: bool| {
+        let ask = |connection: &'static str, purpose: Purpose| {
             let passwords = Arc::clone(&passwords);
             tokio::spawn(async move {
                 passwords
-                    .ask(&id(connection), request(connection, can_save))
+                    .ask(&id(connection), request(connection, purpose))
                     .await
             })
         };
-        let first = ask("pg", true);
-        let second = ask("pg", true);
-        let other = ask("other", true);
-        let test = ask("pg", false);
+        let first = ask("pg", Purpose::Session);
+        let second = ask("pg", Purpose::Session);
+        let other = ask("other", Purpose::Session);
+        let test = ask("pg", Purpose::Test);
         settle().await;
         let requests = lock(&seen).clone();
         assert_eq!(requests.len(), 3, "{requests:?}");
         assert_eq!(passwords.pending(), requests);
         let pg = requests
             .iter()
-            .find(|r| r.connection_id == "pg" && r.can_save)
+            .find(|r| r.connection_id == "pg" && r.purpose == Purpose::Session)
             .unwrap();
         assert_eq!(passwords.request(pg.request_id).as_ref(), Some(pg));
         passwords.answer(pg.request_id, Some("s3cret"));
@@ -260,7 +274,9 @@ mod tests {
     async fn without_a_frontend_nothing_waits() {
         let passwords = Passwords::default();
         assert_eq!(
-            passwords.ask(&id("pg"), request("pg", true)).await,
+            passwords
+                .ask(&id("pg"), request("pg", Purpose::Session))
+                .await,
             Err(NO_PASSWORD.into())
         );
         assert_eq!(passwords.pending(), Vec::new());
@@ -280,9 +296,15 @@ mod tests {
 
     #[test]
     fn requests_serialize_for_the_frontend() {
-        let json = serde_json::to_value(request("pg", true)).unwrap();
+        let json = serde_json::to_value(PasswordRequest {
+            can_save: true,
+            ..request("pg", Purpose::Session)
+        })
+        .unwrap();
         assert_eq!(json["connectionId"], "pg");
         assert_eq!(json["requestId"], 0);
         assert_eq!(json["canSave"], true);
+        // Backend-only.
+        assert!(json.get("purpose").is_none());
     }
 }

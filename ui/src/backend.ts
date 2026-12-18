@@ -284,7 +284,10 @@ export type ConnectionDetails = {
 
 /** Mirrors `connections::PasswordChange`. */
 export type PasswordChange =
-  { action: "keep" } | { action: "set"; value: string } | { action: "clear" };
+  | { action: "keep" }
+  | { action: "set"; value: string }
+  | { action: "clear" }
+  | { action: "remember"; value: string };
 
 export const CONNECTIONS_CHANGED_EVENT = "connections-changed";
 

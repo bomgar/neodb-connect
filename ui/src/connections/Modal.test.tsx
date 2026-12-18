@@ -119,4 +119,42 @@ describe("Modal", () => {
     unmount();
     expect(document.activeElement).toBe(document.body);
   });
+
+  it("lets only the topmost of stacked modals handle keys", () => {
+    const outer = vi.fn();
+    const inner = vi.fn();
+    const { rerender } = render(
+      <>
+        <Modal title="Outer" onClose={outer}>
+          <input aria-label="Outer field" />
+        </Modal>
+        <Modal title="Inner" onClose={inner}>
+          <input aria-label="Inner field" />
+        </Modal>
+      </>,
+    );
+    // Re-rendering the outer one (new callback) does not move it on top.
+    const outerAgain = vi.fn();
+    rerender(
+      <>
+        <Modal title="Outer" onClose={outerAgain}>
+          <input aria-label="Outer field" />
+        </Modal>
+        <Modal title="Inner" onClose={inner}>
+          <input aria-label="Inner field" />
+        </Modal>
+      </>,
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(outer).not.toHaveBeenCalled();
+    expect(outerAgain).not.toHaveBeenCalled();
+    rerender(
+      <Modal title="Outer" onClose={outerAgain}>
+        <input aria-label="Outer field" />
+      </Modal>,
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(outerAgain).toHaveBeenCalledTimes(1);
+  });
 });

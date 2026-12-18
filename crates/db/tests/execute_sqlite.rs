@@ -2,7 +2,7 @@
 
 use querymoon_db::driver::{
     CellValues, ColumnKind, ConnectTarget, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, Outcome, Page,
-    ResultColumn, Session,
+    ResultColumn, Session, TransactionState,
 };
 use std::time::Duration;
 
@@ -206,6 +206,48 @@ async fn explicit_transactions_work() {
             .unwrap(),
     );
     assert_eq!(cells(&page.rows[0]), [Some("1200")]);
+}
+
+#[tokio::test]
+async fn transaction_state_comes_from_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let state = || async { session.transaction_state().await.unwrap() };
+    assert_eq!(state().await, TransactionState::Idle, "nothing ran yet");
+    session.commit().await.unwrap();
+    session.rollback().await.unwrap();
+    assert_eq!(state().await, TransactionState::Idle);
+
+    session.begin().await.unwrap();
+    assert_eq!(state().await, TransactionState::Active);
+    session.execute("delete from numbers", 10).await.unwrap();
+    session.rollback().await.unwrap();
+    assert_eq!(state().await, TransactionState::Idle);
+
+    // Opened by the SQL; an open result keeps its state and commit closes it.
+    session.execute("begin", 10).await.unwrap();
+    session
+        .execute("delete from numbers where n > 1000", 10)
+        .await
+        .unwrap();
+    let (_, page) = rows(session.execute("select n from numbers", 10).await.unwrap());
+    assert!(page.more);
+    assert_eq!(state().await, TransactionState::Active);
+    assert_eq!(
+        session.fetch(10).await.unwrap().rows.len(),
+        10,
+        "still open"
+    );
+    session.commit().await.unwrap();
+    assert_eq!(state().await, TransactionState::Idle);
+    assert!(session.fetch(10).await.is_err(), "closed by the commit");
+    let (_, page) = rows(
+        session
+            .execute("select count(*) from numbers", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(cells(&page.rows[0]), [Some("1000")]);
 }
 
 #[tokio::test]

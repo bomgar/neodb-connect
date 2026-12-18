@@ -65,17 +65,18 @@ pub fn run() {
     let editor = Arc::new(editor::Editor::default());
     let theme = Arc::new(theme::ThemeState::new(loaded.config.theme.clone()));
     let events: Arc<Mutex<Option<AppHandle>>> = Arc::default();
-    let closer = (
-        Arc::new(closing::CloseGuard::default()),
-        Arc::clone(&editor),
-    );
-    let window_closer = closer.clone();
     let (execution, language) = language_context(
         &connections,
         &documents,
         &loaded.config.results,
         Arc::clone(&events),
     );
+    let closer = (
+        Arc::new(closing::CloseGuard::default()),
+        Arc::clone(&editor),
+        Arc::clone(&execution),
+    );
+    let window_closer = closer.clone();
 
     tauri::Builder::default()
         .manage(workspace)
@@ -126,8 +127,13 @@ pub fn run() {
         .run(move |handle, event| on_run_event(handle, &event, &closer, runtime_path.as_deref()));
 }
 
-/// The close guard and the editor that saves before closing.
-type Closer = (Arc<closing::CloseGuard>, Arc<editor::Editor>);
+/// The close guard, the editor that saves before closing, and the execution
+/// whose open transactions are asked about first.
+type Closer = (
+    Arc<closing::CloseGuard>,
+    Arc<editor::Editor>,
+    Arc<execution::Execution>,
+);
 
 /// App lifecycle events: exit requests save first, exit removes the runtime dir.
 fn on_run_event(
@@ -154,13 +160,24 @@ fn on_run_event(
 }
 
 /// A window close or app exit request: true if it may proceed now; otherwise
+/// the frontend asks about open transactions (and requests the exit again), or
 /// Neovim saves first and the app exits afterwards (or stays open, showing in
 /// the editor what could not be saved).
-fn request_close(handle: &AppHandle, (guard, editor): &Closer) -> bool {
+fn request_close(handle: &AppHandle, (guard, editor, execution): &Closer) -> bool {
     let editor = Arc::clone(editor);
     let exit = handle.clone();
     let focus = handle.clone();
+    let open = execution.open_transactions();
     guard.on_request(
+        !open.is_empty(),
+        || {
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
+            if let Err(err) = handle.emit(execution::QUIT_TRANSACTIONS_EVENT, open.clone()) {
+                tracing::error!("cannot ask about open transactions: {err}");
+            }
+        },
         async move { editor.save_and_quit().await },
         move || exit.exit(0),
         move || {
@@ -206,6 +223,10 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::result_export,
         commands::export_cancel,
         commands::connection_set_default_schema,
+        commands::session_state,
+        commands::session_set_auto_commit,
+        commands::transaction_end,
+        commands::app_quit,
         commands::log_frontend
     ]
 }
@@ -296,7 +317,8 @@ fn language_context(
             results.page_size,
             results.idle_timeout(),
         )
-        .with_reveal(reveal_sink(events)),
+        .with_reveal(reveal_sink(Arc::clone(&events)))
+        .with_session_events(session_sink(events)),
     );
     // Weak: the execution holds the connections already.
     let dependant = Arc::downgrade(&execution);
@@ -323,6 +345,21 @@ fn query_event_sink(handle: Arc<Mutex<Option<AppHandle>>>) -> execution::EventSi
             && let Err(err) = handle.emit(execution::QUERY_EVENT, event)
         {
             tracing::error!("cannot publish a query event: {err}");
+        }
+    })
+}
+
+/// Forwards session state changes (auto-commit, transaction) to the webview.
+fn session_sink(handle: Arc<Mutex<Option<AppHandle>>>) -> execution::SessionSink {
+    Arc::new(move |state| {
+        let handle = handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(handle) = handle
+            && let Err(err) = handle.emit(execution::SESSION_STATE_EVENT, state)
+        {
+            tracing::error!("cannot publish a session state: {err}");
         }
     })
 }

@@ -26,7 +26,7 @@ result panel").
 |---|---|
 | `crates/app` (`querymoon`) | Tauri app: startup glue, Tauri commands (thin wrappers), editor lifecycle, connection manager, execution (runs, paging, cancel), exports, theme, settings, file watcher |
 | `crates/nvim` (`querymoon-nvim`) | Find and version-check Neovim, spawn it, UI session (nvim-rs), redraw parsing and grid model; the embedded Lua plugin in `runtime/` |
-| `crates/lsp` (`querymoon-lsp`) | In-process language server (tower-lsp-server): documents, connection binding, `querymoon.run`/`querymoon.cancel`, diagnostics, SQL analysis, completion/hover/definition; the app implements its `Executor` trait |
+| `crates/lsp` (`querymoon-lsp`) | In-process language server (tower-lsp-server): documents, connection binding, `querymoon.run`/`querymoon.cancel`/commit/rollback, diagnostics, SQL analysis, completion/hover/definition; the app implements its `Executor` trait |
 | `crates/db` (`querymoon-db`) | `connection.toml` schema, working-directory store, keychain secrets, drivers (PostgreSQL, SQLite), statement splitter, paged execution, checks, schema catalog, CSV/TSV/JSON Lines writers |
 | `ui/` | React frontend: editor canvas, connection tree and dialogs, result panel, theme as CSS variables. `ui/src/backend.ts` is the only place that calls Tauri commands |
 
@@ -134,6 +134,24 @@ connection's catalog, its open result and a remembered check failure.
 5. Progress is reported with `$/progress`; failures become diagnostics on the
    failed statement and are shown in the panel. Cancel is repeated until the run
    stops.
+
+## Transactions
+
+Per connection session (ADR 0027). The execution keeps auto-commit and the last
+known transaction state per connection and publishes them as `SessionState`
+(`session-state` event, `session_state` command) for the connection header
+above the editor (`ui/src/session/`). With auto-commit off a run first opens a
+transaction if the database reports none. After every run, every fetch that ends
+a result and every commit/rollback the state is read from the driver
+(`Session::transaction_state`: SQLite `is_autocommit()`, PostgreSQL a
+timestamp probe, `25P02` = failed). On PostgreSQL an open result inside a
+transaction is guarded by a savepoint, so closing it early does not fail the
+transaction. Commit/rollback come from the header (`transaction_end`) or Neovim
+(`querymoon.commit`, `querymoon.rollback`, `querymoon.toggleAutoCommit` LSP
+commands; `Executor::transaction`). Actions that end a session ask first
+through the frontend's `TransactionGuard` (React context); on quit the
+`CloseGuard` holds the request back and emits `quit-open-transactions`, and the
+frontend calls `app_quit` once the transactions are ended.
 
 ## Diagnostics and intelligence
 

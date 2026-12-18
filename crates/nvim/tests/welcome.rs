@@ -158,6 +158,7 @@ async fn welcome_page_replaces_the_blank_start_buffer() {
     assert!(text.contains("  <F5>    run the whole file\n"), "{text}");
     assert!(!text.contains("cancel the running SQL"), "{text}");
     assert!(text.contains(":QuerymoonRun"), "{text}");
+    assert!(text.contains(":QuerymoonCommit"), "{text}");
     assert!(text.contains("vim.g.querymoon_welcome = false"), "{text}");
     assert!(text.contains("README"), "{text}");
     assert_eq!(probe[7].as_bool(), Some(false), "the blank buffer is gone");
@@ -280,5 +281,14 @@ async fn running_outside_a_sql_file_says_why() {
         .await
         .unwrap();
     wait_for_not_a_sql_file(&session, 2).await;
+    // Transaction commands, too.
+    for (command, count) in [
+        ("QuerymoonCommit", 3),
+        ("QuerymoonRollback", 4),
+        ("QuerymoonAutoCommit", 5),
+    ] {
+        lua(&session, &format!("vim.cmd('{command}')")).await;
+        wait_for_not_a_sql_file(&session, count).await;
+    }
     session.kill().await;
 }

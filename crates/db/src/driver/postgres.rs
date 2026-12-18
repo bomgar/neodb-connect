@@ -2,7 +2,7 @@
 
 use super::pg_exec::PgExec;
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
-use super::{Column, DbError, Index, Relation, RelationKind};
+use super::{Column, DbError, Index, Relation, RelationKind, TransactionState};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -231,6 +231,26 @@ impl PgSession {
         match exec.as_mut() {
             Some(exec) => exec.execute(sql, page_size, values).await,
             None => Err(ExecError::new("no execution connection")),
+        }
+    }
+
+    /// The transaction state of the execution connection (idle when it is not
+    /// open: a lost connection lost its transaction).
+    pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {
+        match self.exec.lock().await.as_mut() {
+            Some(exec) if !exec.is_closed() => exec.transaction_state().await,
+            _ => Ok(TransactionState::Idle),
+        }
+    }
+
+    /// Runs a transaction statement (`begin`, `commit`, `rollback`) on the
+    /// execution connection, closing its open result first.
+    pub async fn transaction(&self, sql: &str) -> Result<(), DbError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
+        match exec.as_mut() {
+            Some(exec) => exec.batch(sql).await,
+            None => Err(DbError("no execution connection".into())),
         }
     }
 

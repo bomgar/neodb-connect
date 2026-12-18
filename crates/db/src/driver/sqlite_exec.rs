@@ -3,11 +3,11 @@
 //! A worker thread owns the execution connection. An open result keeps its
 //! statement on that thread between page requests; any other request closes it.
 
-use super::DbError;
 use super::result::{
     Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
     command_of, counts_rows,
 };
+use super::{DbError, TransactionState};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use std::path::PathBuf;
@@ -29,6 +29,21 @@ enum Request {
     },
     /// Closes the open result, if any (answered once the statement is gone).
     CloseResult { reply: Reply<()> },
+    /// Reports the transaction state (the open result stays open).
+    State { reply: Reply<TransactionState> },
+    /// Runs a transaction statement (`begin`, `commit`, `rollback`).
+    Transaction {
+        sql: &'static str,
+        reply: Reply<Result<(), DbError>>,
+    },
+}
+
+fn state_of(conn: &Connection) -> TransactionState {
+    if conn.is_autocommit() {
+        TransactionState::Idle
+    } else {
+        TransactionState::Active
+    }
 }
 
 /// Handle to the worker; dropping it ends the worker.
@@ -220,6 +235,9 @@ fn execute(
                     return None;
                 }
             }
+            Ok(Request::State { reply }) => {
+                let _ = reply.send(state_of(conn));
+            }
             Ok(other) => return Some(other),
             Err(_) => return None,
         }
@@ -252,6 +270,12 @@ fn serve(conn: &Connection, requests: &mpsc::Receiver<Request>) {
             }
             Request::CloseResult { reply } => {
                 let _ = reply.send(());
+            }
+            Request::State { reply } => {
+                let _ = reply.send(state_of(conn));
+            }
+            Request::Transaction { sql, reply } => {
+                let _ = reply.send(conn.execute_batch(sql).map_err(|e| DbError(e.to_string())));
             }
         }
     }
@@ -311,6 +335,23 @@ impl SqliteExec {
         let (reply, response) = oneshot::channel();
         self.requests
             .send(Request::Fetch { page_size, reply })
+            .map_err(|_| gone())?;
+        response.await.map_err(|_| gone())?
+    }
+
+    pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {
+        let (reply, response) = oneshot::channel();
+        self.requests
+            .send(Request::State { reply })
+            .map_err(|_| gone())?;
+        response.await.map_err(|_| gone())
+    }
+
+    /// Runs a transaction statement, closing the open result first.
+    pub async fn transaction(&self, sql: &'static str) -> Result<(), DbError> {
+        let (reply, response) = oneshot::channel();
+        self.requests
+            .send(Request::Transaction { sql, reply })
             .map_err(|_| gone())?;
         response.await.map_err(|_| gone())?
     }

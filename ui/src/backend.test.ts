@@ -10,11 +10,13 @@ import {
   deleteConnection,
   disconnectConnection,
   type EditorStatus,
+  endTransaction,
   fetchResultPage,
   type GridFrame,
   getActiveBuffer,
   getEditorStatus,
   getFontFallbacks,
+  getSessionState,
   getTheme,
   getWorkspaceInfo,
   listConnections,
@@ -24,17 +26,22 @@ import {
   onConnectionsChanged,
   onEditorStatus,
   onQueryEvent,
+  onQuitWithTransactions,
+  onSessionState,
   onTheme,
   onTreeReveal,
   openFile,
   type QueryEvent,
+  quitApp,
   type RevealTarget,
   refreshCatalog,
   resizeEditor,
   restartEditor,
+  type SessionState,
   saveConnection,
   sendEditorInput,
   sendEditorMouse,
+  setAutoCommit,
   type Theme,
   testConnection,
 } from "./backend";
@@ -252,5 +259,40 @@ describe("backend", () => {
     await emit("theme", theme);
     unlisten();
     expect(seen).toEqual([theme]);
+  });
+
+  it("reads and changes session states, follows them and quit requests", async () => {
+    const state: SessionState = {
+      connectionId: "pg",
+      label: "Local",
+      autoCommit: false,
+      transaction: "active",
+    };
+    const calls: unknown[] = [];
+    mockIPC(
+      (cmd, payload) => {
+        calls.push({ cmd, payload });
+        return cmd === "app_quit" ? undefined : state;
+      },
+      { shouldMockEvents: true },
+    );
+    await expect(getSessionState("pg")).resolves.toEqual(state);
+    await setAutoCommit("pg", false);
+    await endTransaction("pg", "rollback");
+    await quitApp();
+    expect(calls).toEqual([
+      { cmd: "session_state", payload: { connectionId: "pg" } },
+      { cmd: "session_set_auto_commit", payload: { connectionId: "pg", enabled: false } },
+      { cmd: "transaction_end", payload: { connectionId: "pg", end: "rollback" } },
+      { cmd: "app_quit", payload: {} },
+    ]);
+    const seen: unknown[] = [];
+    const unlistenState = await onSessionState((s) => seen.push(s));
+    const unlistenQuit = await onQuitWithTransactions((s) => seen.push(s));
+    await emit("session-state", state);
+    await emit("quit-open-transactions", [state]);
+    unlistenState();
+    unlistenQuit();
+    expect(seen).toEqual([state, [state]]);
   });
 });

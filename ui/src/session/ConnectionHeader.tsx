@@ -1,0 +1,101 @@
+import { useState } from "react";
+import type { SessionState, TransactionEnd } from "../backend";
+import { describeError } from "../errorForwarding";
+import { defaultSessionBackend, type SessionBackend, useSessionState } from "./useSessionState";
+
+/** Why a failed transaction offers no commit. */
+export const FAILED_HINT = "The transaction failed: roll it back (nothing can be committed)";
+
+function TransactionBadge({ state }: { state: SessionState }) {
+  switch (state.transaction) {
+    case "active":
+      return (
+        <span className="connection-header-badge" role="status">
+          Transaction open
+        </span>
+      );
+    case "failed":
+      return (
+        <span className="connection-header-badge failed" role="status" title={FAILED_HINT}>
+          Transaction failed
+        </span>
+      );
+    case "idle":
+      return null;
+  }
+}
+
+/**
+ * The strip above the editor (as in JetBrains IDEs): the current buffer's
+ * connection with its session controls. Nothing for buffers without one.
+ */
+export function ConnectionHeader({
+  connectionId,
+  backend = defaultSessionBackend,
+}: {
+  connectionId: string | null;
+  backend?: SessionBackend;
+}) {
+  const [state, apply] = useSessionState(connectionId, backend);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!connectionId || !state) {
+    return null;
+  }
+  const act = (action: () => Promise<SessionState>) => {
+    setBusy(true);
+    setError(null);
+    action()
+      .then(apply, (err: unknown) => setError(describeError(err)))
+      .finally(() => setBusy(false));
+  };
+  const end = (how: TransactionEnd) => act(() => backend.end(state.connectionId, how));
+  const idle = state.transaction === "idle";
+  return (
+    <div className="connection-header" role="toolbar" aria-label="Connection">
+      <span className="connection-header-name" title={`Connection ${state.connectionId}`}>
+        {state.label}
+      </span>
+      <span className="result-toolbar-separator" />
+      <label
+        title={
+          state.autoCommit
+            ? "Every statement commits on its own"
+            : "A run opens a transaction; it stays open until Commit or Rollback"
+        }
+      >
+        <input
+          type="checkbox"
+          checked={state.autoCommit}
+          disabled={busy}
+          onChange={(e) => act(() => backend.setAutoCommit(state.connectionId, e.target.checked))}
+        />{" "}
+        Auto-commit
+      </label>
+      <TransactionBadge state={state} />
+      <button
+        type="button"
+        className="result-toolbar-button"
+        disabled={busy || state.transaction !== "active"}
+        title={state.transaction === "failed" ? FAILED_HINT : "Commit the open transaction"}
+        onClick={() => end("commit")}
+      >
+        Commit
+      </button>
+      <button
+        type="button"
+        className="result-toolbar-button"
+        disabled={busy || idle}
+        title="Roll back the open transaction"
+        onClick={() => end("rollback")}
+      >
+        Rollback
+      </button>
+      {error && (
+        <span className="connection-header-error" role="alert" title={error}>
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}

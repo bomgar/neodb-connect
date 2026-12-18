@@ -6,8 +6,9 @@ use crate::analysis::tolerant::Tolerant;
 use crate::diagnostics::{DocumentDiagnostics, RunFailure, remap};
 use crate::documents::Documents;
 use crate::execute::{
-    CANCEL_COMMAND, CancelArgs, CheckUnavailable, Executor, PlannedStatement, RUN_COMMAND, RunArgs,
-    RunMode, RunOutcome, RunRequest, plan,
+    CANCEL_COMMAND, COMMIT_COMMAND, CheckUnavailable, DocumentArgs, Executor, PlannedStatement,
+    ROLLBACK_COMMAND, RUN_COMMAND, RunArgs, RunMode, RunOutcome, RunRequest,
+    TOGGLE_AUTO_COMMIT_COMMAND, TransactionAction, plan,
 };
 use crate::intelligence;
 use crate::position::Encoding;
@@ -453,6 +454,28 @@ impl Backend {
     }
 }
 
+impl Backend {
+    /// The connection of a command's document; tells the user when it has none.
+    async fn connection_of(
+        &self,
+        args: &DocumentArgs,
+    ) -> Option<querymoon_db::config::ConnectionId> {
+        let connection = self
+            .shared
+            .context
+            .documents
+            .get(&args.uri)
+            .and_then(|d| d.connection);
+        if connection.is_none() {
+            self.shared
+                .client
+                .show_message(MessageType::ERROR, NOT_BOUND)
+                .await;
+        }
+        connection
+    }
+}
+
 #[allow(clippy::unused_async_trait_impl)] // Handlers are async by protocol.
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
@@ -493,7 +516,15 @@ impl LanguageServer for Backend {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 definition_provider: Some(OneOf::Left(true)),
                 execute_command_provider: Some(ExecuteCommandOptions {
-                    commands: vec![RUN_COMMAND.to_owned(), CANCEL_COMMAND.to_owned()],
+                    commands: [
+                        RUN_COMMAND,
+                        CANCEL_COMMAND,
+                        COMMIT_COMMAND,
+                        ROLLBACK_COMMAND,
+                        TOGGLE_AUTO_COMMIT_COMMAND,
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
                     ..ExecuteCommandOptions::default()
                 }),
                 ..ServerCapabilities::default()
@@ -715,25 +746,27 @@ impl LanguageServer for Backend {
                 Ok(None)
             }
             CANCEL_COMMAND => {
-                let args: CancelArgs = single_argument(params)?;
-                match self
-                    .shared
-                    .context
-                    .documents
-                    .get(&args.uri)
-                    .and_then(|d| d.connection)
-                {
-                    Some(connection) => self.shared.context.executor.cancel(&connection).await,
-                    None => {
-                        self.shared
-                            .client
-                            .show_message(MessageType::ERROR, NOT_BOUND)
-                            .await;
-                    }
+                let args: DocumentArgs = single_argument(params)?;
+                if let Some(connection) = self.connection_of(&args).await {
+                    self.shared.context.executor.cancel(&connection).await;
                 }
                 Ok(None)
             }
-            other => Err(Error::invalid_params(format!("unknown command {other}"))),
+            command => {
+                let Some(action) = TransactionAction::of_command(command) else {
+                    return Err(Error::invalid_params(format!("unknown command {command}")));
+                };
+                let args: DocumentArgs = single_argument(params)?;
+                if let Some(connection) = self.connection_of(&args).await {
+                    let executor = &self.shared.context.executor;
+                    let (kind, message) = match executor.transaction(&connection, action).await {
+                        Ok(message) => (MessageType::INFO, message),
+                        Err(message) => (MessageType::ERROR, message),
+                    };
+                    self.shared.client.show_message(kind, message).await;
+                }
+                Ok(None)
+            }
         }
     }
 }

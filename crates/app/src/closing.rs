@@ -1,5 +1,6 @@
-//! Closing the app without losing edits: a close or quit request first lets
-//! Neovim save its modified buffers and quit (decision record 0024).
+//! Closing the app without losing edits: a close or quit request first asks
+//! about open transactions (decision record 0027), then lets Neovim save its
+//! modified buffers and quit (decision record 0024).
 
 use querymoon_nvim::session::QuitOutcome;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,6 +25,9 @@ pub enum CloseStep {
     Save,
     /// Prevent it; saving is already in progress.
     Wait,
+    /// Prevent it and ask what to do with the open transactions; the frontend
+    /// ends them and requests the exit again.
+    Ask,
 }
 
 /// Turns window close and app exit requests into "save, then close".
@@ -34,9 +38,10 @@ pub struct CloseGuard {
 
 impl CloseGuard {
     /// Decides about a close or exit request.
-    pub fn request(&self) -> CloseStep {
+    pub fn request(&self, transactions_open: bool) -> CloseStep {
         let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
         match *phase {
+            Phase::Open if transactions_open => CloseStep::Ask,
             Phase::Open => {
                 *phase = Phase::Saving;
                 CloseStep::Save
@@ -66,10 +71,13 @@ impl CloseGuard {
     }
 
     /// Handles a close or exit request: returns true if it may proceed now.
-    /// Otherwise the caller prevents it; if saving starts, `save` runs in the
-    /// background and then `close` (when the app may close) or `stay`.
+    /// Otherwise the caller prevents it; with open transactions `ask` runs; if
+    /// saving starts, `save` runs in the background and then `close` (when the
+    /// app may close) or `stay`.
     pub fn on_request<F>(
         self: &Arc<Self>,
+        transactions_open: bool,
+        ask: impl FnOnce(),
         save: F,
         close: impl FnOnce() + Send + 'static,
         stay: impl FnOnce() + Send + 'static,
@@ -77,9 +85,13 @@ impl CloseGuard {
     where
         F: Future<Output = QuitOutcome> + Send + 'static,
     {
-        match self.request() {
+        match self.request(transactions_open) {
             CloseStep::Allow => true,
             CloseStep::Wait => false,
+            CloseStep::Ask => {
+                ask();
+                false
+            }
             CloseStep::Save => {
                 let guard = Arc::clone(self);
                 tauri::async_runtime::spawn(async move {
@@ -113,26 +125,26 @@ mod tests {
     #[test]
     fn requests_wait_while_saving_and_pass_once_closing() {
         let guard = CloseGuard::default();
-        assert_eq!(guard.request(), CloseStep::Save);
-        assert_eq!(guard.request(), CloseStep::Wait);
+        assert_eq!(guard.request(false), CloseStep::Save);
+        assert_eq!(guard.request(false), CloseStep::Wait);
         assert!(guard.finish(&QuitOutcome::Quit(ExitInfo {
             code: Some(0),
             signal: None
         })));
-        assert_eq!(guard.request(), CloseStep::Allow);
-        assert_eq!(guard.request(), CloseStep::Allow);
+        assert_eq!(guard.request(false), CloseStep::Allow);
+        assert_eq!(guard.request(false), CloseStep::Allow);
     }
 
     #[test]
     fn a_refused_save_keeps_the_app_open_and_allows_trying_again() {
         let guard = CloseGuard::default();
-        assert_eq!(guard.request(), CloseStep::Save);
+        assert_eq!(guard.request(false), CloseStep::Save);
         assert!(!guard.finish(&unsaved()));
-        assert_eq!(guard.request(), CloseStep::Save);
+        assert_eq!(guard.request(false), CloseStep::Save);
         assert!(!guard.finish(&QuitOutcome::Prompt));
-        assert_eq!(guard.request(), CloseStep::Save);
+        assert_eq!(guard.request(false), CloseStep::Save);
         assert!(guard.finish(&QuitOutcome::NoAnswer("timeout".into())));
-        assert_eq!(guard.request(), CloseStep::Allow);
+        assert_eq!(guard.request(false), CloseStep::Allow);
     }
 
     async fn run(outcome: QuitOutcome) -> (bool, &'static str) {
@@ -143,6 +155,8 @@ mod tests {
         let saves = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&saves);
         let allowed = guard.on_request(
+            false,
+            || panic!("asked"),
             async move {
                 counter.fetch_add(1, Ordering::SeqCst);
                 outcome
@@ -175,6 +189,8 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         let (release, gate) = oneshot::channel::<()>();
         assert!(!guard.on_request(
+            false,
+            || {},
             async {
                 let _ = gate.await;
                 QuitOutcome::NotRunning
@@ -185,9 +201,39 @@ mod tests {
             || {}
         ));
         // A second request while saving is prevented without saving again.
-        assert!(!guard.on_request(async { panic!("saved twice") }, || {}, || {}));
+        assert!(!guard.on_request(
+            true,
+            || panic!("asked while saving"),
+            async { panic!("saved twice") },
+            || {},
+            || {}
+        ));
         release.send(()).unwrap();
         rx.await.unwrap();
-        assert!(guard.on_request(async { panic!("saved again") }, || {}, || {}));
+        assert!(guard.on_request(
+            true,
+            || panic!("asked after saving"),
+            async { panic!("saved again") },
+            || {},
+            || {}
+        ));
+    }
+
+    #[test]
+    fn open_transactions_are_asked_about_before_saving() {
+        let guard = Arc::new(CloseGuard::default());
+        assert_eq!(guard.request(true), CloseStep::Ask);
+        assert_eq!(guard.request(true), CloseStep::Ask, "asked again");
+        let mut asked = false;
+        assert!(!guard.on_request(
+            true,
+            || asked = true,
+            async { panic!("saved with open transactions") },
+            || {},
+            || {}
+        ));
+        assert!(asked);
+        // Once they are ended, the next request saves.
+        assert_eq!(guard.request(false), CloseStep::Save);
     }
 }

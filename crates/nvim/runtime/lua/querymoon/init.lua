@@ -18,7 +18,8 @@ local state = {
   working_dir = nil,
   channel = nil,
   -- Buffer-local mappings in SQL buffers, from the app's config.toml:
-  -- action ("statement", "selection", "file", "cancel") -> keys.
+  -- action ("statement", "selection", "file", "cancel", "commit", "rollback",
+  -- "auto_commit") -> keys.
   keymaps = {},
   -- Set on the first attach (start screen handling happens once).
   attached = false,
@@ -30,6 +31,9 @@ local actions = {
   selection = { mode = "x", plug = "<Plug>(querymoon-run-selection)", desc = "Run selected SQL" },
   file = { mode = "n", plug = "<Plug>(querymoon-run-file)", desc = "Run SQL file" },
   cancel = { mode = "n", plug = "<Plug>(querymoon-cancel)", desc = "Cancel running SQL" },
+  commit = { mode = "n", plug = "<Plug>(querymoon-commit)", desc = "Commit the transaction" },
+  rollback = { mode = "n", plug = "<Plug>(querymoon-rollback)", desc = "Roll back the transaction" },
+  auto_commit = { mode = "n", plug = "<Plug>(querymoon-auto-commit)", desc = "Toggle auto-commit" },
 }
 
 --- User configuration; may be called before or after the app attaches.
@@ -181,18 +185,38 @@ function M.run(mode)
   client:request("workspace/executeCommand", { command = "querymoon.run", arguments = { args } }, nil, buf)
 end
 
---- Cancels the SQL running for the current buffer's connection.
-function M.cancel()
+--- Sends a command about the current buffer's connection to the server.
+local function connection_command(command)
   local buf = vim.api.nvim_get_current_buf()
   local client = client_for(buf)
   if client then
     client:request(
       "workspace/executeCommand",
-      { command = "querymoon.cancel", arguments = { { uri = vim.uri_from_bufnr(buf) } } },
+      { command = command, arguments = { { uri = vim.uri_from_bufnr(buf) } } },
       nil,
       buf
     )
   end
+end
+
+--- Cancels the SQL running for the current buffer's connection.
+function M.cancel()
+  connection_command("querymoon.cancel")
+end
+
+--- Commits the transaction of the current buffer's connection.
+function M.commit()
+  connection_command("querymoon.commit")
+end
+
+--- Rolls back the transaction of the current buffer's connection.
+function M.rollback()
+  connection_command("querymoon.rollback")
+end
+
+--- Switches auto-commit of the current buffer's connection on or off.
+function M.toggle_auto_commit()
+  connection_command("querymoon.toggleAutoCommit")
 end
 
 --- Defines the <Plug> mappings and user commands (global, idempotent).
@@ -208,6 +232,9 @@ local function define_commands()
     M.run("file")
   end, { desc = actions.file.desc })
   vim.keymap.set("n", actions.cancel.plug, M.cancel, { desc = actions.cancel.desc })
+  vim.keymap.set("n", actions.commit.plug, M.commit, { desc = actions.commit.desc })
+  vim.keymap.set("n", actions.rollback.plug, M.rollback, { desc = actions.rollback.desc })
+  vim.keymap.set("n", actions.auto_commit.plug, M.toggle_auto_commit, { desc = actions.auto_commit.desc })
 
   vim.api.nvim_create_user_command("QuerymoonRun", function(cmd)
     if cmd.range > 0 then
@@ -220,6 +247,17 @@ local function define_commands()
     M.run("file")
   end, { desc = "Run the whole SQL file" })
   vim.api.nvim_create_user_command("QuerymoonCancel", M.cancel, { desc = "Cancel the running SQL" })
+  vim.api.nvim_create_user_command("QuerymoonCommit", M.commit, { desc = "Commit the connection's transaction" })
+  vim.api.nvim_create_user_command(
+    "QuerymoonRollback",
+    M.rollback,
+    { desc = "Roll back the connection's transaction" }
+  )
+  vim.api.nvim_create_user_command(
+    "QuerymoonAutoCommit",
+    M.toggle_auto_commit,
+    { desc = "Switch auto-commit of the connection on or off" }
+  )
 end
 
 --- Sets the configured buffer-local mappings in a SQL buffer.
@@ -293,6 +331,9 @@ local welcome_actions = {
   { "selection", "run the selection (visual mode)" },
   { "file", "run the whole file" },
   { "cancel", "cancel the running SQL" },
+  { "commit", "commit the transaction" },
+  { "rollback", "roll back the transaction" },
+  { "auto_commit", "switch auto-commit on or off" },
 }
 
 --- The welcome page: lines and highlights ({ group, line, start col, end col }).
@@ -328,6 +369,7 @@ function M._welcome_lines()
     add(("  %-" .. width .. "s  %s"):format(row[1], row[2]), "Special", 2, 2 + #row[1])
   end
   add("  :QuerymoonRun  :QuerymoonRunFile  :QuerymoonCancel", "Special", 2)
+  add("  :QuerymoonCommit  :QuerymoonRollback  :QuerymoonAutoCommit", "Special", 2)
   add("")
   if state.working_dir then
     add("Working directory: " .. vim.fn.fnamemodify(state.working_dir, ":~"), "Comment")

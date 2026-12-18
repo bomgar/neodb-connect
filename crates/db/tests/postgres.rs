@@ -6,8 +6,9 @@
 
 use querymoon_db::config::{PasswordSource, PostgresConfig, SslMode};
 use querymoon_db::driver::{
-    CellValues, Column, ColumnKind, ConnectTarget, Index, MAX_CELL_CHARS, MAX_MODIFYING_ROWS,
-    Outcome, Page, Relation, RelationKind, ResultColumn, Session, test_connection,
+    CellValues, Column, ColumnKind, ConnectTarget, FAILED_TRANSACTION, Index, MAX_CELL_CHARS,
+    MAX_MODIFYING_ROWS, Outcome, Page, Relation, RelationKind, ResultColumn, Session,
+    TransactionState, test_connection,
 };
 use std::str::FromStr;
 use std::time::Duration;
@@ -754,4 +755,133 @@ fn search_path_statements_quote_the_schema() {
     );
     assert_eq!(search_path_sql(Some("public")), "set search_path to public");
     assert_eq!(search_path_sql(None), "set search_path to default");
+}
+
+#[tokio::test]
+async fn transaction_state_comes_from_the_server() {
+    let session = require_session!();
+    // Before anything ran there is no execution connection, so no transaction.
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Idle
+    );
+    let table = format!("querymoon_tx_{}", std::process::id());
+    session
+        .execute(&format!("create temp table {table} (x int)"), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Idle
+    );
+    // Committing or rolling back without a transaction does nothing.
+    session.commit().await.unwrap();
+    session.rollback().await.unwrap();
+
+    session.begin().await.unwrap();
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Active
+    );
+    session
+        .execute(&format!("insert into {table} values (1)"), 10)
+        .await
+        .unwrap();
+    session.commit().await.unwrap();
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Idle
+    );
+
+    // Opened by the SQL itself, failed by an error: commit is refused.
+    session.execute("begin", 10).await.unwrap();
+    session
+        .execute(&format!("insert into {table} values (2)"), 10)
+        .await
+        .unwrap();
+    assert!(session.execute("select 1/0", 10).await.is_err());
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Failed
+    );
+    let refused = session.commit().await.unwrap_err();
+    assert_eq!(refused.0, FAILED_TRANSACTION);
+    session.rollback().await.unwrap();
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Idle
+    );
+    let (_, page) = rows(
+        session
+            .execute(&format!("select count(*) from {table}"), 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        cells(&page.rows[0]),
+        [Some("1")],
+        "the failed insert is gone"
+    );
+}
+
+#[tokio::test]
+async fn closing_an_open_result_keeps_the_transaction() {
+    let session = require_session!();
+    let table = format!("querymoon_tx_open_{}", std::process::id());
+    let big = "select n from generate_series(1, 100000) n";
+    session
+        .execute(&format!("create temp table {table} (x int)"), 10)
+        .await
+        .unwrap();
+    session.begin().await.unwrap();
+    session
+        .execute(&format!("insert into {table} values (1)"), 10)
+        .await
+        .unwrap();
+    let (_, page) = rows(session.execute(big, 10).await.unwrap());
+    assert!(page.more);
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Active,
+        "known while the result is open"
+    );
+    // The next statement cancels the open query; the transaction survives.
+    session
+        .execute(&format!("insert into {table} values (2)"), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Active
+    );
+    // Read to the end, a result inside the transaction leaves it as it was.
+    let (_, page) = rows(
+        session
+            .execute("select n from generate_series(1, 15) n", 10)
+            .await
+            .unwrap(),
+    );
+    assert!(page.more);
+    assert!(!session.fetch(10).await.unwrap().more);
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Active
+    );
+    // Commit closes an open result first.
+    rows(session.execute(big, 10).await.unwrap());
+    session.commit().await.unwrap();
+    let (_, page) = rows(
+        session
+            .execute(&format!("select count(*) from {table}"), 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(cells(&page.rows[0]), [Some("2")]);
+    // Outside a transaction an open result needs no savepoint.
+    rows(session.execute(big, 10).await.unwrap());
+    session.close_result().await;
+    assert_eq!(
+        session.transaction_state().await.unwrap(),
+        TransactionState::Idle
+    );
 }

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { fakeSessionBackend } from "../test/sessionBackend";
 import { EditorPane } from "./EditorPane";
 
 describe("EditorPane", () => {
@@ -38,6 +39,27 @@ describe("EditorPane", () => {
     expect(
       screen.getByText("Neovim 0.13.0 · /usr/bin/nvim · g:querymoon = true"),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText("Editor input")).toBeInTheDocument();
+  });
+
+  it("shows the connection header above the grid for a buffer with a connection", async () => {
+    const backend = {
+      attach: () => new Promise<void>(() => {}),
+      input: () => Promise.resolve(),
+      resize: () => Promise.resolve(),
+      mouse: () => Promise.resolve(),
+      fontFallbacks: () => Promise.resolve([]),
+    };
+    render(
+      <EditorPane
+        backend={backend}
+        sessionBackend={fakeSessionBackend().backend}
+        active={{ path: "/w/connections/pg/sql/a.sql", connectionId: "pg" }}
+        status={{ state: "ready", version: "0.13.0", nvimPath: "n", cwd: "c", querymoonFlag: true }}
+      />,
+    );
+    const header = await screen.findByRole("toolbar", { name: "Connection" });
+    expect(header).toHaveTextContent("Local PG");
     expect(screen.getByLabelText("Editor input")).toBeInTheDocument();
   });
 

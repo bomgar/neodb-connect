@@ -62,8 +62,15 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
   connection's `sql/` folder) says why and what to do instead.
 - Results belong to the buffer that ran them; large results are paged and load
   on scroll; cancel from Neovim or the panel.
-- Autocommit; explicit transactions work because each buffer's connection keeps
-  its session.
+- Transactions per connection: a connection's buffers share one session, so they
+  share one transaction. The connection header above the editor shows the
+  current buffer's connection with an Auto-commit toggle (on by default, per
+  session), a "Transaction open" / "Transaction failed" indicator and Commit /
+  Rollback buttons; the same from Neovim (commands and keymaps). With
+  auto-commit off a run opens a transaction that stays open until Commit or
+  Rollback. The state comes from the database. Disconnecting, saving or deleting
+  the connection, or quitting with an open transaction asks to commit, roll back
+  or cancel.
 
 ### Diagnostics and intelligence
 - Errors and warnings while typing, checked by the database without running.

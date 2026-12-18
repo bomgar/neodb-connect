@@ -4,6 +4,7 @@ use querymoon_db::config::ConnectionId;
 use querymoon_db::split::Dialect;
 use querymoon_lsp::execute::{
     BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest, Severity,
+    TransactionAction,
 };
 use querymoon_lsp::{Context, Documents};
 use serde_json::{Value, json};
@@ -160,6 +161,8 @@ struct FakeExecutor {
     finished_checks: std::sync::atomic::AtomicUsize,
     /// `missing` exists (as if created by a run).
     created: std::sync::atomic::AtomicBool,
+    /// Transaction actions: (connection, action).
+    transactions: Mutex<Vec<(String, TransactionAction)>>,
 }
 
 fn test_catalog() -> querymoon_db::driver::catalog::Catalog {
@@ -222,6 +225,24 @@ impl Executor for FakeExecutor {
             .push(connection.as_str().to_owned());
         self.cancel.notify_one();
         Box::pin(async {})
+    }
+
+    /// Rollback fails; the rest succeed.
+    fn transaction(
+        &self,
+        connection: &ConnectionId,
+        action: TransactionAction,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        self.transactions
+            .lock()
+            .unwrap()
+            .push((connection.as_str().to_owned(), action));
+        Box::pin(async move {
+            match action {
+                TransactionAction::Rollback => Err("rollback failed".to_owned()),
+                other => Ok(format!("{other:?} done")),
+            }
+        })
     }
 
     fn catalog(
@@ -359,7 +380,13 @@ async fn initialize_reports_capabilities() {
     assert_eq!(result["capabilities"]["definitionProvider"], true);
     assert_eq!(
         result["capabilities"]["executeCommandProvider"]["commands"],
-        json!(["querymoon.run", "querymoon.cancel"])
+        json!([
+            "querymoon.run",
+            "querymoon.cancel",
+            "querymoon.commit",
+            "querymoon.rollback",
+            "querymoon.toggleAutoCommit"
+        ])
     );
     assert_eq!(client.request("shutdown", Value::Null).await, Value::Null);
 }
@@ -720,6 +747,19 @@ async fn unbound_files_cannot_run() {
             .unwrap()
             .contains("belongs to no connection")
     );
+    client
+        .request(
+            "workspace/executeCommand",
+            json!({"command": "querymoon.commit", "arguments": [{"uri": uri}]}),
+        )
+        .await;
+    let message = client.expect("window/showMessage").await;
+    assert!(
+        message["message"]
+            .as_str()
+            .unwrap()
+            .contains("belongs to no connection")
+    );
 }
 
 #[tokio::test]
@@ -747,6 +787,46 @@ async fn cancels_a_running_query() {
         let progress = f.client.expect("$/progress").await;
         if progress["value"]["kind"] == "end" {
             assert_eq!(progress["value"]["message"], "cancelled");
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn transaction_commands_act_on_the_connection_and_report() {
+    let mut f = fixture("pg", SQL).await;
+    for (command, kind, text) in [
+        ("querymoon.commit", 3, "Commit done"),
+        ("querymoon.toggleAutoCommit", 3, "ToggleAutoCommit done"),
+        ("querymoon.rollback", 1, "rollback failed"),
+    ] {
+        f.client
+            .request(
+                "workspace/executeCommand",
+                json!({"command": command, "arguments": [{"uri": f.uri}]}),
+            )
+            .await;
+        let message = f.client.expect("window/showMessage").await;
+        assert_eq!(message["type"], kind, "{message}");
+        assert_eq!(message["message"], text);
+    }
+    assert_eq!(
+        *f.executor.transactions.lock().unwrap(),
+        [
+            ("pg".to_owned(), TransactionAction::Commit),
+            ("pg".to_owned(), TransactionAction::ToggleAutoCommit),
+            ("pg".to_owned(), TransactionAction::Rollback),
+        ]
+    );
+    // Unknown commands are refused.
+    let id = 999;
+    f.client
+        .send(json!({"jsonrpc": "2.0", "id": id, "method": "workspace/executeCommand", "params": {"command": "querymoon.nope", "arguments": [{"uri": f.uri}]}}))
+        .await;
+    loop {
+        let message = f.client.next().await;
+        if message["id"] == id {
+            assert!(message.get("error").is_some(), "{message}");
             break;
         }
     }

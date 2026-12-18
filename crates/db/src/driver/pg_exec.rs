@@ -6,17 +6,21 @@
 //! the socket while a result's rows are not consumed, so an open result costs no
 //! memory beyond the current page, but keeps its query running until it is read to
 //! the end, cancelled, or replaced by the next statement.
+//!
+//! Inside a transaction block, a result left open is guarded by a savepoint:
+//! closing it early cancels its query, which would fail the whole transaction;
+//! rolling back to the savepoint undoes only the cancelled read.
 
-use super::DbError;
 use super::postgres::describe;
 use super::result::{
     Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
     command_of, counts_rows,
 };
+use super::{DbError, TransactionState};
 use crate::split::{Dialect, modifies_data};
 use futures_util::StreamExt;
 use std::pin::Pin;
-use tokio_postgres::error::ErrorPosition;
+use tokio_postgres::error::{ErrorPosition, SqlState};
 use tokio_postgres::types::{Kind, Type};
 use tokio_postgres::{CancelToken, Client, SimpleQueryMessage, SimpleQueryRow, SimpleQueryStream};
 
@@ -80,11 +84,27 @@ struct OpenResult {
     pending: Option<Vec<Cell>>,
 }
 
+/// Savepoint that guards an open result inside a transaction block.
+const RESULT_SAVEPOINT: &str = "querymoon_open_result";
+
+/// Asks whether the session is inside a transaction block. During the first
+/// command of a transaction, `transaction_timestamp()` equals
+/// `statement_timestamp()` (documented); a later command of an explicit block
+/// sees an earlier transaction start. A failed block refuses every command with
+/// `25P02`. (`tokio-postgres` does not expose the protocol's transaction status;
+/// decision record 0027.)
+const STATE_PROBE: &str = "select transaction_timestamp() <> statement_timestamp()";
+
 /// The execution connection of a PostgreSQL session.
 pub struct PgExec {
     client: Client,
     connection: tokio::task::JoinHandle<()>,
     open: Option<OpenResult>,
+    /// The transaction state when the open result started: a query that only
+    /// reads does not change it, and the probe cannot run while a result is open.
+    open_state: TransactionState,
+    /// The open result is guarded by [`RESULT_SAVEPOINT`].
+    savepoint: bool,
 }
 
 fn cells(row: &SimpleQueryRow, kinds: &[ColumnKind], values: CellValues) -> Vec<Cell> {
@@ -108,6 +128,51 @@ impl PgExec {
             client,
             connection,
             open: None,
+            open_state: TransactionState::Idle,
+            savepoint: false,
+        }
+    }
+
+    /// The transaction state of the connection: probed on the server, or as it
+    /// was when the open result started.
+    pub async fn transaction_state(&mut self) -> Result<TransactionState, DbError> {
+        if self.open.is_some() {
+            return Ok(self.open_state);
+        }
+        self.probe().await
+    }
+
+    async fn probe(&self) -> Result<TransactionState, DbError> {
+        match self.client.simple_query(STATE_PROBE).await {
+            Ok(messages) => {
+                let in_block = messages
+                    .iter()
+                    .any(|m| matches!(m, SimpleQueryMessage::Row(row) if row.get(0) == Some("t")));
+                Ok(if in_block {
+                    TransactionState::Active
+                } else {
+                    TransactionState::Idle
+                })
+            }
+            Err(err) if err.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) => {
+                Ok(TransactionState::Failed)
+            }
+            Err(err) => Err(describe(&err)),
+        }
+    }
+
+    /// Releases the savepoint of the open result that just ended; if its query
+    /// was cancelled (the block failed), rolls back to it first.
+    async fn end_savepoint(&mut self) {
+        if !std::mem::take(&mut self.savepoint) {
+            return;
+        }
+        let release = format!("release savepoint {RESULT_SAVEPOINT}");
+        if self.client.batch_execute(&release).await.is_err() {
+            let restore = format!("rollback to savepoint {RESULT_SAVEPOINT}; {release}");
+            if let Err(err) = self.client.batch_execute(&restore).await {
+                tracing::warn!("restoring the transaction after closing a result failed: {err}");
+            }
         }
     }
 
@@ -127,6 +192,7 @@ impl PgExec {
         };
         cancel(&self.client.cancel_token()).await;
         while open.stream.next().await.is_some() {}
+        self.end_savepoint().await;
     }
 
     /// Executes one statement and returns its outcome with the first page.
@@ -147,6 +213,40 @@ impl PgExec {
                 .collect(),
             Err(err) => return Err(exec_error(&err, sql)),
         };
+        let modifies = modifies_data(sql, Dialect::Postgres);
+        // A result that may stay open inside a transaction block gets a savepoint,
+        // so closing it early does not fail the transaction.
+        let guarded = if types.is_empty() || modifies {
+            false
+        } else {
+            self.open_state = self.probe().await.map_err(ExecError::from)?;
+            if self.open_state == TransactionState::Active {
+                self.client
+                    .batch_execute(&format!("savepoint {RESULT_SAVEPOINT}"))
+                    .await
+                    .map_err(|e| exec_error(&e, sql))?;
+            }
+            self.open_state == TransactionState::Active
+        };
+        let result = self.run(sql, &types, page_size, values, modifies).await;
+        // A statement that failed fails the transaction block, as in psql; one
+        // that ended releases its savepoint at once.
+        self.savepoint = guarded && result.is_ok();
+        if self.open.is_none() {
+            self.end_savepoint().await;
+        }
+        result
+    }
+
+    /// Runs a prepared statement over the simple protocol.
+    async fn run(
+        &mut self,
+        sql: &str,
+        types: &[Type],
+        page_size: usize,
+        values: CellValues,
+        modifies: bool,
+    ) -> Result<Outcome, ExecError> {
         let stream = self
             .client
             .simple_query_raw(sql)
@@ -176,7 +276,7 @@ impl PgExec {
                     };
                     // A data-modifying statement is not left open: until it ends,
                     // autocommit would not commit it and its locks would stay held.
-                    let page = if modifies_data(sql, Dialect::Postgres) {
+                    let page = if modifies {
                         Self::read_to_end(&mut open, sql).await?
                     } else {
                         Self::read_page(&mut open, page_size)
@@ -263,11 +363,14 @@ impl PgExec {
                 "this result is closed; run the statement again to see more rows".into(),
             ));
         };
-        let page = Self::read_page(&mut open, page_size).await?;
-        if page.more {
-            self.open = Some(open);
+        let page = Self::read_page(&mut open, page_size).await;
+        match &page {
+            Ok(p) if p.more => self.open = Some(open),
+            Ok(_) => self.end_savepoint().await,
+            // A real error fails the transaction block, as it would in psql.
+            Err(_) => self.savepoint = false,
         }
-        Ok(page)
+        page
     }
 
     /// Runs a statement without a result (e.g. `SET`), closing the open result.

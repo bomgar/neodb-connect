@@ -2,6 +2,8 @@ import { useState } from "react";
 import { type ActiveBuffer, type EditorStatus, restartEditor } from "../backend";
 import { describeError } from "../errorForwarding";
 import { Pane } from "../layout/Pane";
+import { ConnectionHeader } from "../session/ConnectionHeader";
+import type { SessionBackend } from "../session/useSessionState";
 import { type EditorBackend, EditorCanvas } from "./EditorCanvas";
 
 function readyDetail(
@@ -60,12 +62,15 @@ export function EditorPane({
   status,
   active,
   backend,
+  sessionBackend,
   onRestart = restartEditor,
 }: {
   status: EditorStatus;
   /** The buffer shown in Neovim, to display its connection. */
   active?: ActiveBuffer;
   backend?: EditorBackend;
+  /** Session states for the connection header above the editor. */
+  sessionBackend?: SessionBackend;
   onRestart?: () => Promise<void>;
 }) {
   return (
@@ -92,7 +97,14 @@ export function EditorPane({
           onRestart={onRestart}
         />
       )}
-      {status.state === "ready" && <EditorCanvas backend={backend} />}
+      {status.state === "ready" && (
+        <div className="editor-stack">
+          <ConnectionHeader connectionId={active?.connectionId ?? null} backend={sessionBackend} />
+          <div className="editor-stack-body">
+            <EditorCanvas backend={backend} />
+          </div>
+        </div>
+      )}
     </Pane>
   );
 }

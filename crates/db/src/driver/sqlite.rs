@@ -2,7 +2,7 @@
 
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
 use super::sqlite_exec::SqliteExec;
-use super::{Column, DbError, Index, Relation, RelationKind};
+use super::{Column, DbError, Index, Relation, RelationKind, TransactionState};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -355,6 +355,24 @@ impl SqliteSession {
         match exec.as_ref() {
             Some(exec) => exec.execute(sql, page_size, values).await,
             None => Err(ExecError::new("no execution connection")),
+        }
+    }
+
+    /// The transaction state of the execution connection (idle before it opened).
+    pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {
+        match self.exec.lock().await.as_ref() {
+            Some(exec) => exec.transaction_state().await,
+            None => Ok(TransactionState::Idle),
+        }
+    }
+
+    /// Runs a transaction statement on the execution connection.
+    pub async fn transaction(&self, sql: &'static str) -> Result<(), DbError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
+        match exec.as_ref() {
+            Some(exec) => exec.transaction(sql).await,
+            None => Err(DbError("no execution connection".into())),
         }
     }
 

@@ -5,7 +5,7 @@ use crate::connections::{
     ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordChange, TreeNode,
 };
 use crate::editor::{ActiveBuffer, Editor, EditorStatus, MouseInput};
-use crate::execution::Execution;
+use crate::execution::{Execution, SessionState, TransactionEnd};
 use crate::fonts::IconFonts;
 use crate::workspace::WorkspaceInfo;
 use querymoon_db::config::{ConnectionConfig, ConnectionId};
@@ -410,6 +410,62 @@ pub async fn query_cancel(
     let id = ConnectionId::new(&connection_id)?;
     execution.cancel_connection(&id).await;
     Ok(())
+}
+
+/// The session state of a connection (auto-commit, transaction) for the
+/// connection header; does not connect.
+///
+/// # Errors
+///
+/// Invalid id.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn session_state(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+) -> Result<SessionState, String> {
+    let id = ConnectionId::new(&connection_id)?;
+    Ok(execution.session_state(&id))
+}
+
+/// Switches auto-commit of a connection's session.
+///
+/// # Errors
+///
+/// Invalid id.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn session_set_auto_commit(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+    enabled: bool,
+) -> Result<SessionState, String> {
+    let id = ConnectionId::new(&connection_id)?;
+    Ok(execution.set_auto_commit(&id, enabled))
+}
+
+/// Commits or rolls back the transaction of a connection's session.
+///
+/// # Errors
+///
+/// Invalid id, a running query, a failed transaction (commit), or the
+/// database refused.
+#[tauri::command]
+pub async fn transaction_end(
+    execution: tauri::State<'_, Arc<Execution>>,
+    connection_id: String,
+    end: TransactionEnd,
+) -> Result<SessionState, String> {
+    let id = ConnectionId::new(&connection_id)?;
+    execution.end_transaction(&id, end).await
+}
+
+/// Quits the app (after the frontend dealt with open transactions); goes
+/// through the usual close flow, so Neovim saves first.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes the handle by value.
+pub fn app_quit(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 /// Forgets a connection's schema catalog so completion and hover reload it.

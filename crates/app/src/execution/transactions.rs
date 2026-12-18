@@ -1,0 +1,227 @@
+//! Transactions of a connection's session (decision record 0027): auto-commit
+//! per session, the transaction state as the database reports it, commit and
+//! rollback. Every change is published as a [`SessionState`] for the
+//! connection header above the editor.
+
+use super::{Execution, Running, lock};
+use querymoon_db::config::ConnectionId;
+use querymoon_db::driver::{Session, TransactionState};
+use querymoon_lsp::execute::{BoxFuture, TransactionAction};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+/// What the connection header shows about a connection's session. Grows with
+/// what the header needs (e.g. the active database, #11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionState {
+    pub connection_id: String,
+    /// The connection's name (its id when it has none).
+    pub label: String,
+    /// Statements commit on their own; off: a run opens a transaction first.
+    pub auto_commit: bool,
+    pub transaction: TransactionState,
+}
+
+/// Tauri event carrying [`SessionState`]s.
+pub const SESSION_STATE_EVENT: &str = "session-state";
+
+/// Tauri event asking the frontend what to do with open transactions before
+/// the app quits; carries the [`SessionState`]s with an open or failed one.
+pub const QUIT_TRANSACTIONS_EVENT: &str = "quit-open-transactions";
+
+/// Receives session state changes (the Tauri glue forwards them to the webview).
+pub type SessionSink = Arc<dyn Fn(SessionState) + Send + Sync>;
+
+/// How to end a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionEnd {
+    Commit,
+    Rollback,
+}
+
+/// The per-session settings and state kept by the app.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Flags {
+    auto_commit: bool,
+    transaction: TransactionState,
+}
+
+impl Default for Flags {
+    fn default() -> Self {
+        Self {
+            auto_commit: true,
+            transaction: TransactionState::Idle,
+        }
+    }
+}
+
+impl Execution {
+    fn flags(&self, connection: &ConnectionId) -> Flags {
+        lock(&self.transactions)
+            .get(connection)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn update(&self, connection: &ConnectionId, change: impl FnOnce(&mut Flags)) -> SessionState {
+        change(
+            lock(&self.transactions)
+                .entry(connection.clone())
+                .or_default(),
+        );
+        let state = self.session_state(connection);
+        (self.session_events)(state.clone());
+        state
+    }
+
+    /// The session state of a connection (auto-commit on and no transaction
+    /// when it has no session).
+    #[must_use]
+    pub fn session_state(&self, connection: &ConnectionId) -> SessionState {
+        let flags = self.flags(connection);
+        SessionState {
+            connection_id: connection.to_string(),
+            label: self.sessions.label(connection),
+            auto_commit: flags.auto_commit,
+            transaction: flags.transaction,
+        }
+    }
+
+    /// Switches auto-commit of a connection's session. Switching it on leaves an
+    /// open transaction open until it is committed or rolled back.
+    pub fn set_auto_commit(&self, connection: &ConnectionId, on: bool) -> SessionState {
+        self.update(connection, |flags| flags.auto_commit = on)
+    }
+
+    /// Sessions with an open or failed transaction.
+    #[must_use]
+    pub fn open_transactions(&self) -> Vec<SessionState> {
+        let mut open: Vec<ConnectionId> = lock(&self.transactions)
+            .iter()
+            .filter(|(_, flags)| flags.transaction != TransactionState::Idle)
+            .map(|(id, _)| id.clone())
+            .collect();
+        open.sort();
+        open.iter().map(|id| self.session_state(id)).collect()
+    }
+
+    /// Asks the database for the session's transaction state and publishes it.
+    /// When the database cannot be asked, the connection is broken and its
+    /// transaction lost.
+    pub(super) async fn refresh_transaction(&self, connection: &ConnectionId, session: &Session) {
+        let state = session.transaction_state().await.unwrap_or_else(|err| {
+            tracing::warn!("cannot read the transaction state of {connection}: {err}");
+            TransactionState::Idle
+        });
+        self.update(connection, |flags| flags.transaction = state);
+    }
+
+    /// With auto-commit off, opens a transaction unless one is open already.
+    pub(super) async fn begin_if_manual(
+        &self,
+        connection: &ConnectionId,
+        session: &Session,
+    ) -> Result<(), String> {
+        if self.flags(connection).auto_commit {
+            return Ok(());
+        }
+        match session.transaction_state().await.map_err(|e| e.0)? {
+            TransactionState::Idle => session.begin().await.map_err(|e| e.0),
+            TransactionState::Active | TransactionState::Failed => Ok(()),
+        }
+    }
+
+    /// The session closed: its transaction is gone and auto-commit is back on.
+    pub(super) fn forget_session(&self, connection: &ConnectionId) {
+        let known = lock(&self.transactions).remove(connection).is_some();
+        if known {
+            (self.session_events)(self.session_state(connection));
+        }
+    }
+
+    /// Commits or rolls back the transaction of a connection's session; nothing
+    /// happens without one. Closes the connection's open result.
+    ///
+    /// # Errors
+    ///
+    /// A query is running on the connection, the transaction failed (commit), or
+    /// the database refused.
+    pub async fn end_transaction(
+        &self,
+        connection: &ConnectionId,
+        end: TransactionEnd,
+    ) -> Result<SessionState, String> {
+        if self.flags(connection).transaction == TransactionState::Idle {
+            return Ok(self.session_state(connection));
+        }
+        let busy = || format!("A query is running on {connection}; cancel it first");
+        if lock(&self.running).contains_key(connection) {
+            return Err(busy());
+        }
+        let session = self.sessions.session(connection).await?;
+        {
+            let mut running = lock(&self.running);
+            if running.contains_key(connection) {
+                return Err(busy());
+            }
+            running.insert(
+                connection.clone(),
+                Running {
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    canceller: session.canceller(),
+                },
+            );
+        }
+        let (result, verb) = match end {
+            TransactionEnd::Commit => (session.commit().await, "commit"),
+            TransactionEnd::Rollback => (session.rollback().await, "rollback"),
+        };
+        self.close_open_result(
+            connection,
+            &format!("Closed by the {verb}; run the statement again to see more rows"),
+        );
+        lock(&self.running).remove(connection);
+        self.refresh_transaction(connection, &session).await;
+        result.map_err(|e| e.0)?;
+        Ok(self.session_state(connection))
+    }
+
+    /// A transaction action from the language server; the message says what
+    /// happened.
+    pub(super) fn transaction_action(
+        &self,
+        connection: &ConnectionId,
+        action: TransactionAction,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        let connection = connection.clone();
+        Box::pin(async move {
+            let before = self.session_state(&connection);
+            let label = &before.label;
+            let open = before.transaction != TransactionState::Idle;
+            // Short: longer messages make Neovim wait for Enter in narrow windows.
+            let end = match action {
+                TransactionAction::ToggleAutoCommit => {
+                    let after = self.set_auto_commit(&connection, !before.auto_commit);
+                    return Ok(match (after.auto_commit, open) {
+                        (true, true) => format!("{label}: auto-commit on, transaction still open"),
+                        (true, false) => format!("{label}: auto-commit on"),
+                        (false, _) => format!("{label}: auto-commit off"),
+                    });
+                }
+                TransactionAction::Commit => TransactionEnd::Commit,
+                TransactionAction::Rollback => TransactionEnd::Rollback,
+            };
+            if !open {
+                return Ok(format!("{label}: no open transaction"));
+            }
+            self.end_transaction(&connection, end).await?;
+            Ok(match end {
+                TransactionEnd::Commit => format!("{label}: committed"),
+                TransactionEnd::Rollback => format!("{label}: rolled back"),
+            })
+        })
+    }
+}

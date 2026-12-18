@@ -37,6 +37,12 @@ pub struct Keymaps {
     pub run_file: String,
     /// Normal mode: cancel the running query.
     pub cancel: String,
+    /// Normal mode: commit the connection's transaction.
+    pub commit: String,
+    /// Normal mode: roll back the connection's transaction.
+    pub rollback: String,
+    /// Normal mode: switch auto-commit of the connection on or off.
+    pub toggle_auto_commit: String,
 }
 
 impl Default for Keymaps {
@@ -46,6 +52,9 @@ impl Default for Keymaps {
             run_selection: "<C-CR>".into(),
             run_file: "<C-S-CR>".into(),
             cancel: "<C-F2>".into(),
+            commit: "<C-F3>".into(),
+            rollback: "<C-F4>".into(),
+            toggle_auto_commit: String::new(),
         }
     }
 }
@@ -59,6 +68,9 @@ impl Keymaps {
             ("selection", &self.run_selection),
             ("file", &self.run_file),
             ("cancel", &self.cancel),
+            ("commit", &self.commit),
+            ("rollback", &self.rollback),
+            ("auto_commit", &self.toggle_auto_commit),
         ]
         .into_iter()
         .filter(|(_, keys)| !keys.trim().is_empty())
@@ -187,6 +199,8 @@ mod tests {
                 ("selection".to_owned(), "<C-CR>".to_owned()),
                 ("file".to_owned(), "<C-S-CR>".to_owned()),
                 ("cancel".to_owned(), "<C-F2>".to_owned()),
+                ("commit".to_owned(), "<C-F3>".to_owned()),
+                ("rollback".to_owned(), "<C-F4>".to_owned()),
             ]
         );
     }

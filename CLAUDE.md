@@ -95,7 +95,8 @@ crates/app/         # Tauri app crate (binary `querymoon`, lib `querymoon_lib`)
   src/connections.rs # connection manager: tree children, sessions, save/delete/test
   src/watcher.rs    # debounced watcher: working dir, filtered to connections/
   src/execution.rs  # runs SQL for the language server (one run per connection), paging,
-                    #   cancel; QueryEvents for the result panel
+                    #   cancel; QueryEvents for the result panel; execution/transactions.rs:
+                    #   auto-commit, transaction state, commit/rollback (SessionState events)
   src/runtime_dir.rs # private per-process dir: LSP socket + Lua runtime (stale ones cleaned)
   src/files.rs      # validation of files the frontend opens or creates
   src/theme.rs      # theme tokens from Neovim highlight groups + [theme] overrides
@@ -124,6 +125,8 @@ ui/                 # React + TypeScript frontend (Vite root)
   src/tree/         # connection tree (model, state hook, component)
   src/connections/  # connections pane, dialog, form helpers
   src/results/      # result panel: reducer over query events, virtualized grid
+  src/session/      # connection header above the editor, transaction guard (ask before
+                    #   a session with an open transaction ends)
   src/theme/        # applies theme tokens as CSS variables (live)
   src/test/         # test setup and fixtures
 docs/product.md     # what querymoon is: principles, features, non-goals

@@ -102,6 +102,25 @@ pub struct Index {
     pub predicate: Option<String>,
 }
 
+/// Whether a session's execution connection is inside a transaction, as the
+/// database reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionState {
+    /// No transaction: every statement commits on its own.
+    #[default]
+    Idle,
+    /// A transaction is open; its changes wait for commit or rollback.
+    Active,
+    /// The transaction failed (PostgreSQL refuses every statement until it is
+    /// rolled back); commit is not possible.
+    Failed,
+}
+
+/// Why a failed transaction cannot be committed.
+pub const FAILED_TRANSACTION: &str =
+    "The transaction failed; nothing can be committed. Roll it back.";
+
 /// An open connection to a database.
 pub enum Session {
     Postgres(Box<postgres::PgSession>),
@@ -200,8 +219,8 @@ impl Session {
     /// Executes one statement on the session's execution connection and returns its
     /// outcome; a result set comes with its first page of at most `page_size` rows
     /// (clamped to `1..=MAX_PAGE_SIZE`). Running a statement closes the previously
-    /// open result. Statements autocommit unless the SQL itself opens a
-    /// transaction.
+    /// open result. Statements autocommit unless a transaction is open (by the
+    /// SQL itself or [`begin`](Self::begin)).
     ///
     /// Values are [`CellValues::Clipped`] (for the grid); see
     /// [`execute_with`](Self::execute_with).
@@ -310,6 +329,66 @@ impl Session {
         match self {
             Self::Postgres(s) => s.close_result().await,
             Self::Sqlite(s) => s.close_result().await,
+        }
+    }
+
+    /// The transaction state of the execution connection, from the database
+    /// (SQLite: not in autocommit mode; PostgreSQL: probed on the connection).
+    /// Idle while the execution connection is not open.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be asked (e.g. the connection broke).
+    pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {
+        match self {
+            Self::Postgres(s) => s.transaction_state().await,
+            Self::Sqlite(s) => s.transaction_state().await,
+        }
+    }
+
+    async fn transaction(&self, sql: &'static str) -> Result<(), DbError> {
+        match self {
+            Self::Postgres(s) => s.transaction(sql).await,
+            Self::Sqlite(s) => s.transaction(sql).await,
+        }
+    }
+
+    /// Opens a transaction on the execution connection (closes the open result).
+    ///
+    /// # Errors
+    ///
+    /// The database refused (e.g. a transaction is already open on SQLite).
+    pub async fn begin(&self) -> Result<(), DbError> {
+        self.transaction("begin").await
+    }
+
+    /// Commits the open transaction; nothing happens without one. Closes the
+    /// open result.
+    ///
+    /// # Errors
+    ///
+    /// The transaction failed ([`FAILED_TRANSACTION`]), or the commit did (it
+    /// then stays open on SQLite, e.g. while the database is locked).
+    pub async fn commit(&self) -> Result<(), DbError> {
+        match self.transaction_state().await? {
+            TransactionState::Idle => Ok(()),
+            TransactionState::Failed => Err(DbError(FAILED_TRANSACTION.into())),
+            TransactionState::Active => self.transaction("commit").await,
+        }
+    }
+
+    /// Rolls back the open (or failed) transaction; nothing happens without one.
+    /// Closes the open result.
+    ///
+    /// # Errors
+    ///
+    /// The rollback failed.
+    pub async fn rollback(&self) -> Result<(), DbError> {
+        match self.transaction_state().await? {
+            TransactionState::Idle => Ok(()),
+            TransactionState::Active | TransactionState::Failed => {
+                self.transaction("rollback").await
+            }
         }
     }
 

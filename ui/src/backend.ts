@@ -509,6 +509,61 @@ export function cancelQuery(connectionId: string): Promise<void> {
   return invoke<void>("query_cancel", { connectionId });
 }
 
+// ---- Sessions & transactions -----------------------------------------------------
+
+/** Mirrors `driver::TransactionState`, as the database reports it. */
+export type TransactionState = "idle" | "active" | "failed";
+
+/**
+ * Mirrors `execution::SessionState`: what the connection header shows about a
+ * connection's session.
+ */
+export type SessionState = {
+  connectionId: string;
+  /** The connection's name (its id when it has none). */
+  label: string;
+  /** Off: a run opens a transaction first, which stays open until commit/rollback. */
+  autoCommit: boolean;
+  transaction: TransactionState;
+};
+
+/** Mirrors `execution::TransactionEnd`. */
+export type TransactionEnd = "commit" | "rollback";
+
+export const SESSION_STATE_EVENT = "session-state";
+/** Sent when the app is asked to quit while transactions are open. */
+export const QUIT_TRANSACTIONS_EVENT = "quit-open-transactions";
+
+/** The session state of a connection (does not connect). */
+export function getSessionState(connectionId: string): Promise<SessionState> {
+  return invoke<SessionState>("session_state", { connectionId });
+}
+
+export function setAutoCommit(connectionId: string, enabled: boolean): Promise<SessionState> {
+  return invoke<SessionState>("session_set_auto_commit", { connectionId, enabled });
+}
+
+/** Commits or rolls back the transaction of a connection's session. */
+export function endTransaction(connectionId: string, end: TransactionEnd): Promise<SessionState> {
+  return invoke<SessionState>("transaction_end", { connectionId, end });
+}
+
+export function onSessionState(handler: (state: SessionState) => void): Promise<UnlistenFn> {
+  return listen<SessionState>(SESSION_STATE_EVENT, (event) => handler(event.payload));
+}
+
+/** The app was asked to quit; these sessions have an open or failed transaction. */
+export function onQuitWithTransactions(
+  handler: (sessions: SessionState[]) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionState[]>(QUIT_TRANSACTIONS_EVENT, (event) => handler(event.payload));
+}
+
+/** Quits the app (Neovim saves first, as for any close). */
+export function quitApp(): Promise<void> {
+  return invoke<void>("app_quit");
+}
+
 // ---- Schema catalog & reveal ----------------------------------------------------
 
 /** Forgets a connection's schema catalog (completion and hover reload it). */

@@ -162,6 +162,67 @@ body,
   white-space: pre-wrap;
 }
 
+/* The connection header above the editor grid. */
+.editor-stack {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.editor-stack-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.connection-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--color-muted);
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.connection-header label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.connection-header-name {
+  color: var(--color-fg);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.connection-header-badge {
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--color-warning-bg);
+  color: var(--color-warning-fg);
+}
+
+.connection-header-badge.failed {
+  background: var(--color-error);
+  color: var(--color-surface);
+}
+
+.connection-header-error {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-error);
+}
+
+.transaction-list {
+  margin: 0;
+  padding-left: 20px;
+}
+
 .editor-canvas {
   position: relative;
   height: 100%;

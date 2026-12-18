@@ -64,6 +64,9 @@ run_statement = "<C-CR>"    # normal mode: the statement under the cursor
 run_selection = "<C-CR>"    # visual mode: the selection
 run_file = "<C-S-CR>"       # normal mode: the whole file
 cancel = "<C-F2>"           # normal mode: cancel the running query
+commit = "<C-F3>"           # normal mode: commit the connection's transaction
+rollback = "<C-F4>"         # normal mode: roll back the connection's transaction
+toggle_auto_commit = ""     # normal mode: switch auto-commit on/off (off by default)
 
 [results]
 page_size = 500             # rows fetched at once (more load on scroll), max 10000
@@ -286,10 +289,14 @@ opened from the tree or created with **New SQL file…** on a connection):
 | `<C-CR>` in visual mode | `:'<,'>QuerymoonRun` | the selection (may hold several statements) |
 | `<C-S-CR>` | `:QuerymoonRunFile` | the whole file |
 | `<C-F2>` | `:QuerymoonCancel` | cancels the running query |
+| `<C-F3>` | `:QuerymoonCommit` | commits the connection's transaction |
+| `<C-F4>` | `:QuerymoonRollback` | rolls back the connection's transaction |
+| (none) | `:QuerymoonAutoCommit` | switches auto-commit on or off |
 
 The same actions are code actions (`vim.lsp.buf.code_action()`: "Run statement",
 "Run selection", "Run file"), and `<Plug>(querymoon-run-statement)`,
-`<Plug>(querymoon-run-selection)`, `<Plug>(querymoon-run-file)`, `<Plug>(querymoon-cancel)` are
+`<Plug>(querymoon-run-selection)`, `<Plug>(querymoon-run-file)`, `<Plug>(querymoon-cancel)`,
+`<Plug>(querymoon-commit)`, `<Plug>(querymoon-rollback)`, `<Plug>(querymoon-auto-commit)` are
 there for your own mappings (turn the defaults off in `[keymaps]`).
 
 Running anywhere else (a buffer without a file, a file outside a connection's
@@ -324,9 +331,17 @@ Running anywhere else (a buffer without a file, a file outside a connection's
   run again.
 - **Progress** is reported through LSP progress (e.g. `vim.lsp.status()` in your
   statusline); the panel's toolbar has a Cancel button.
-- **Transactions:** every statement commits on its own, unless your SQL starts a
-  transaction (`BEGIN` … `COMMIT`/`ROLLBACK`); each connection keeps one session
-  for running SQL.
+- **Transactions:** each connection keeps one session for running SQL, shared by
+  its files, so they share one transaction. The strip above the editor shows the
+  current file's connection with an **Auto-commit** checkbox, "Transaction open"
+  (or "Transaction failed": PostgreSQL refuses everything until you roll back),
+  and **Commit** / **Rollback**. Auto-commit is on for every new session: each
+  statement commits on its own unless your SQL starts a transaction (`BEGIN` …).
+  With auto-commit off, a run opens a transaction, which stays open until you
+  commit or roll back (strip, keys/commands above, or SQL). The state shown is the
+  one the database reports. Disconnecting, editing or deleting a connection, or
+  quitting the app while a transaction is open asks whether to commit, roll back
+  or cancel.
 - **Paging** reads the query's result as it comes: nothing is added to your SQL,
   and pages never overlap or skip rows. A partly read result keeps its query open
   (in PostgreSQL: its snapshot and read locks) until you scroll to the end, run

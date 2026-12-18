@@ -7,6 +7,9 @@ import { type EditorStatusSource, useEditorStatus } from "./editor/useEditorStat
 import { AppLayout } from "./layout/AppLayout";
 import { ResultsPane } from "./results/ResultsPane";
 import { type ResultsSource, useQueryResults } from "./results/useQueryResults";
+import { TransactionGuardProvider, useTransactionGuard } from "./session/TransactionGuard";
+import { type QuitSource, useQuitGuard } from "./session/useQuitGuard";
+import type { SessionBackend } from "./session/useSessionState";
 import { ProblemsBanner } from "./status/ProblemsBanner";
 import { StatusBar } from "./status/StatusBar";
 import { type ThemeSource, useTheme } from "./theme/useTheme";
@@ -22,7 +25,15 @@ export type AppProps = {
   activeBuffer?: ActiveBufferSource;
   resultsSource?: ResultsSource;
   themeSource?: ThemeSource;
+  sessionBackend?: SessionBackend;
+  quitSource?: QuitSource;
 };
+
+/** Asks about open transactions when the app is asked to quit. */
+function QuitGuard({ source }: { source?: QuitSource }) {
+  useQuitGuard(useTransactionGuard(), source);
+  return null;
+}
 
 function problemsOf(workspace: WorkspaceState): string[] {
   switch (workspace.status) {
@@ -44,6 +55,8 @@ export function App({
   activeBuffer,
   resultsSource,
   themeSource,
+  sessionBackend,
+  quitSource,
 }: AppProps) {
   useTheme(themeSource);
   const workspace = useWorkspace(loadWorkspace);
@@ -51,23 +64,26 @@ export function App({
   const active = useActiveBuffer(activeBuffer);
   const results = useQueryResults(resultsSource);
   return (
-    <div className="app">
-      <ProblemsBanner problems={problemsOf(workspace)} />
-      <div className="app-main">
-        <AppLayout
-          tree={
-            <ConnectionsPane
-              treeBackend={treeBackend}
-              connectionBackend={connectionBackend}
-              fileBackend={fileBackend}
-              active={active}
-            />
-          }
-          editor={<EditorPane status={editor} active={active} />}
-          results={<ResultsPane results={results} active={active} />}
-        />
+    <TransactionGuardProvider backend={sessionBackend}>
+      <QuitGuard source={quitSource} />
+      <div className="app">
+        <ProblemsBanner problems={problemsOf(workspace)} />
+        <div className="app-main">
+          <AppLayout
+            tree={
+              <ConnectionsPane
+                treeBackend={treeBackend}
+                connectionBackend={connectionBackend}
+                fileBackend={fileBackend}
+                active={active}
+              />
+            }
+            editor={<EditorPane status={editor} active={active} sessionBackend={sessionBackend} />}
+            results={<ResultsPane results={results} active={active} />}
+          />
+        </div>
+        <StatusBar workspace={workspace} />
       </div>
-      <StatusBar workspace={workspace} />
-    </div>
+    </TransactionGuardProvider>
   );
 }

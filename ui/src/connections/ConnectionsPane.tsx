@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   type ActiveBuffer,
   deleteConnection,
@@ -9,6 +9,7 @@ import {
 import { focusEditor } from "../editor/focus";
 import { describeError } from "../errorForwarding";
 import { Pane } from "../layout/Pane";
+import { useTransactionGuard } from "../session/TransactionGuard";
 import { ConnectionTree } from "../tree/ConnectionTree";
 import { defaultTreeBackend, type TreeBackend, useConnectionTree } from "../tree/useConnectionTree";
 import { ConfirmDelete } from "./ConfirmDelete";
@@ -33,6 +34,9 @@ export type FileBackend = {
 
 const defaultFileBackend: FileBackend = { open: openFile, create: newSqlFile };
 
+/** Why a save or delete did not happen: the open transaction was kept. */
+export const NOT_DONE = "Not done: the open transaction was kept (commit or roll it back first)";
+
 /** The Connections pane: tree, "new" button and the connection dialogs. */
 export function ConnectionsPane({
   treeBackend = defaultTreeBackend,
@@ -49,7 +53,32 @@ export function ConnectionsPane({
   changeDefaultSchema?: (id: string, schema: string | null) => Promise<void>;
   active?: ActiveBuffer;
 }) {
-  const tree = useConnectionTree(treeBackend);
+  const plainTree = useConnectionTree(treeBackend);
+  const guard = useTransactionGuard();
+  // Disconnecting, saving and deleting end the session: open transactions are
+  // settled first (or the action is called off).
+  const tree = {
+    ...plainTree,
+    disconnect: (id: string) => {
+      guard([id], "disconnecting").then((go) => go && plainTree.disconnect(id));
+    },
+  };
+  const guardedConnections = useMemo<ConnectionBackend>(
+    () => ({
+      ...connectionBackend,
+      save: (id, create, config, password) =>
+        (create ? Promise.resolve(true) : guard([id], "saving the connection")).then((go) =>
+          go
+            ? connectionBackend.save(id, create, config, password)
+            : Promise.reject(new Error(NOT_DONE)),
+        ),
+    }),
+    [connectionBackend, guard],
+  );
+  const guardedRemove = (id: string) =>
+    guard([id], "deleting the connection").then((go) =>
+      go ? remove(id) : Promise.reject(new Error(NOT_DONE)),
+    );
   const [dialog, setDialog] = useState<Dialog>(null);
   const [error, setError] = useState<string | null>(null);
   const close = () => setDialog(null);
@@ -108,12 +137,12 @@ export function ConnectionsPane({
         }}
       />
       {dialog?.kind === "create" && (
-        <ConnectionDialog backend={connectionBackend} onClose={close} onSaved={done} />
+        <ConnectionDialog backend={guardedConnections} onClose={close} onSaved={done} />
       )}
       {dialog?.kind === "edit" && (
         <ConnectionDialog
           editId={dialog.id}
-          backend={connectionBackend}
+          backend={guardedConnections}
           onClose={close}
           onSaved={(id) => {
             tree.refreshConnection(id);
@@ -122,7 +151,7 @@ export function ConnectionsPane({
         />
       )}
       {dialog?.kind === "delete" && (
-        <ConfirmDelete id={dialog.id} remove={remove} onClose={close} onDeleted={done} />
+        <ConfirmDelete id={dialog.id} remove={guardedRemove} onClose={close} onDeleted={done} />
       )}
       {dialog?.kind === "newFile" && (
         <NewSqlFileDialog

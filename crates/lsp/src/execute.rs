@@ -16,6 +16,35 @@ pub const RUN_COMMAND: &str = "querymoon.run";
 /// Command that cancels the running SQL of a document; arguments: one [`CancelArgs`].
 pub const CANCEL_COMMAND: &str = "querymoon.cancel";
 
+/// Command that commits the transaction of a document's connection; arguments:
+/// one [`DocumentArgs`].
+pub const COMMIT_COMMAND: &str = "querymoon.commit";
+/// Command that rolls back the transaction of a document's connection.
+pub const ROLLBACK_COMMAND: &str = "querymoon.rollback";
+/// Command that switches auto-commit of a document's connection on or off.
+pub const TOGGLE_AUTO_COMMIT_COMMAND: &str = "querymoon.toggleAutoCommit";
+
+/// A transaction action on a connection's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionAction {
+    Commit,
+    Rollback,
+    ToggleAutoCommit,
+}
+
+impl TransactionAction {
+    /// The action a command stands for.
+    #[must_use]
+    pub fn of_command(command: &str) -> Option<Self> {
+        match command {
+            COMMIT_COMMAND => Some(Self::Commit),
+            ROLLBACK_COMMAND => Some(Self::Rollback),
+            TOGGLE_AUTO_COMMIT_COMMAND => Some(Self::ToggleAutoCommit),
+            _ => None,
+        }
+    }
+}
+
 /// What to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,12 +69,16 @@ pub struct RunArgs {
     pub range: Option<Range>,
 }
 
-/// Arguments of [`CANCEL_COMMAND`].
+/// Arguments of commands about a document's connection ([`CANCEL_COMMAND`],
+/// [`COMMIT_COMMAND`], ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CancelArgs {
+pub struct DocumentArgs {
     pub uri: String,
 }
+
+/// Arguments of [`CANCEL_COMMAND`].
+pub type CancelArgs = DocumentArgs;
 
 /// One statement to run, located in the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +206,18 @@ pub trait Executor: Send + Sync + 'static {
 
     /// Cancels the run on a connection, if one is running.
     fn cancel(&self, connection: &ConnectionId) -> BoxFuture<'_, ()>;
+
+    /// Commits, rolls back or toggles auto-commit on a connection's session;
+    /// returns a message for the user.
+    ///
+    /// # Errors
+    ///
+    /// The action failed (busy connection, failed transaction, database error).
+    fn transaction(
+        &self,
+        connection: &ConnectionId,
+        action: TransactionAction,
+    ) -> BoxFuture<'_, Result<String, String>>;
 
     /// The schema catalog of a connection (cached by the app; may connect).
     fn catalog(

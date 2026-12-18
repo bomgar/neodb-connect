@@ -2,6 +2,12 @@
 //! session, keeps track of what runs where (one run per connection), and reports
 //! everything to the result panel as [`QueryEvent`]s.
 
+mod transactions;
+
+pub use transactions::{
+    QUIT_TRANSACTIONS_EVENT, SESSION_STATE_EVENT, SessionSink, SessionState, TransactionEnd,
+};
+
 use crate::connections::Connections;
 use querymoon_db::config::{ConnectionId, Engine};
 use querymoon_db::driver::catalog::Catalog;
@@ -9,6 +15,7 @@ use querymoon_db::driver::{ExecError, Outcome, Page, Session};
 use querymoon_db::split::Dialect;
 use querymoon_lsp::execute::{
     BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest,
+    TransactionAction,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -172,6 +179,10 @@ pub trait Sessions: Send + Sync + 'static {
     ///
     /// The connection does not exist or its config is invalid.
     fn dialect(&self, id: &ConnectionId) -> Result<Dialect, String>;
+    /// The connection's name for users (its id when it has none).
+    fn label(&self, id: &ConnectionId) -> String {
+        id.to_string()
+    }
 }
 
 impl Sessions for Connections {
@@ -192,6 +203,14 @@ impl Sessions for Connections {
             Engine::Postgres(_) => Dialect::Postgres,
             Engine::Sqlite(_) => Dialect::Sqlite,
         })
+    }
+
+    fn label(&self, id: &ConnectionId) -> String {
+        self.store()
+            .load(id)
+            .ok()
+            .and_then(|config| config.name)
+            .unwrap_or_else(|| id.to_string())
     }
 }
 
@@ -227,6 +246,9 @@ pub struct Execution {
     reveal: RevealSink,
     /// The statements of recent runs (the last one per buffer), by run id.
     held: Mutex<HashMap<u64, HeldRun>>,
+    /// Auto-commit and transaction state per connection (see the `transactions` module).
+    transactions: Mutex<HashMap<ConnectionId, transactions::Flags>>,
+    session_events: SessionSink,
 }
 
 /// A table or view to show in the connection tree.
@@ -301,6 +323,8 @@ impl Execution {
             catalogs: Mutex::default(),
             reveal: Arc::new(|_| {}),
             held: Mutex::default(),
+            transactions: Mutex::default(),
+            session_events: Arc::new(|_| {}),
         }
     }
 
@@ -466,6 +490,13 @@ impl Execution {
         }
     }
 
+    /// Sets where session state changes go.
+    #[must_use]
+    pub fn with_session_events(mut self, sink: SessionSink) -> Self {
+        self.session_events = sink;
+        self
+    }
+
     /// Sets where reveal requests go.
     #[must_use]
     pub fn with_reveal(mut self, reveal: RevealSink) -> Self {
@@ -527,6 +558,7 @@ impl Execution {
         let result = session.execute(sql, self.page_size).await;
         let elapsed_ms = millis(started);
         lock(&self.running).remove(connection);
+        self.refresh_transaction(connection, &session).await;
         match result {
             Ok(outcome) => {
                 let more = matches!(&outcome, Outcome::Rows { page, .. } if page.more);
@@ -555,6 +587,7 @@ impl Execution {
     /// config: its catalog, its open result, and a failed check (so checks
     /// retry at once). Registered with [`Connections::on_closed`].
     pub fn connection_closed(&self, connection: &ConnectionId) {
+        self.forget_session(connection);
         self.refresh_catalog(connection);
         lock(&self.check_failures).remove(connection);
         self.close_open_result(
@@ -594,6 +627,8 @@ impl Execution {
         }
         if !more {
             lock(&self.open_results).remove(connection);
+            // A result that ended (or failed) may have changed the transaction.
+            self.refresh_transaction(connection, &session).await;
         }
         page
     }
@@ -733,6 +768,12 @@ impl Execution {
                 },
             );
         }
+        if let Err(err) = self.begin_if_manual(&request.connection, &session).await {
+            lock(&self.running).remove(&request.connection);
+            return reject(format!(
+                "Cannot open a transaction on {connection_id}: {err}"
+            ));
+        }
         let run_id = self.id();
         let dialect = session.dialect();
         let read_only: Vec<bool> = request
@@ -766,6 +807,8 @@ impl Execution {
             .run_statements(&request, &session, run_id, &cancelled, &progress)
             .await;
         lock(&self.running).remove(&request.connection);
+        self.refresh_transaction(&request.connection, &session)
+            .await;
         if request
             .statements
             .iter()
@@ -850,6 +893,14 @@ impl Executor for Execution {
         Box::pin(async move { self.check_statements(&connection, statements).await })
     }
 
+    fn transaction(
+        &self,
+        connection: &ConnectionId,
+        action: TransactionAction,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        self.transaction_action(connection, action)
+    }
+
     fn catalog(&self, connection: &ConnectionId) -> BoxFuture<'_, Result<Arc<Catalog>, String>> {
         let connection = connection.clone();
         Box::pin(async move { self.catalog_of(&connection).await })
@@ -878,7 +929,7 @@ impl Executor for Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use querymoon_db::driver::ConnectTarget;
+    use querymoon_db::driver::{ConnectTarget, TransactionState};
     use std::time::Duration;
 
     /// SQLite sessions for any connection id; ids starting with `down` fail.
@@ -932,6 +983,7 @@ mod tests {
         _dir: tempfile::TempDir,
         execution: Arc<Execution>,
         events: Arc<Mutex<Vec<QueryEvent>>>,
+        states: Arc<Mutex<Vec<SessionState>>>,
     }
 
     fn fixture(page_size: usize) -> Fixture {
@@ -951,19 +1003,25 @@ mod tests {
             .unwrap();
         let events: Arc<Mutex<Vec<QueryEvent>>> = Arc::default();
         let record = Arc::clone(&events);
-        let execution = Arc::new(Execution::new(
-            Arc::new(SqliteSessions {
-                path,
-                session: tokio::sync::OnceCell::new(),
-            }),
-            Arc::new(move |e| record.lock().unwrap().push(e)),
-            page_size,
-            idle_timeout,
-        ));
+        let states: Arc<Mutex<Vec<SessionState>>> = Arc::default();
+        let record_state = Arc::clone(&states);
+        let execution = Arc::new(
+            Execution::new(
+                Arc::new(SqliteSessions {
+                    path,
+                    session: tokio::sync::OnceCell::new(),
+                }),
+                Arc::new(move |e| record.lock().unwrap().push(e)),
+                page_size,
+                idle_timeout,
+            )
+            .with_session_events(Arc::new(move |s| record_state.lock().unwrap().push(s))),
+        );
         Fixture {
             _dir: dir,
             execution,
             events,
+            states,
         }
     }
 
@@ -1737,6 +1795,256 @@ mod tests {
         assert!(f.execution.statement(first.unwrap(), 0).is_err());
         let (last, _) = run_started(&f.events.lock().unwrap());
         assert!(f.execution.statement(last, 0).is_ok());
+    }
+
+    async fn count(f: &Fixture) -> String {
+        let result = f
+            .execution
+            .run_one(&id("db"), "select count(*) from n")
+            .await
+            .unwrap();
+        match result.outcome {
+            Outcome::Rows { page, .. } => page.rows[0][0].clone().unwrap(),
+            Outcome::Done { .. } => panic!("expected rows"),
+        }
+    }
+
+    fn last_open_result_id(events: &[QueryEvent]) -> u64 {
+        let mut reversed: Vec<QueryEvent> = events.to_vec();
+        reversed.reverse();
+        open_result_id(&reversed)
+    }
+
+    fn transaction(f: &Fixture) -> TransactionState {
+        f.execution.session_state(&id("db")).transaction
+    }
+
+    #[tokio::test]
+    async fn auto_commit_off_opens_a_transaction_until_commit_or_rollback() {
+        let f = fixture(10);
+        let db = id("db");
+        assert_eq!(
+            f.execution.session_state(&db),
+            SessionState {
+                connection_id: "db".into(),
+                label: "db".into(),
+                auto_commit: true,
+                transaction: TransactionState::Idle,
+            }
+        );
+        // Nothing to end: no session is needed.
+        f.execution
+            .end_transaction(&db, TransactionEnd::Commit)
+            .await
+            .unwrap();
+        let state = f.execution.set_auto_commit(&db, false);
+        assert!(!state.auto_commit);
+        assert_eq!(f.states.lock().unwrap().last(), Some(&state), "published");
+
+        let (progress, _started) = sink();
+        let outcome = f
+            .execution
+            .run(request("db", &["delete from n where v > 20"]), progress)
+            .await;
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(transaction(&f), TransactionState::Active);
+        assert_eq!(f.execution.open_transactions().len(), 1);
+        // The next run continues the same transaction.
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["delete from n where v > 10"]), progress)
+            .await;
+        assert_eq!(count(&f).await, "10");
+        let state = f
+            .execution
+            .end_transaction(&db, TransactionEnd::Rollback)
+            .await
+            .unwrap();
+        assert_eq!(state.transaction, TransactionState::Idle);
+        assert_eq!(count(&f).await, "25", "both deletes rolled back");
+        assert_eq!(f.execution.open_transactions(), []);
+
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["delete from n where v > 20"]), progress)
+            .await;
+        f.execution
+            .end_transaction(&db, TransactionEnd::Commit)
+            .await
+            .unwrap();
+        assert_eq!(transaction(&f), TransactionState::Idle);
+        assert_eq!(count(&f).await, "20");
+    }
+
+    #[tokio::test]
+    async fn transactions_opened_by_sql_are_seen_and_ended_by_sql() {
+        let f = fixture(10);
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["begin", "delete from n"]), progress)
+            .await;
+        assert_eq!(transaction(&f), TransactionState::Active, "auto-commit on");
+        // Switching auto-commit on (or off and on) leaves it open.
+        f.execution.set_auto_commit(&id("db"), false);
+        f.execution.set_auto_commit(&id("db"), true);
+        assert_eq!(transaction(&f), TransactionState::Active);
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["rollback"]), progress)
+            .await;
+        assert_eq!(transaction(&f), TransactionState::Idle);
+        assert_eq!(count(&f).await, "25");
+    }
+
+    #[tokio::test]
+    async fn ending_a_transaction_closes_the_open_result_and_waits_for_runs() {
+        let f = fixture(5);
+        let db = id("db");
+        f.execution.set_auto_commit(&db, false);
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["select v from n"]), progress)
+            .await;
+        let result = open_result_id(&f.events.lock().unwrap());
+        assert_eq!(transaction(&f), TransactionState::Active);
+        f.execution
+            .end_transaction(&db, TransactionEnd::Commit)
+            .await
+            .unwrap();
+        assert_eq!(
+            closed_results(&f.events.lock().unwrap()),
+            [(
+                result,
+                "Closed by the commit; run the statement again to see more rows".to_owned()
+            )]
+        );
+        // A running query blocks commit and rollback.
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["delete from n where v = 1"]), progress)
+            .await;
+        let canceller = f.execution.sessions.session(&db).await.unwrap().canceller();
+        f.execution.running.lock().unwrap().insert(
+            db.clone(),
+            Running {
+                cancelled: Arc::default(),
+                canceller,
+            },
+        );
+        let err = f
+            .execution
+            .end_transaction(&db, TransactionEnd::Rollback)
+            .await
+            .unwrap_err();
+        assert!(err.contains("cancel it first"), "{err}");
+        f.execution.running.lock().unwrap().remove(&db);
+        // A closed connection forgets its transaction and auto-commit setting.
+        f.execution.connection_closed(&db);
+        assert_eq!(
+            f.states.lock().unwrap().last(),
+            Some(&SessionState {
+                connection_id: "db".into(),
+                label: "db".into(),
+                auto_commit: true,
+                transaction: TransactionState::Idle,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn language_server_transaction_actions_report_what_happened() {
+        let f = fixture(10);
+        let db = id("db");
+        let act = |action| f.execution.transaction(&db, action);
+        assert_eq!(
+            act(TransactionAction::Commit).await.unwrap(),
+            "db: no open transaction"
+        );
+        assert_eq!(
+            act(TransactionAction::ToggleAutoCommit).await.unwrap(),
+            "db: auto-commit off"
+        );
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["delete from n"]), progress)
+            .await;
+        assert_eq!(
+            act(TransactionAction::Rollback).await.unwrap(),
+            "db: rolled back"
+        );
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["delete from n where v = 1"]), progress)
+            .await;
+        assert_eq!(
+            act(TransactionAction::ToggleAutoCommit).await.unwrap(),
+            "db: auto-commit on, transaction still open"
+        );
+        assert_eq!(
+            act(TransactionAction::Commit).await.unwrap(),
+            "db: committed"
+        );
+        assert_eq!(count(&f).await, "24");
+        assert_eq!(
+            act(TransactionAction::ToggleAutoCommit).await.unwrap(),
+            "db: auto-commit off"
+        );
+        assert_eq!(
+            act(TransactionAction::ToggleAutoCommit).await.unwrap(),
+            "db: auto-commit on"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetching_to_the_end_refreshes_the_transaction() {
+        let f = fixture(10);
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["begin", "select v from n"]), progress)
+            .await;
+        let result = open_result_id(&f.events.lock().unwrap());
+        // Ended outside the app's view (as SQL in another run would).
+        f.execution
+            .sessions
+            .session(&id("db"))
+            .await
+            .unwrap()
+            .execute("select 1", 1)
+            .await
+            .unwrap();
+        assert!(f.execution.fetch(&id("db"), result).await.is_err());
+        let states = f.states.lock().unwrap().len();
+        let (progress, _started) = sink();
+        f.execution
+            .run(request("db", &["select v from n"]), progress)
+            .await;
+        let result = last_open_result_id(&f.events.lock().unwrap());
+        f.execution.fetch(&id("db"), result).await.unwrap();
+        f.execution.fetch(&id("db"), result).await.unwrap();
+        assert!(f.states.lock().unwrap().len() > states + 1, "refreshed");
+        assert_eq!(transaction(&f), TransactionState::Active);
+    }
+
+    #[test]
+    fn session_states_serialize_for_the_frontend() {
+        let json = serde_json::to_value(SessionState {
+            connection_id: "c".into(),
+            label: "Local".into(),
+            auto_commit: false,
+            transaction: TransactionState::Failed,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "connectionId": "c",
+                "label": "Local",
+                "autoCommit": false,
+                "transaction": "failed"
+            })
+        );
+        let end: TransactionEnd = serde_json::from_value(serde_json::json!("rollback")).unwrap();
+        assert_eq!(end, TransactionEnd::Rollback);
     }
 
     #[test]

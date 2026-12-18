@@ -1287,7 +1287,7 @@ mod tests {
             &runtime.socket(),
             querymoon_lsp::Context {
                 documents: documents.clone(),
-                executor: execution,
+                executor: Arc::clone(&execution) as Arc<dyn querymoon_lsp::execute::Executor>,
                 check_delay: std::time::Duration::from_millis(50),
                 analysis: Arc::new(querymoon_lsp::analysis::tolerant::Tolerant),
             },
@@ -1464,6 +1464,47 @@ mod tests {
                 .contains("**main.t** · table"),
             "{hover}"
         );
+
+        // Transactions: auto-commit off by command, roll back by keymap, commit
+        // by command.
+        let local = querymoon_db::config::ConnectionId::new("local").unwrap();
+        let transaction = || execution.session_state(&local).transaction;
+        editor.input(":QuerymoonAutoCommit<CR>").unwrap();
+        wait_for("auto-commit off", async || {
+            (!execution.session_state(&local).auto_commit).then_some(())
+        })
+        .await;
+        lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'delete from t;' })").await;
+        let runs_before = finished_runs(&events.lock().unwrap());
+        editor.input("gg<C-CR>").unwrap();
+        wait_for("the delete", async || {
+            (finished_runs(&events.lock().unwrap()) == runs_before + 1).then_some(())
+        })
+        .await;
+        wait_for("the open transaction", async || {
+            (transaction() == querymoon_db::driver::TransactionState::Active).then_some(())
+        })
+        .await;
+        editor.input("<C-F4>").unwrap();
+        wait_for("the rollback", async || {
+            (transaction() == querymoon_db::driver::TransactionState::Idle).then_some(())
+        })
+        .await;
+        editor.input("gg<C-CR>").unwrap();
+        wait_for("the transaction of the second delete", async || {
+            (transaction() == querymoon_db::driver::TransactionState::Active).then_some(())
+        })
+        .await;
+        editor.input(":QuerymoonCommit<CR>").unwrap();
+        wait_for("the commit", async || {
+            (transaction() == querymoon_db::driver::TransactionState::Idle).then_some(())
+        })
+        .await;
+        let left = rusqlite::Connection::open(conn_dir.join("local.db"))
+            .unwrap()
+            .query_row("select count(*) from t", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        assert_eq!(left, 0, "committed");
         editor.set_session(None).await;
     }
 
@@ -1491,6 +1532,14 @@ mod tests {
             _: &querymoon_db::config::ConnectionId,
         ) -> querymoon_lsp::execute::BoxFuture<'_, ()> {
             Box::pin(async {})
+        }
+
+        fn transaction(
+            &self,
+            _: &querymoon_db::config::ConnectionId,
+            _: querymoon_lsp::execute::TransactionAction,
+        ) -> querymoon_lsp::execute::BoxFuture<'_, Result<String, String>> {
+            Box::pin(async { Err("no transactions in this test".to_owned()) })
         }
 
         fn catalog(

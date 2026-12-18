@@ -184,7 +184,7 @@ export type ConnectionStatus =
 export type ConnectionSummary = {
   id: string;
   label: string;
-  engine: "postgres" | "sqlite" | null;
+  engine: "postgres" | "mysql" | "sqlite" | null;
   configError: string | null;
   status: ConnectionStatus;
 };
@@ -266,6 +266,16 @@ export type EngineConfig =
       host: string;
       port: number;
       database: string;
+      user: string;
+      sslMode: SslMode;
+      password: PasswordSource;
+    }
+  | {
+      engine: "mysql";
+      host: string;
+      port: number;
+      /** The default database; a MySQL connection sees all databases it may. */
+      database: string | null;
       user: string;
       sslMode: SslMode;
       password: PasswordSource;
@@ -656,7 +666,7 @@ export function switchDatabase(id: string, database: string): Promise<void> {
   return invoke<void>("connection_switch_database", { id, database });
 }
 
-/** Sets (or clears, with `null`) a PostgreSQL connection's default schema. */
+/** Sets (or clears, with `null`) a connection's default schema (MySQL: default database). */
 
 export function setDefaultSchema(id: string, schema: string | null): Promise<void> {
   return invoke<void>("connection_set_default_schema", { id, schema });

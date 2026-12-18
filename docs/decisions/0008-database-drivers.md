@@ -20,3 +20,6 @@ arbitrary types, and paging of huge results.
 ## Consequences
 
 - Each engine needs its own execution, check and catalog code.
+
+2026-12-18: MySQL and MariaDB via **`mysql_async`** (native-tls, pure-Rust
+compression), ADR 0030.

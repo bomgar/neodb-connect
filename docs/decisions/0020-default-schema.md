@@ -23,3 +23,6 @@ is tedious and makes SQL files less portable.
 ## Consequences
 
 - Per-file overrides (#30) and other session settings (#31) are ideas for later.
+
+2026-12-18: MySQL connections use the same mechanism for their default database
+(stored as `database`, applied with `USE`); see ADR 0030.

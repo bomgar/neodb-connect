@@ -3,7 +3,7 @@
 querymoon is a desktop database client in the spirit of DBeaver or DataGrip,
 for people who live in Neovim. The editor is a real, embedded Neovim with the
 user's own configuration; SQL intelligence comes from a language server built
-into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
+into the app. It runs on Linux and macOS and talks to PostgreSQL, MySQL / MariaDB and SQLite.
 
 ## Principles
 
@@ -44,17 +44,18 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
   shows why. Nothing is discarded silently.
 
 ### Connections and tree
-- PostgreSQL and SQLite connections, created and edited in a dialog or by hand
+- PostgreSQL, MySQL / MariaDB and SQLite connections, created and edited in a dialog or by hand
   (`connections/<id>/connection.toml`); passwords in the OS keychain, an
   environment variable, or asked for when connecting and kept until the app quits
   (a rejected password is asked for again).
-- Tree: connection → (PostgreSQL: databases →) schemas → tables/views → Columns / Indexes folders, next to
+- Tree: connection → (PostgreSQL: databases →) schemas (MySQL: databases) → tables/views → Columns / Indexes folders, next to
   the connection's SQL files. Indexes show their columns or expressions and
   markers (primary key, unique, method, partial `WHERE`); views have only Columns
   (PostgreSQL materialized views also Indexes). Changes on disk appear immediately.
 - Open SQL files from the tree; the tree follows the active buffer; new SQL files
   per connection.
-- Default schema per PostgreSQL connection, chosen in the tree.
+- Default schema per PostgreSQL connection, default database per MySQL connection,
+  chosen in the tree.
 - PostgreSQL: the server's databases are a tree level above the schemas; the
   active one is marked and expands. Switching to another (double-click, Enter or
   context menu) reconnects the connection's session for every buffer of it, until

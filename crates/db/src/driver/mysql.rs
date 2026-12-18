@@ -1,0 +1,1052 @@
+//! MySQL and MariaDB sessions via `mysql_async`. A server's databases are the
+//! schema level (decision record 0030).
+
+use super::my_exec::MyExec;
+use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
+use super::{Column, ConnectError, DbError, Index, Relation, RelationKind, TransactionState};
+use crate::config::{MysqlConfig, SslMode};
+use mysql_async::prelude::Queryable;
+use mysql_async::{Conn, Opts, OptsBuilder, SslOpts, Value};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A metadata connection unused for longer than this is pinged before use.
+const IDLE_CHECK: Duration = Duration::from_secs(30);
+
+/// Databases of the server itself, not shown (like `pg_catalog`).
+const SYSTEM_DATABASES: &str = "'mysql', 'information_schema', 'performance_schema', 'sys'";
+
+/// `ER_ACCESS_DENIED_ERROR`: wrong user or password, or a required one missing.
+const ACCESS_DENIED: u16 = 1045;
+/// `ER_PARSE_ERROR`: a syntax error.
+const PARSE_ERROR: u16 = 1064;
+/// `ER_UNSUPPORTED_PS`: the statement cannot be prepared (so not checked).
+const UNSUPPORTED_PS: u16 = 1295;
+
+/// How long the server waits for the app to read an open result before it
+/// gives up on the connection (the default is a minute; a result is often
+/// looked at for longer before scrolling on).
+const NET_WRITE_TIMEOUT: &str = "set session net_write_timeout = 86400";
+
+/// Phrases a `mysql_async` error for users: the server's message when there is
+/// one, otherwise the error and its causes (e.g. "connection refused").
+pub(super) fn describe(err: &mysql_async::Error) -> DbError {
+    if let mysql_async::Error::Server(server) = err {
+        return DbError(server.message.clone());
+    }
+    let mut message = match err {
+        mysql_async::Error::Io(io) => io.to_string(),
+        mysql_async::Error::Driver(driver) => driver.to_string(),
+        other => other.to_string(),
+    };
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        source = cause.source();
+    }
+    DbError(message)
+}
+
+/// Whether an error means the connection is gone.
+pub(super) fn is_lost(err: &mysql_async::Error) -> bool {
+    err.is_fatal()
+}
+
+/// Where a syntax error points: MySQL says `... near '<text>' at line <n>`,
+/// with the text following the error (cut after 80 characters; empty at the
+/// end). The byte offset of that text in `sql`, searched from line `n`.
+pub(super) fn syntax_position(message: &str, sql: &str) -> Option<usize> {
+    let start = message.find("near '")? + "near '".len();
+    let end = message.rfind("' at line ")?;
+    let near = message.get(start..end)?;
+    let line: usize = message[end + "' at line ".len()..].trim().parse().ok()?;
+    let line_start = if line <= 1 {
+        0
+    } else {
+        sql.match_indices('\n').nth(line - 2).map(|(i, _)| i + 1)?
+    };
+    if near.is_empty() {
+        return Some(sql.trim_end().len());
+    }
+    sql[line_start..]
+        .find(near)
+        .map(|i| line_start + i)
+        .or_else(|| sql.find(near))
+}
+
+/// Phrases an execution error, with the position a syntax error points at.
+pub(super) fn exec_error(err: &mysql_async::Error, sql: &str) -> ExecError {
+    let position = match err {
+        mysql_async::Error::Server(server) if server.code == PARSE_ERROR => {
+            syntax_position(&server.message, sql)
+        }
+        _ => None,
+    };
+    ExecError {
+        message: describe(err).0,
+        position,
+    }
+}
+
+/// Turns a failed prepare into a problem with the statement, or an error when
+/// the failure is not about the statement (connection lost).
+fn classify(err: &mysql_async::Error, sql: &str) -> Result<Option<Problem>, DbError> {
+    let mysql_async::Error::Server(server) = err else {
+        return Err(describe(err));
+    };
+    if server.code == UNSUPPORTED_PS {
+        return Ok(None);
+    }
+    let located = exec_error(err, sql);
+    Ok(Some(Problem {
+        message: located.message,
+        position: located.position,
+        severity: if server.code == PARSE_ERROR {
+            Severity::Error
+        } else {
+            Severity::Warning
+        },
+    }))
+}
+
+/// A string literal that cannot break out of its quotes, whatever the SQL mode.
+fn literal(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(text.len() * 2 + 24);
+    hex.push_str("convert(X'");
+    for b in text.bytes() {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex.push_str("' using utf8mb4)");
+    hex
+}
+
+/// A quoted identifier.
+pub(super) fn quote_ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// The statement that makes `database` the default one.
+#[must_use]
+pub fn use_sql(database: &str) -> String {
+    format!("use {}", quote_ident(database))
+}
+
+/// Connection options; `tls` with TLS (certificates are not verified, like
+/// libpq's `prefer`/`require`).
+fn opts(config: &MysqlConfig, password: Option<&str>, database: Option<&str>, tls: bool) -> Opts {
+    let mut builder = OptsBuilder::default()
+        .ip_or_hostname(config.host.clone())
+        .tcp_port(config.port)
+        .user(Some(config.user.clone()))
+        .pass(password.map(str::to_owned))
+        .db_name(database.map(str::to_owned))
+        // Connecting to localhost would switch to the Unix socket otherwise.
+        .prefer_socket(false)
+        .stmt_cache_size(0);
+    if tls {
+        builder = builder.ssl_opts(Some(
+            SslOpts::default()
+                .with_danger_accept_invalid_certs(true)
+                .with_danger_skip_domain_validation(true),
+        ));
+    }
+    builder.into()
+}
+
+async fn connect_with(opts: Opts) -> Result<Conn, mysql_async::Error> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, Conn::new(opts)).await {
+        Ok(result) => result,
+        Err(_) => Err(mysql_async::Error::Other(
+            "timed out connecting to the server".into(),
+        )),
+    }
+}
+
+/// Phrases a failed connect, keeping whether it was about the password.
+fn describe_connect(err: &mysql_async::Error) -> ConnectError {
+    ConnectError {
+        message: describe(err).0,
+        auth_failed: matches!(err, mysql_async::Error::Server(s) if s.code == ACCESS_DENIED),
+    }
+}
+
+/// Connects as `ssl_mode` says: `prefer` falls back to a plain connection when
+/// the server offers no TLS. Returns the options that worked.
+async fn connect(
+    config: &MysqlConfig,
+    password: Option<&str>,
+    database: Option<&str>,
+) -> Result<(Conn, Opts), ConnectError> {
+    let tls = config.ssl_mode != SslMode::Disable;
+    let first = opts(config, password, database, tls);
+    match connect_with(first.clone()).await {
+        Ok(conn) => Ok((conn, first)),
+        Err(mysql_async::Error::Driver(mysql_async::DriverError::NoClientSslFlagFromServer))
+            if config.ssl_mode == SslMode::Prefer =>
+        {
+            let plain = opts(config, password, database, false);
+            match connect_with(plain.clone()).await {
+                Ok(conn) => Ok((conn, plain)),
+                Err(err) => Err(describe_connect(&err)),
+            }
+        }
+        Err(mysql_async::Error::Driver(mysql_async::DriverError::NoClientSslFlagFromServer)) => {
+            Err(ConnectError::from(DbError(
+                "the server does not support TLS (ssl_mode = \"require\")".into(),
+            )))
+        }
+        Err(err) => Err(describe_connect(&err)),
+    }
+}
+
+/// Kills the query running on the execution connection, from a connection of
+/// its own (`KILL QUERY`). Holds the options and the connection id.
+#[derive(Clone, Default)]
+pub struct Killer(Arc<Mutex<Option<(Opts, u32)>>>);
+
+impl Killer {
+    fn set(&self, target: Option<(Opts, u32)>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = target;
+    }
+
+    /// Asks the server to stop whatever runs on the execution connection. Does
+    /// nothing before it opened; failures are logged (the caller then waits).
+    pub async fn kill(&self) {
+        let target = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some((opts, id)) = target else {
+            return;
+        };
+        let result = async {
+            let mut conn = connect_with(opts).await?;
+            conn.query_drop(format!("kill query {id}")).await?;
+            conn.disconnect().await
+        }
+        .await;
+        if let Err(err) = result {
+            tracing::warn!("cancelling the query failed: {}", describe(&err));
+        }
+    }
+}
+
+/// The metadata connection and when it was last used.
+struct Meta {
+    conn: Conn,
+    used: Instant,
+}
+
+pub struct MySession {
+    meta: tokio::sync::Mutex<Meta>,
+    config: MysqlConfig,
+    password: Option<String>,
+    /// MariaDB rather than MySQL (some catalog queries differ).
+    mariadb: bool,
+    /// The execution connection, opened on first use and separate from the one
+    /// used for metadata, so browsing works while a result is open or a query runs.
+    exec: tokio::sync::Mutex<Option<MyExec>>,
+    killer: Killer,
+    /// The default database (`USE`).
+    default_database: Mutex<Option<String>>,
+    /// The default changed: `USE` it on the execution connection before the
+    /// next statement (until then a `USE` of the user's stays).
+    exec_db_stale: std::sync::atomic::AtomicBool,
+}
+
+impl MySession {
+    pub async fn connect(
+        config: &MysqlConfig,
+        password: Option<&str>,
+    ) -> Result<Self, ConnectError> {
+        let (mut conn, _) = connect(config, password, config.database.as_deref()).await?;
+        let version: Option<String> = conn
+            .query_first("select version()")
+            .await
+            .map_err(|e| ConnectError::from(describe(&e)))?;
+        Ok(Self {
+            meta: tokio::sync::Mutex::new(Meta {
+                conn,
+                used: Instant::now(),
+            }),
+            config: config.clone(),
+            password: password.map(str::to_owned),
+            mariadb: version.is_some_and(|v| v.contains("MariaDB")),
+            exec: tokio::sync::Mutex::new(None),
+            killer: Killer::default(),
+            default_database: Mutex::new(config.database.clone()),
+            exec_db_stale: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn database(&self) -> Option<String> {
+        self.default_database
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The metadata connection; reconnected first when the server closed it
+    /// (e.g. after `wait_timeout`).
+    async fn meta(&self) -> Result<tokio::sync::MutexGuard<'_, Meta>, DbError> {
+        let mut meta = self.meta.lock().await;
+        let lost = meta.conn.is_disconnected()
+            || (meta.used.elapsed() > IDLE_CHECK && meta.conn.ping().await.is_err());
+        if lost {
+            let database = self.database();
+            let (conn, _) = connect(&self.config, self.password.as_deref(), database.as_deref())
+                .await
+                .map_err(DbError::from)?;
+            meta.conn = conn;
+        }
+        meta.used = Instant::now();
+        Ok(meta)
+    }
+
+    /// Rows of a metadata query, every value as text.
+    async fn rows(&self, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
+        let rows: Vec<mysql_async::Row> = self
+            .meta()
+            .await?
+            .conn
+            .query(sql)
+            .await
+            .map_err(|e| describe(&e))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| row.unwrap().into_iter().map(text).collect())
+            .collect())
+    }
+
+    /// Changes the default database: at once on the metadata connection, on
+    /// the execution connection before its next statement. MySQL cannot leave
+    /// a database, so clearing it reconnects the metadata connection and leaves
+    /// the execution connection where it is until it reconnects.
+    pub async fn set_default_schema(&self, database: Option<String>) -> Result<(), DbError> {
+        {
+            let mut meta = self.meta().await?;
+            if let Some(database) = &database {
+                meta.conn
+                    .query_drop(use_sql(database))
+                    .await
+                    .map_err(|e| describe(&e))?;
+            } else {
+                let (conn, _) = connect(&self.config, self.password.as_deref(), None)
+                    .await
+                    .map_err(DbError::from)?;
+                meta.conn = conn;
+            }
+        }
+        self.exec_db_stale
+            .store(database.is_some(), std::sync::atomic::Ordering::SeqCst);
+        *self
+            .default_database
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = database;
+        Ok(())
+    }
+
+    /// Handle that kills the query running on the execution connection.
+    pub fn killer(&self) -> Killer {
+        self.killer.clone()
+    }
+
+    /// Opens the execution connection if it is not open (or was lost).
+    async fn ensure_exec(&self, exec: &mut Option<MyExec>) -> Result<(), DbError> {
+        if let Some(open) = exec.as_ref() {
+            open.check().await;
+        }
+        if exec.as_ref().is_none_or(MyExec::is_closed) {
+            if let Some(old) = exec.take() {
+                old.close();
+            }
+            let database = self.database();
+            let (mut conn, opts) =
+                connect(&self.config, self.password.as_deref(), database.as_deref())
+                    .await
+                    .map_err(DbError::from)?;
+            conn.query_drop(NET_WRITE_TIMEOUT)
+                .await
+                .map_err(|e| describe(&e))?;
+            // A fresh connection is in the current default already.
+            self.exec_db_stale
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            let killer_opts = OptsBuilder::from_opts(opts).db_name(None::<String>);
+            self.killer.set(Some((killer_opts.into(), conn.id())));
+            *exec = Some(MyExec::start(conn, self.killer.clone()));
+        }
+        Ok(())
+    }
+
+    pub async fn prepare_execution(&self) -> Result<(), DbError> {
+        self.ensure_exec(&mut *self.exec.lock().await).await
+    }
+
+    pub async fn execute(
+        &self,
+        sql: &str,
+        page_size: usize,
+        values: CellValues,
+    ) -> Result<Outcome, ExecError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
+        let Some(exec) = exec.as_ref() else {
+            return Err(ExecError::new("no execution connection"));
+        };
+        if self
+            .exec_db_stale
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && let Some(database) = self.database()
+        {
+            exec.batch(&use_sql(&database)).await?;
+        }
+        exec.execute(sql, page_size, values).await
+    }
+
+    /// The transaction state of the execution connection (idle when it is not
+    /// open: a lost connection lost its transaction).
+    pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {
+        match self.exec.lock().await.as_ref() {
+            Some(exec) if !exec.is_closed() => exec.transaction_state().await,
+            _ => Ok(TransactionState::Idle),
+        }
+    }
+
+    /// Runs a transaction statement (`begin`, `commit`, `rollback`) on the
+    /// execution connection, closing its open result first.
+    pub async fn transaction(&self, sql: &str) -> Result<(), DbError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
+        match exec.as_ref() {
+            Some(exec) => exec.batch(sql).await,
+            None => Err(DbError("no execution connection".into())),
+        }
+    }
+
+    pub async fn close_result(&self) {
+        if let Some(exec) = self.exec.lock().await.as_ref() {
+            exec.close_result().await;
+        }
+    }
+
+    pub async fn fetch(&self, page_size: usize) -> Result<Page, DbError> {
+        match self.exec.lock().await.as_ref() {
+            Some(exec) => exec.fetch(page_size).await,
+            None => Err(DbError("nothing has been executed yet".into())),
+        }
+    }
+
+    /// Checks a statement by preparing it on the metadata connection (nothing
+    /// runs). Statements MySQL cannot prepare are not checked.
+    pub async fn check(&self, sql: &str) -> Result<Option<Problem>, DbError> {
+        let mut meta = self.meta().await?;
+        match meta.conn.prep(sql).await {
+            Ok(statement) => {
+                meta.conn.close(statement).await.map_err(|e| describe(&e))?;
+                Ok(None)
+            }
+            Err(err) => classify(&err, sql),
+        }
+    }
+
+    pub async fn server_version(&self) -> Result<String, DbError> {
+        let rows = self.rows("select version()").await?;
+        let version = rows
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next().flatten())
+            .unwrap_or_default();
+        Ok(version_label(&version))
+    }
+
+    pub async fn schemas(&self) -> Result<Vec<String>, DbError> {
+        Ok(self
+            .rows(&format!(
+                "select schema_name from information_schema.schemata \
+                 where schema_name not in ({SYSTEM_DATABASES}) order by schema_name"
+            ))
+            .await?
+            .into_iter()
+            .filter_map(|r| r.into_iter().next().flatten())
+            .collect())
+    }
+
+    pub async fn relations(&self, schema: &str) -> Result<Vec<Relation>, DbError> {
+        Ok(self
+            .rows(&format!(
+                "select table_name, table_type from information_schema.tables \
+                 where table_schema = {} order by table_name",
+                literal(schema)
+            ))
+            .await?
+            .into_iter()
+            .map(|r| {
+                let mut r = r.into_iter();
+                let name = r.next().flatten().unwrap_or_default();
+                let view = r.next().flatten().as_deref() == Some("VIEW");
+                Relation {
+                    name,
+                    kind: if view {
+                        RelationKind::View
+                    } else {
+                        RelationKind::Table
+                    },
+                    indexable: !view,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn columns(&self, schema: &str, relation: &str) -> Result<Vec<Column>, DbError> {
+        Ok(self
+            .rows(&format!(
+                "select column_name, column_type, is_nullable = 'YES', column_key = 'PRI' \
+                 from information_schema.columns \
+                 where table_schema = {} and table_name = {} order by ordinal_position",
+                literal(schema),
+                literal(relation)
+            ))
+            .await?
+            .into_iter()
+            .map(|r| {
+                let mut r = r.into_iter().map(Option::unwrap_or_default);
+                let mut next = || r.next().unwrap_or_default();
+                Column {
+                    name: next(),
+                    data_type: next(),
+                    nullable: next() == "1",
+                    primary_key: next() == "1",
+                }
+            })
+            .collect())
+    }
+
+    pub async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<Index>, DbError> {
+        // MariaDB has no functional key parts (MySQL's `expression`).
+        let part = if self.mariadb {
+            "s.column_name"
+        } else {
+            "coalesce(s.column_name, concat('(', s.expression, ')'))"
+        };
+        let rows = self
+            .rows(&format!(
+                "select s.index_name, {part}, s.sub_part, s.non_unique = 0, s.index_type, \
+                 exists (select 1 from information_schema.table_constraints c \
+                         where c.table_schema = s.table_schema and c.table_name = s.table_name \
+                           and c.constraint_name = s.index_name \
+                           and c.constraint_type in ('PRIMARY KEY', 'UNIQUE')) \
+                 from information_schema.statistics s \
+                 where s.table_schema = {} and s.table_name = {} \
+                 order by s.index_name = 'PRIMARY' desc, s.index_name, s.seq_in_index",
+                literal(schema),
+                literal(relation)
+            ))
+            .await?;
+        let mut indexes: Vec<Index> = Vec::new();
+        for row in rows {
+            let mut r = row.into_iter();
+            let name = r.next().flatten().unwrap_or_default();
+            let column = r.next().flatten().unwrap_or_else(|| "<expression>".into());
+            let column = match r.next().flatten() {
+                Some(length) => format!("{column}({length})"),
+                None => column,
+            };
+            if let Some(index) = indexes.last_mut().filter(|i| i.name == name) {
+                index.columns.push(column);
+                continue;
+            }
+            let unique = r.next().flatten().as_deref() == Some("1");
+            let method = r.next().flatten().map(|m| m.to_ascii_lowercase());
+            let constraint = r.next().flatten().as_deref() == Some("1");
+            indexes.push(Index {
+                primary_key: name == "PRIMARY",
+                name,
+                columns: vec![column],
+                unique,
+                constraint,
+                method,
+                partial: false,
+                predicate: None,
+            });
+        }
+        Ok(indexes)
+    }
+
+    pub async fn catalog(&self) -> Result<super::catalog::Catalog, DbError> {
+        use super::catalog::{Catalog, ColumnInfo, RelationInfo, SchemaCatalog};
+        let mut schemas: Vec<SchemaCatalog> = self
+            .schemas()
+            .await?
+            .into_iter()
+            .map(|name| SchemaCatalog {
+                name,
+                relations: Vec::new(),
+            })
+            .collect();
+        let rows = self
+            .rows(&format!(
+                "select t.table_schema, t.table_name, t.table_type, t.table_comment, \
+                 c.column_name, c.column_type, c.is_nullable = 'YES', c.column_key = 'PRI', \
+                 c.column_default, c.column_comment \
+                 from information_schema.tables t \
+                 left join information_schema.columns c \
+                   on c.table_schema = t.table_schema and c.table_name = t.table_name \
+                 where t.table_schema not in ({SYSTEM_DATABASES}) \
+                 order by t.table_schema, t.table_name, c.ordinal_position"
+            ))
+            .await?;
+        for row in rows {
+            let mut r = row.into_iter();
+            let mut next = || r.next().flatten();
+            let schema_name = next().unwrap_or_default();
+            let relation_name = next().unwrap_or_default();
+            let view = next().as_deref() == Some("VIEW");
+            let comment = next().filter(|c| !(c.is_empty() || view && c == "VIEW"));
+            let Some(schema) = schemas.iter_mut().find(|s| s.name == schema_name) else {
+                continue;
+            };
+            if schema
+                .relations
+                .last()
+                .is_none_or(|r| r.name != relation_name)
+            {
+                schema.relations.push(RelationInfo {
+                    name: relation_name,
+                    kind: if view {
+                        RelationKind::View
+                    } else {
+                        RelationKind::Table
+                    },
+                    comment,
+                    columns: Vec::new(),
+                });
+            }
+            if let (Some(name), Some(relation)) = (next(), schema.relations.last_mut()) {
+                relation.columns.push(ColumnInfo {
+                    name,
+                    data_type: next().unwrap_or_default(),
+                    nullable: next().as_deref() != Some("0"),
+                    primary_key: next().as_deref() == Some("1"),
+                    default: next(),
+                    comment: next().filter(|c| !c.is_empty()),
+                });
+            }
+        }
+        Ok(Catalog {
+            schemas,
+            functions: self.functions().await?,
+            search_path: self.current_database().await?.into_iter().collect(),
+        })
+    }
+
+    /// The database unqualified names refer to on the metadata connection.
+    async fn current_database(&self) -> Result<Option<String>, DbError> {
+        Ok(self
+            .rows("select database()")
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next().flatten()))
+    }
+
+    /// Stored functions of the user's databases, and built-in functions.
+    async fn functions(&self) -> Result<Vec<super::catalog::FunctionInfo>, DbError> {
+        use super::catalog::FunctionInfo;
+        let rows = self
+            .rows(&format!(
+                "select r.routine_schema, r.routine_name, \
+                 coalesce((select group_concat(concat(p.parameter_name, ' ', p.dtd_identifier) \
+                                  order by p.ordinal_position separator ', ') \
+                           from information_schema.parameters p \
+                           where p.specific_schema = r.routine_schema \
+                             and p.specific_name = r.specific_name \
+                             and p.ordinal_position > 0), ''), \
+                 r.dtd_identifier \
+                 from information_schema.routines r \
+                 where r.routine_type = 'FUNCTION' \
+                   and r.routine_schema not in ({SYSTEM_DATABASES}) \
+                 order by r.routine_name, r.routine_schema"
+            ))
+            .await?;
+        let mut functions: Vec<FunctionInfo> = rows
+            .into_iter()
+            .map(|row| {
+                let mut r = row.into_iter().map(Option::unwrap_or_default);
+                let mut next = || r.next().unwrap_or_default();
+                FunctionInfo {
+                    schema: next(),
+                    name: next(),
+                    arguments: next(),
+                    result: next(),
+                }
+            })
+            .collect();
+        functions.extend(BUILT_IN_FUNCTIONS.iter().map(|name| FunctionInfo {
+            schema: String::new(),
+            name: (*name).to_owned(),
+            arguments: String::new(),
+            result: String::new(),
+        }));
+        Ok(functions)
+    }
+
+    pub fn close(self) {
+        let meta = self.meta.into_inner();
+        tokio::spawn(async move {
+            if let Err(err) = meta.conn.disconnect().await {
+                tracing::debug!("closing the metadata connection: {err}");
+            }
+        });
+        if let Some(exec) = self.exec.into_inner() {
+            exec.close();
+        }
+    }
+}
+
+/// `MySQL 8.0.40` or `MariaDB 10.11.9` from `version()`.
+fn version_label(version: &str) -> String {
+    match version.split_once("-MariaDB") {
+        Some((number, _)) => format!("MariaDB {number}"),
+        None => format!("MySQL {version}"),
+    }
+}
+
+/// A metadata value as text (the text protocol sends everything as bytes).
+fn text(value: Value) -> Option<String> {
+    match value {
+        Value::NULL => None,
+        Value::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        other => Some(other.as_sql(true)),
+    }
+}
+
+/// Common built-in functions of MySQL and MariaDB, for completion.
+const BUILT_IN_FUNCTIONS: &[&str] = &[
+    "abs",
+    "acos",
+    "adddate",
+    "addtime",
+    "aes_decrypt",
+    "aes_encrypt",
+    "any_value",
+    "ascii",
+    "asin",
+    "atan",
+    "atan2",
+    "avg",
+    "benchmark",
+    "bin",
+    "bit_and",
+    "bit_count",
+    "bit_length",
+    "bit_or",
+    "bit_xor",
+    "cast",
+    "ceil",
+    "ceiling",
+    "char",
+    "char_length",
+    "character_length",
+    "charset",
+    "coalesce",
+    "collation",
+    "concat",
+    "concat_ws",
+    "connection_id",
+    "conv",
+    "convert",
+    "convert_tz",
+    "cos",
+    "cot",
+    "count",
+    "crc32",
+    "cume_dist",
+    "curdate",
+    "current_date",
+    "current_role",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "curtime",
+    "database",
+    "date",
+    "date_add",
+    "date_format",
+    "date_sub",
+    "datediff",
+    "day",
+    "dayname",
+    "dayofmonth",
+    "dayofweek",
+    "dayofyear",
+    "degrees",
+    "dense_rank",
+    "elt",
+    "exp",
+    "export_set",
+    "extract",
+    "field",
+    "find_in_set",
+    "first_value",
+    "floor",
+    "format",
+    "found_rows",
+    "from_base64",
+    "from_days",
+    "from_unixtime",
+    "greatest",
+    "group_concat",
+    "hex",
+    "hour",
+    "if",
+    "ifnull",
+    "inet_aton",
+    "inet_ntoa",
+    "insert",
+    "instr",
+    "is_ipv4",
+    "is_ipv6",
+    "isnull",
+    "json_array",
+    "json_arrayagg",
+    "json_contains",
+    "json_contains_path",
+    "json_extract",
+    "json_insert",
+    "json_keys",
+    "json_length",
+    "json_merge_patch",
+    "json_object",
+    "json_objectagg",
+    "json_quote",
+    "json_remove",
+    "json_replace",
+    "json_search",
+    "json_set",
+    "json_table",
+    "json_type",
+    "json_unquote",
+    "json_valid",
+    "lag",
+    "last_day",
+    "last_insert_id",
+    "last_value",
+    "lcase",
+    "lead",
+    "least",
+    "left",
+    "length",
+    "ln",
+    "load_file",
+    "localtime",
+    "localtimestamp",
+    "locate",
+    "log",
+    "log10",
+    "log2",
+    "lower",
+    "lpad",
+    "ltrim",
+    "make_set",
+    "makedate",
+    "maketime",
+    "max",
+    "md5",
+    "microsecond",
+    "mid",
+    "min",
+    "minute",
+    "mod",
+    "month",
+    "monthname",
+    "now",
+    "nth_value",
+    "ntile",
+    "nullif",
+    "oct",
+    "octet_length",
+    "ord",
+    "percent_rank",
+    "period_add",
+    "period_diff",
+    "pi",
+    "position",
+    "pow",
+    "power",
+    "quarter",
+    "quote",
+    "radians",
+    "rand",
+    "rank",
+    "regexp_instr",
+    "regexp_like",
+    "regexp_replace",
+    "regexp_substr",
+    "release_lock",
+    "repeat",
+    "replace",
+    "reverse",
+    "right",
+    "round",
+    "row_count",
+    "row_number",
+    "rpad",
+    "rtrim",
+    "schema",
+    "sec_to_time",
+    "second",
+    "session_user",
+    "sha1",
+    "sha2",
+    "sign",
+    "sin",
+    "sleep",
+    "soundex",
+    "space",
+    "sqrt",
+    "std",
+    "stddev",
+    "stddev_pop",
+    "stddev_samp",
+    "str_to_date",
+    "strcmp",
+    "subdate",
+    "substr",
+    "substring",
+    "substring_index",
+    "subtime",
+    "sum",
+    "sysdate",
+    "system_user",
+    "tan",
+    "time",
+    "time_format",
+    "time_to_sec",
+    "timediff",
+    "timestamp",
+    "timestampadd",
+    "timestampdiff",
+    "to_base64",
+    "to_days",
+    "to_seconds",
+    "trim",
+    "truncate",
+    "ucase",
+    "uncompress",
+    "unhex",
+    "unix_timestamp",
+    "upper",
+    "user",
+    "utc_date",
+    "utc_time",
+    "utc_timestamp",
+    "uuid",
+    "uuid_short",
+    "var_pop",
+    "var_samp",
+    "variance",
+    "version",
+    "week",
+    "weekday",
+    "weekofyear",
+    "year",
+    "yearweek",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PasswordSource;
+
+    fn config() -> MysqlConfig {
+        MysqlConfig {
+            host: "db".into(),
+            port: 3307,
+            database: Some("shop".into()),
+            user: "me".into(),
+            ssl_mode: SslMode::Require,
+            password: PasswordSource::Keyring,
+        }
+    }
+
+    #[test]
+    fn options_carry_settings_and_password() {
+        let opts = opts(&config(), Some("pw"), Some("shop"), true);
+        assert_eq!(opts.ip_or_hostname(), "db");
+        assert_eq!(opts.tcp_port(), 3307);
+        assert_eq!(opts.user(), Some("me"));
+        assert_eq!(opts.pass(), Some("pw"));
+        assert_eq!(opts.db_name(), Some("shop"));
+        assert!(opts.ssl_opts().is_some());
+        assert!(!opts.prefer_socket());
+        let plain = super::opts(&config(), None, None, false);
+        assert_eq!(plain.pass(), None);
+        assert_eq!(plain.db_name(), None);
+        assert!(plain.ssl_opts().is_none());
+    }
+
+    #[test]
+    fn syntax_errors_point_at_the_text_mysql_names() {
+        let message = |near: &str, line: usize| {
+            format!(
+                "You have an error in your SQL syntax; check the manual that corresponds to \
+                 your MySQL server version for the right syntax to use near '{near}' at line {line}"
+            )
+        };
+        let sql = "select ä, * frm t";
+        assert_eq!(syntax_position(&message("frm t", 1), sql), sql.find("frm"));
+        let sql = "select 1,\n  2 frm t frm u";
+        assert_eq!(
+            syntax_position(&message("frm u", 2), sql),
+            sql.find("frm u")
+        );
+        assert_eq!(syntax_position(&message("", 1), "select 1 + "), Some(10));
+        assert_eq!(syntax_position("Table 'x' doesn't exist", "select"), None);
+        assert_eq!(syntax_position(&message("nowhere", 1), "select"), None);
+        assert_eq!(syntax_position(&message("x", 9), "select x"), None);
+    }
+
+    #[test]
+    fn literals_and_identifiers_are_quoted() {
+        assert_eq!(literal("a'b"), "convert(X'612762' using utf8mb4)");
+        assert_eq!(quote_ident("we`ird"), "`we``ird`");
+        assert_eq!(use_sql("shop"), "use `shop`");
+    }
+
+    #[test]
+    fn version_labels() {
+        assert_eq!(version_label("8.0.40"), "MySQL 8.0.40");
+        assert_eq!(version_label("10.11.9-MariaDB-ubu2204"), "MariaDB 10.11.9");
+        assert_eq!(text(Value::NULL), None);
+        assert_eq!(text(Value::Int(3)).as_deref(), Some("3"));
+        assert!(BUILT_IN_FUNCTIONS.is_sorted());
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_gives_readable_error() {
+        let config = MysqlConfig {
+            host: "127.0.0.1".into(),
+            port: 1, // Nothing listens on port 1.
+            ssl_mode: SslMode::Disable,
+            ..config()
+        };
+        let Err(err) = MySession::connect(&config, None).await else {
+            panic!("connecting to port 1 should fail");
+        };
+        assert!(
+            err.message.to_lowercase().contains("refused")
+                || err.message.to_lowercase().contains("connect"),
+            "{err}"
+        );
+        assert!(!err.auth_failed);
+        Killer::default().kill().await; // Nothing to kill: no-op.
+    }
+}

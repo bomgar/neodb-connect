@@ -34,6 +34,35 @@ describe("ConnectionDialog", () => {
     );
   });
 
+  it("creates a MySQL connection with its port and an optional default database", async () => {
+    const fake = fakeConnectionBackend();
+    const onSaved = vi.fn();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={onSaved} />);
+    type(/Id/, "shop");
+    fireEvent.change(screen.getByLabelText("Engine"), { target: { value: "mysql" } });
+    expect(input("Port").value).toBe("3306");
+    expect(input("Default database").placeholder).toBe("optional");
+    expect(screen.getByRole("option", { name: "MySQL / MariaDB" })).toBeInTheDocument();
+    type("User", "me");
+    fireEvent.change(screen.getByLabelText("Password source"), { target: { value: "env" } });
+    expect(input("Environment variable").placeholder).toBe("MYSQL_PWD");
+    type("Environment variable", "SHOP_PW");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("shop"));
+    expect(fake.save.mock.calls[0]?.[2]).toEqual({
+      name: null,
+      engine: {
+        engine: "mysql",
+        host: "localhost",
+        port: 3306,
+        database: null,
+        user: "me",
+        sslMode: "prefer",
+        password: { kind: "env", var: "SHOP_PW" },
+      },
+    });
+  });
+
   it("fills the sqlite file from the file picker", async () => {
     const fake = fakeConnectionBackend();
     render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={vi.fn()} />);

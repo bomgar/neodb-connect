@@ -4,7 +4,8 @@ A database client in the spirit of DBeaver / DataGrip whose editor is a real,
 embedded **Neovim** with your own configuration. SQL features (execution,
 diagnostics, completion) are provided through a built-in language server.
 
-> **Status:** early development: editor, connections (PostgreSQL, SQLite), running
+> **Status:** early development: editor, connections (PostgreSQL, MySQL / MariaDB,
+> SQLite), running
 > SQL with paged results, diagnostics, completion and theming work. See
 > [`docs/product.md`](docs/product.md), [`docs/architecture.md`](docs/architecture.md),
 > the [decision records](docs/decisions/README.md) and the
@@ -118,6 +119,17 @@ password = "keyring"         # "keyring" | "prompt" | "none" | { env = "PGPASSWO
 ```
 
 ```toml
+name = "Shop"                # MySQL 8.0+ or MariaDB 10.11+
+engine = "mysql"
+host = "localhost"
+port = 3306
+database = "shop"            # optional: the default database
+user = "app"
+ssl_mode = "prefer"          # disable | prefer | require
+password = "prompt"          # "keyring" | "prompt" | "none" | { env = "MYSQL_PWD" }
+```
+
+```toml
 engine = "sqlite"
 path = "app.db"              # relative to the connection folder, ~/…, or absolute
 ```
@@ -133,11 +145,11 @@ Background checks never ask: they start once the password is known. When the ser
 rejects a password from the keychain or a prompt, querymoon asks again (and, for
 the keychain, updates the stored one). **Test** in the
 connection dialog uses the stored password only while host, port, database and
-user still match the saved connection; after changing one of them, type the
-password to test.
+user still match the saved connection (MySQL: host, port and user); after changing
+one of them, type the password to test.
 
-The tree shows each connection's SQL files and, once connected, its schemas,
-tables and views. Each table has a **Columns** and an **Indexes** folder (views only
+The tree shows each connection's SQL files and, once connected, its schemas
+(MySQL: its databases, all those the user may access), tables and views. Each table has a **Columns** and an **Indexes** folder (views only
 Columns; PostgreSQL materialized views both). An index shows its columns or
 expressions and whether it is the primary key, unique (or backs a unique
 constraint), its method when not `btree`, and the `WHERE` of a partial index
@@ -261,7 +273,7 @@ end
 ### Diagnostics while typing
 
 Shortly after you stop typing, the database checks each changed statement
-without running it (PostgreSQL prepares it, SQLite compiles it), so the checks
+without running it (PostgreSQL and MySQL prepare it, SQLite compiles it), so the checks
 match your database exactly:
 
 - syntax errors are **errors**,
@@ -287,13 +299,23 @@ The schema is loaded once per connection and reloaded after statements that chan
 it (`CREATE`, `ALTER`, `DROP`, …). For changes made elsewhere, use **Refresh** in
 the connection's context menu.
 
-### Default schema (PostgreSQL)
+### Default schema (PostgreSQL) and default database (MySQL)
 
 Right-click a schema in the tree and choose **Use as default schema**: unqualified
 names (`select * from orders`) then resolve there when running, checking and
 completing. The default schema is shown bold; it is saved as `default_schema` in the
 connection's `connection.toml`. A `SET search_path` in your own SQL takes over until
 the connection is reopened.
+
+For MySQL the same is the **default database** (**Use as default database**): it is
+the connection's `database` (also in the connection dialog), applied with `USE`. A
+`USE` in your own SQL takes over until the default is changed again. MySQL cannot
+leave a database, so clearing the default applies to running SQL only after the
+connection is reopened.
+
+MySQL statements are split at `;` outside strings, backtick names, comments and
+the `BEGIN … END` bodies of procedures, functions, triggers and events. `DELIMITER`
+is a command of the `mysql` client, not SQL: leave it out.
 
 ### Running SQL
 
@@ -351,7 +373,8 @@ Running anywhere else (a buffer without a file, a file outside a connection's
 - **Transactions:** each connection keeps one session for running SQL, shared by
   its files, so they share one transaction. The strip above the editor shows the
   current file's connection with an **Auto-commit** checkbox, "Transaction open"
-  (or "Transaction failed": PostgreSQL refuses everything until you roll back),
+  (or "Transaction failed": PostgreSQL refuses everything until you roll back;
+  in MySQL an error leaves the transaction open, and DDL commits it),
   and **Commit** / **Rollback**. Auto-commit is on for every new session: each
   statement commits on its own unless your SQL starts a transaction (`BEGIN` …).
   With auto-commit off, a run opens a transaction, which stays open until you
@@ -361,10 +384,11 @@ Running anywhere else (a buffer without a file, a file outside a connection's
   or cancel.
 - **Paging** reads the query's result as it comes: nothing is added to your SQL,
   and pages never overlap or skip rows. A partly read result keeps its query open
-  (in PostgreSQL: its snapshot and read locks) until you scroll to the end, run
+  (in PostgreSQL: its snapshot and read locks; in MySQL a closed result's query is
+  stopped with `KILL QUERY`) until you scroll to the end, run
   another statement on that connection, or leave it for a minute
   (`idle_close_secs`). The loaded rows stay visible after that. Statements that
-  change data (`INSERT`/`UPDATE`/`DELETE`/`MERGE` … `RETURNING`) are never left
+  change data (`INSERT`/`UPDATE`/`DELETE`/`MERGE` … `RETURNING`, also MariaDB's) are never left
   open: they run to the end and commit at once; at most 10 000 of their returned
   rows are kept, the status line says how many more there were.
 

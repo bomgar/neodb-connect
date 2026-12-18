@@ -142,17 +142,18 @@ export function ConnectionTree({
       }
       const schema = schemaOf(row);
       const engine = rows.find((r) => r.item.type === "connection" && r.item.connection.id === id);
-      const postgres =
-        engine?.item.type === "connection" && engine.item.connection.engine === "postgres";
-      if (schema && postgres) {
+      const kind = engine?.item.type === "connection" ? engine.item.connection.engine : null;
+      // A MySQL server's databases are its schemas.
+      const level = kind === "mysql" ? "database" : "schema";
+      if (schema && (kind === "postgres" || kind === "mysql")) {
         return [
           schema.isDefault
             ? {
-                label: "Clear default schema",
+                label: `Clear default ${level}`,
                 onSelect: () => actions.onSetDefaultSchema(id, null),
               }
             : {
-                label: "Use as default schema",
+                label: `Use as default ${level}`,
                 onSelect: () => actions.onSetDefaultSchema(id, schema.name),
               },
           refresh,

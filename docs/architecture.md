@@ -11,7 +11,7 @@ language server (LSP over a private Unix socket).
  ┌──────────── Tauri app (Rust) ──────────────┐        ┌─ Webview (frontend) ─┐
  │  nvim UI bridge  ◄── msgpack-RPC ──► nvim  │◄──────►│ editor grid (canvas) │
  │  SQL language server ◄── LSP ──────► nvim  │ events │ connection tree      │
- │  DB driver layer (pg, sqlite, ...)         │◄──────►│ result tables        │
+ │  DB driver layer (pg, mysql, sqlite)       │◄──────►│ result tables        │
  │  connection/config store, theme service    │        │ theme (CSS vars)     │
  └────────────────────────────────────────────┘        └──────────────────────┘
 ```
@@ -27,7 +27,7 @@ result panel").
 | `crates/app` (`querymoon`) | Tauri app: startup glue, Tauri commands (thin wrappers), editor lifecycle, connection manager, execution (runs, paging, cancel), exports, theme, settings, file watcher |
 | `crates/nvim` (`querymoon-nvim`) | Find and version-check Neovim, spawn it, UI session (nvim-rs), redraw parsing and grid model; the embedded Lua plugin in `runtime/` |
 | `crates/lsp` (`querymoon-lsp`) | In-process language server (tower-lsp-server): documents, connection binding, `querymoon.run`/`querymoon.cancel`/commit/rollback, diagnostics, SQL analysis, completion/hover/definition; the app implements its `Executor` trait |
-| `crates/db` (`querymoon-db`) | `connection.toml` schema, working-directory store, keychain secrets, drivers (PostgreSQL, SQLite), statement splitter, paged execution, checks, schema catalog, CSV/TSV/JSON Lines writers |
+| `crates/db` (`querymoon-db`) | `connection.toml` schema, working-directory store, keychain secrets, drivers (PostgreSQL, MySQL / MariaDB, SQLite), statement splitter, paged execution, checks, schema catalog, CSV/TSV/JSON Lines writers |
 | `ui/` | React frontend: editor canvas, connection tree and dialogs, result panel, theme as CSS variables. `ui/src/backend.ts` is the only place that calls Tauri commands |
 
 ## Startup
@@ -99,12 +99,13 @@ never waits behind a running query or an open result. Exports use a third,
 separate session.
 
 The tree loads children lazily, one level per expand (`Connections::children`):
-connection → (PostgreSQL: databases →) schemas → Tables/Views groups →
+connection → (PostgreSQL: databases →) schemas (MySQL: its databases, ADR 0030) → Tables/Views groups →
 relations → Columns / Indexes folders → columns or indexes. Relation nodes carry `indexable` (tables and
 PostgreSQL materialized views), which decides whether an Indexes folder exists
 without another query. Indexes come from `pg_index` (key columns via
-`pg_get_indexdef`, constraint-backed via `pg_constraint.conindid`) and SQLite's
-`index_list` / `index_xinfo` pragmas. "Reveal in tree" (go to definition) expands
+`pg_get_indexdef`, constraint-backed via `pg_constraint.conindid`), MySQL's
+`information_schema.statistics` (constraint-backed via `table_constraints`) and
+SQLite's `index_list` / `index_xinfo` pragmas. "Reveal in tree" (go to definition) expands
 down to the relation and selects it; its folders stay closed.
 
 **Switching the database** (PostgreSQL, ADR 0029): `Connections` keeps a switched
@@ -146,7 +147,9 @@ connection's catalog, its open result and a remembered check failure.
    run is still going on: then it stays and the rejection is a passing notice.
 4. The first page of a result arrives at once; more pages are fetched on scroll.
    PostgreSQL uses the simple query protocol with client backpressure (values
-   arrive as text), SQLite keeps the open statement on a worker thread. A
+   arrive as text); MySQL the text protocol, its execution connection owned by a
+   task that keeps the open result between commands (`driver/my_exec.rs`; closed
+   early with `KILL QUERY`); SQLite keeps the open statement on a worker thread. A
    connection has one open result: the next statement on it, a minute without
    scrolling or the session closing closes it, and the panel is told
    (`ResultClosed`) and keeps the loaded rows as the result. Data-modifying statements (`... RETURNING`)
@@ -166,7 +169,8 @@ above the editor (`ui/src/session/`). With auto-commit off a run first opens a
 transaction if the database reports none. After every run, every fetch that ends
 a result and every commit/rollback the state is read from the driver
 (`Session::transaction_state`: SQLite `is_autocommit()`, PostgreSQL a
-timestamp probe, `25P02` = failed). On PostgreSQL an open result inside a
+timestamp probe, `25P02` = failed, MySQL the `SERVER_STATUS_IN_TRANS` flag of a
+`DO 0` probe's OK packet). On PostgreSQL an open result inside a
 transaction is guarded by a savepoint, so closing it early does not fail the
 transaction. Commit/rollback come from the header (`transaction_end`) or Neovim
 (`querymoon.commit`, `querymoon.rollback`, `querymoon.toggleAutoCommit` LSP
@@ -178,7 +182,7 @@ frontend calls `app_quit` once the transactions are ended.
 ## Diagnostics and intelligence
 
 - **Live checks:** shortly after typing stops, changed statements are prepared
-  (PostgreSQL) or compiled (SQLite) on the metadata connection; syntax errors are
+  (PostgreSQL, MySQL) or compiled (SQLite) on the metadata connection; syntax errors are
   errors, other problems warnings. Results are cached by statement text; a run
   discards them (and those of checks still in flight) and checks again. Run
   failures (of a statement or a selection) stay attached to the text that ran,
@@ -239,7 +243,8 @@ XDG paths are used on Linux **and** macOS. The app never writes `config.toml`.
 
 - Rust and frontend tests with ≥ 70% line coverage each, enforced in CI.
 - Database tests against real engines: SQLite in-process, PostgreSQL when
-  `QUERYMOON_TEST_POSTGRES_URL` is set (a service in CI).
+  `QUERYMOON_TEST_POSTGRES_URL` is set, MySQL and MariaDB when
+  `QUERYMOON_TEST_MYSQL_URL` / `QUERYMOON_TEST_MARIADB_URL` are (services in CI).
 - Neovim tests against a real headless Neovim with isolated `XDG_*` directories;
   end-to-end tests run Neovim, the language server and SQLite together.
 - Logic stays out of thin glue (Tauri commands, React components, I/O) so it can

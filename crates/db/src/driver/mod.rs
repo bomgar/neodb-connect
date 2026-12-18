@@ -3,6 +3,9 @@
 //! points at everything that needs handling.
 
 pub mod catalog;
+mod my_exec;
+mod mysql;
+pub use mysql::use_sql;
 mod pg_exec;
 mod postgres;
 pub use postgres::search_path_sql;
@@ -15,7 +18,7 @@ pub use result::{
     Outcome, Page, Problem, ResultColumn, Severity, command_of, page_size,
 };
 
-use crate::config::PostgresConfig;
+use crate::config::{MysqlConfig, PostgresConfig};
 use crate::split::Dialect;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -58,6 +61,10 @@ pub enum ConnectTarget {
         config: PostgresConfig,
         password: Option<String>,
     },
+    Mysql {
+        config: MysqlConfig,
+        password: Option<String>,
+    },
     Sqlite {
         path: PathBuf,
     },
@@ -68,6 +75,11 @@ impl std::fmt::Debug for ConnectTarget {
         match self {
             Self::Postgres { config, password } => f
                 .debug_struct("Postgres")
+                .field("config", config)
+                .field("password", &password.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::Mysql { config, password } => f
+                .debug_struct("Mysql")
                 .field("config", config)
                 .field("password", &password.as_ref().map(|_| "<redacted>"))
                 .finish(),
@@ -149,6 +161,7 @@ pub const FAILED_TRANSACTION: &str =
 /// An open connection to a database.
 pub enum Session {
     Postgres(Box<postgres::PgSession>),
+    Mysql(Box<mysql::MySession>),
     Sqlite(sqlite::SqliteSession),
 }
 
@@ -165,6 +178,11 @@ impl Session {
                     .await
                     .map(|s| Self::Postgres(Box::new(s)))
             }
+            ConnectTarget::Mysql { config, password } => {
+                mysql::MySession::connect(config, password.as_deref())
+                    .await
+                    .map(|s| Self::Mysql(Box::new(s)))
+            }
             ConnectTarget::Sqlite { path } => sqlite::SqliteSession::open(path)
                 .await
                 .map(Self::Sqlite)
@@ -180,6 +198,7 @@ impl Session {
     pub async fn server_version(&self) -> Result<String, DbError> {
         match self {
             Self::Postgres(s) => s.server_version().await,
+            Self::Mysql(s) => s.server_version().await,
             Self::Sqlite(s) => s.server_version().await,
         }
     }
@@ -193,7 +212,8 @@ impl Session {
     pub async fn databases(&self) -> Result<Option<Vec<String>>, DbError> {
         match self {
             Self::Postgres(s) => s.databases().await.map(Some),
-            Self::Sqlite(_) => Ok(None),
+            // The databases of a MySQL server are its schemas.
+            Self::Mysql(_) | Self::Sqlite(_) => Ok(None),
         }
     }
 
@@ -205,6 +225,7 @@ impl Session {
     pub async fn schemas(&self) -> Result<Vec<String>, DbError> {
         match self {
             Self::Postgres(s) => s.schemas().await,
+            Self::Mysql(s) => s.schemas().await,
             Self::Sqlite(s) => s.schemas().await,
         }
     }
@@ -217,6 +238,7 @@ impl Session {
     pub async fn relations(&self, schema: &str) -> Result<Vec<Relation>, DbError> {
         match self {
             Self::Postgres(s) => s.relations(schema).await,
+            Self::Mysql(s) => s.relations(schema).await,
             Self::Sqlite(s) => s.relations(schema).await,
         }
     }
@@ -229,6 +251,7 @@ impl Session {
     pub async fn columns(&self, schema: &str, relation: &str) -> Result<Vec<Column>, DbError> {
         match self {
             Self::Postgres(s) => s.columns(schema, relation).await,
+            Self::Mysql(s) => s.columns(schema, relation).await,
             Self::Sqlite(s) => s.columns(schema, relation).await,
         }
     }
@@ -242,6 +265,7 @@ impl Session {
     pub async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<Index>, DbError> {
         match self {
             Self::Postgres(s) => s.indexes(schema, relation).await,
+            Self::Mysql(s) => s.indexes(schema, relation).await,
             Self::Sqlite(s) => s.indexes(schema, relation).await,
         }
     }
@@ -251,6 +275,7 @@ impl Session {
     pub fn dialect(&self) -> Dialect {
         match self {
             Self::Postgres(_) => Dialect::Postgres,
+            Self::Mysql(_) => Dialect::Mysql,
             Self::Sqlite(_) => Dialect::Sqlite,
         }
     }
@@ -290,6 +315,7 @@ impl Session {
         let page_size = result::page_size(page_size);
         match self {
             Self::Postgres(s) => s.execute(sql, page_size, values).await,
+            Self::Mysql(s) => s.execute(sql, page_size, values).await,
             Self::Sqlite(s) => s.execute(sql, page_size, values).await,
         }
     }
@@ -304,6 +330,7 @@ impl Session {
         let page_size = result::page_size(page_size);
         match self {
             Self::Postgres(s) => s.fetch(page_size).await,
+            Self::Mysql(s) => s.fetch(page_size).await,
             Self::Sqlite(s) => s.fetch(page_size).await,
         }
     }
@@ -319,6 +346,7 @@ impl Session {
     pub async fn check(&self, sql: &str) -> Result<Option<Problem>, DbError> {
         match self {
             Self::Postgres(s) => s.check(sql).await,
+            Self::Mysql(s) => s.check(sql).await,
             Self::Sqlite(s) => s.check(sql).await,
         }
     }
@@ -332,6 +360,7 @@ impl Session {
     pub async fn catalog(&self) -> Result<catalog::Catalog, DbError> {
         match self {
             Self::Postgres(s) => s.catalog().await,
+            Self::Mysql(s) => s.catalog().await,
             Self::Sqlite(s) => s.catalog().await,
         }
     }
@@ -345,6 +374,7 @@ impl Session {
     pub async fn set_default_schema(&self, schema: Option<String>) -> Result<(), DbError> {
         match self {
             Self::Postgres(s) => s.set_default_schema(schema).await,
+            Self::Mysql(s) => s.set_default_schema(schema).await,
             Self::Sqlite(_) => Ok(()),
         }
     }
@@ -358,6 +388,7 @@ impl Session {
     pub async fn prepare_execution(&self) -> Result<(), DbError> {
         match self {
             Self::Postgres(s) => s.prepare_execution().await,
+            Self::Mysql(s) => s.prepare_execution().await,
             Self::Sqlite(s) => s.prepare_execution().await,
         }
     }
@@ -367,6 +398,7 @@ impl Session {
     pub async fn close_result(&self) {
         match self {
             Self::Postgres(s) => s.close_result().await,
+            Self::Mysql(s) => s.close_result().await,
             Self::Sqlite(s) => s.close_result().await,
         }
     }
@@ -381,6 +413,7 @@ impl Session {
     pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {
         match self {
             Self::Postgres(s) => s.transaction_state().await,
+            Self::Mysql(s) => s.transaction_state().await,
             Self::Sqlite(s) => s.transaction_state().await,
         }
     }
@@ -388,6 +421,7 @@ impl Session {
     async fn transaction(&self, sql: &'static str) -> Result<(), DbError> {
         match self {
             Self::Postgres(s) => s.transaction(sql).await,
+            Self::Mysql(s) => s.transaction(sql).await,
             Self::Sqlite(s) => s.transaction(sql).await,
         }
     }
@@ -437,6 +471,7 @@ impl Session {
     pub fn canceller(&self) -> Canceller {
         match self {
             Self::Postgres(s) => Canceller::Postgres(s.cancel_slot()),
+            Self::Mysql(s) => Canceller::Mysql(s.killer()),
             Self::Sqlite(s) => Canceller::Sqlite(s.interrupt_slot()),
         }
     }
@@ -445,6 +480,7 @@ impl Session {
     pub async fn close(self) {
         match self {
             Self::Postgres(s) => s.close(),
+            Self::Mysql(s) => s.close(),
             Self::Sqlite(s) => s.close().await,
         }
     }
@@ -454,6 +490,7 @@ impl Session {
 #[derive(Clone)]
 pub enum Canceller {
     Postgres(Arc<Mutex<Option<tokio_postgres::CancelToken>>>),
+    Mysql(mysql::Killer),
     Sqlite(Arc<Mutex<Option<rusqlite::InterruptHandle>>>),
 }
 
@@ -468,6 +505,7 @@ impl Canceller {
                     pg_exec::cancel(&token).await;
                 }
             }
+            Self::Mysql(killer) => killer.kill().await,
             Self::Sqlite(slot) => {
                 if let Some(handle) = slot.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
                     handle.interrupt();

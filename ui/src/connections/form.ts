@@ -2,11 +2,36 @@ import type { ConnectionConfig, ConnectionDetails, PasswordChange, SslMode } fro
 
 export type PasswordKind = "keyring" | "prompt" | "none" | "env";
 
+/** The engines the dialog offers. */
+export type Engine = "postgres" | "mysql" | "sqlite";
+
+/** Engines that connect to a server (host, port, user, password). */
+export type ServerEngine = Exclude<Engine, "sqlite">;
+
+/** Default ports of the server engines. */
+export const DEFAULT_PORTS: Record<ServerEngine, string> = { postgres: "5432", mysql: "3306" };
+
+/** Whether the form describes a server connection (not a SQLite file). */
+export function isServer(form: ConnectionForm): form is ConnectionForm & { engine: ServerEngine } {
+  return form.engine !== "sqlite";
+}
+
+/**
+ * The form after choosing another engine: a port that was the old engine's
+ * default becomes the new one's.
+ */
+export function withEngine(form: ConnectionForm, engine: Engine): ConnectionForm {
+  const defaults: string[] = Object.values(DEFAULT_PORTS);
+  const port =
+    engine !== "sqlite" && defaults.includes(form.port) ? DEFAULT_PORTS[engine] : form.port;
+  return { ...form, engine, port };
+}
+
 /** Everything the connection dialog edits, as strings where inputs need them. */
 export type ConnectionForm = {
   id: string;
   name: string;
-  engine: "postgres" | "sqlite";
+  engine: Engine;
   host: string;
   port: string;
   database: string;
@@ -48,10 +73,10 @@ export function formFromDetails(details: ConnectionDetails): ConnectionForm {
   }
   return {
     ...form,
-    engine: "postgres",
+    engine: engine.engine,
     host: engine.host,
     port: String(engine.port),
-    database: engine.database,
+    database: engine.database ?? "",
     user: engine.user,
     sslMode: engine.sslMode,
     passwordKind: engine.password.kind,
@@ -112,38 +137,38 @@ export function toConfig(form: ConnectionForm): ConnectionConfig {
     return { name, engine: { engine: "sqlite", path: form.path.trim() } };
   }
   const user = form.user.trim();
+  const server = {
+    host: form.host.trim(),
+    port: Number(form.port),
+    user,
+    sslMode: form.sslMode,
+    password:
+      form.passwordKind === "env"
+        ? { kind: "env" as const, var: form.envVar.trim() }
+        : { kind: form.passwordKind },
+  } as const;
+  if (form.engine === "mysql") {
+    // The default database is optional.
+    return { name, engine: { engine: "mysql", ...server, database: form.database.trim() || null } };
+  }
   return {
     name,
-    engine: {
-      engine: "postgres",
-      host: form.host.trim(),
-      port: Number(form.port),
-      database: form.database.trim() || user,
-      user,
-      sslMode: form.sslMode,
-      password:
-        form.passwordKind === "env"
-          ? { kind: "env", var: form.envVar.trim() }
-          : { kind: form.passwordKind },
-    },
+    engine: { engine: "postgres", ...server, database: form.database.trim() || user },
   };
 }
 
 /** Whether the form's password field is shown: keychain, or asked and kept until restart. */
 export function takesPassword(form: ConnectionForm): boolean {
-  return (
-    form.engine === "postgres" &&
-    (form.passwordKind === "keyring" || form.passwordKind === "prompt")
-  );
+  return isServer(form) && (form.passwordKind === "keyring" || form.passwordKind === "prompt");
 }
 
 /** How the stored keychain password (or the one kept in memory) changes on save. */
 export function passwordChange(form: ConnectionForm, hasStoredPassword: boolean): PasswordChange {
-  const usesKeychain = form.engine === "postgres" && form.passwordKind === "keyring";
+  const usesKeychain = isServer(form) && form.passwordKind === "keyring";
   if (usesKeychain && form.password !== "") {
     return { action: "set", value: form.password };
   }
-  if (form.engine === "postgres" && form.passwordKind === "prompt" && form.password !== "") {
+  if (isServer(form) && form.passwordKind === "prompt" && form.password !== "") {
     // Kept in memory until querymoon quits; a stored password is removed.
     return { action: "remember", value: form.password };
   }

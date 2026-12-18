@@ -9,6 +9,8 @@ use std::ops::Range;
 #[serde(rename_all = "camelCase")]
 pub enum Dialect {
     Postgres,
+    /// MySQL and MariaDB.
+    Mysql,
     Sqlite,
 }
 
@@ -67,17 +69,43 @@ impl Scanner<'_> {
                 }
                 (Token::Trivia, j)
             }
-            b'-' if next == Some(b'-') => {
+            // MySQL needs whitespace after `--` (`1--1` is arithmetic).
+            b'-' if next == Some(b'-')
+                && (self.dialect != Dialect::Mysql
+                    || s.get(i + 2).is_none_or(u8::is_ascii_whitespace)) =>
+            {
                 let mut j = i + 2;
                 while j < s.len() && s[j] != b'\n' {
                     j += 1;
                 }
                 (Token::Trivia, j)
             }
+            b'#' if self.dialect == Dialect::Mysql => {
+                let mut j = i + 1;
+                while j < s.len() && s[j] != b'\n' {
+                    j += 1;
+                }
+                (Token::Trivia, j)
+            }
+            // MySQL runs `/*! ... */` (versioned code) and reads `/*+ ... */`
+            // (optimizer hints): statement text, not comments.
+            b'/' if next == Some(b'*')
+                && self.dialect == Dialect::Mysql
+                && matches!(s.get(i + 2), Some(b'!' | b'+')) =>
+            {
+                (Token::Atom, self.block_comment(i))
+            }
             b'/' if next == Some(b'*') => (Token::Trivia, self.block_comment(i)),
-            b'\'' => (Token::Atom, self.quoted(i, b'\'', false)),
-            b'"' => (Token::Atom, self.quoted(i, b'"', false)),
-            b'`' if self.dialect == Dialect::Sqlite => (Token::Atom, self.quoted(i, b'`', false)),
+            // MySQL strings take backslash escapes (unless NO_BACKSLASH_ESCAPES).
+            b'\'' => (
+                Token::Atom,
+                self.quoted(i, b'\'', self.dialect == Dialect::Mysql),
+            ),
+            b'"' => (
+                Token::Atom,
+                self.quoted(i, b'"', self.dialect == Dialect::Mysql),
+            ),
+            b'`' if self.dialect != Dialect::Postgres => (Token::Atom, self.quoted(i, b'`', false)),
             b'[' if self.dialect == Dialect::Sqlite => {
                 let end = s[i + 1..]
                     .iter()
@@ -176,8 +204,8 @@ impl Scanner<'_> {
 }
 
 /// Tracks whether we are inside a compound body (`CREATE TRIGGER ... BEGIN ... END`
-/// in SQLite, `BEGIN ATOMIC ... END` in PostgreSQL) where `;` does not end the
-/// statement.
+/// in SQLite, `BEGIN ATOMIC ... END` in PostgreSQL, `BEGIN ... END` of stored
+/// programs in MySQL) where `;` does not end the statement.
 #[derive(Default)]
 struct Block {
     /// The first words of the statement, uppercased (enough to recognise it).
@@ -186,6 +214,9 @@ struct Block {
     compound: bool,
     depth: usize,
     previous: String,
+    /// MySQL: an `END` whose next word decides what it closes (`END IF`,
+    /// `END LOOP`, ... close constructs that are not counted).
+    pending_end: bool,
 }
 
 impl Block {
@@ -205,12 +236,36 @@ impl Block {
                             .iter()
                             .any(|w| w == "FUNCTION" || w == "PROCEDURE")
                 }
+                Dialect::Mysql => {
+                    // MariaDB's anonymous block `BEGIN NOT ATOMIC ... END`: its
+                    // `BEGIN` was the first word, so the body is open already.
+                    let anonymous = self.head.first().is_some_and(|w| w == "BEGIN")
+                        && self.head.get(1).is_some_and(|w| w == "NOT");
+                    if anonymous && self.head.len() == 2 {
+                        self.depth = 1;
+                    }
+                    anonymous
+                        || self.head.first().is_some_and(|w| w == "CREATE")
+                            && self.head.iter().any(|w| {
+                                matches!(w.as_str(), "FUNCTION" | "PROCEDURE" | "TRIGGER" | "EVENT")
+                            })
+                }
             };
         }
-        if self.compound {
+        if self.compound && dialect == Dialect::Mysql {
+            if std::mem::take(&mut self.pending_end) {
+                if !matches!(upper.as_str(), "IF" | "LOOP" | "WHILE" | "REPEAT") {
+                    self.depth = self.depth.saturating_sub(1);
+                }
+            } else if upper == "BEGIN" || (self.depth > 0 && upper == "CASE") {
+                self.depth += 1;
+            } else if upper == "END" && self.depth > 0 {
+                self.pending_end = true;
+            }
+        } else if self.compound {
             let opens = match dialect {
                 Dialect::Sqlite => upper == "BEGIN" || (self.depth > 0 && upper == "CASE"),
-                Dialect::Postgres => {
+                Dialect::Postgres | Dialect::Mysql => {
                     (upper == "ATOMIC" && self.previous == "BEGIN")
                         || (self.depth > 0 && upper == "CASE")
                 }
@@ -222,6 +277,15 @@ impl Block {
             }
         }
         self.previous = upper;
+    }
+
+    /// Whether the statement is inside a body at a `;` (a pending MySQL `END`
+    /// closes its block first).
+    fn open_at_semicolon(&mut self) -> bool {
+        if std::mem::take(&mut self.pending_end) {
+            self.depth = self.depth.saturating_sub(1);
+        }
+        self.depth > 0
     }
 }
 
@@ -242,7 +306,7 @@ pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
         let (token, next) = scanner.token(i);
         match token {
             Token::Trivia => {}
-            Token::Semicolon if block.depth == 0 => {
+            Token::Semicolon if !block.open_at_semicolon() => {
                 if let Some(s) = start.take() {
                     statements.push(Statement {
                         range: s..last,
@@ -389,7 +453,8 @@ pub fn read_only(sql: &str, dialect: Dialect) -> bool {
         Some("SELECT" | "WITH" | "VALUES" | "TABLE") => {
             !has("INTO") && !modifies_data(sql, dialect)
         }
-        Some("SHOW") => dialect == Dialect::Postgres,
+        Some("SHOW") => dialect != Dialect::Sqlite,
+        Some("DESCRIBE" | "DESC") => dialect == Dialect::Mysql,
         Some("EXPLAIN") => !has("ANALYZE") && !has("ANALYSE"),
         Some("PRAGMA") => {
             if tokens.contains(&Sig::Punct(b'=')) {
@@ -593,6 +658,86 @@ mod tests {
                 "commit"
             ]
         );
+    }
+
+    #[test]
+    fn mysql_quoting_and_comments() {
+        let sql = "select `a;b`, 'it\\'s;', \"x\\\";y\" from t # hash; comment\n; \
+                   select 1--1; select 2 -- dash; comment\n; select 3";
+        assert_eq!(
+            texts(sql, Dialect::Mysql),
+            [
+                "select `a;b`, 'it\\'s;', \"x\\\";y\" from t",
+                "select 1--1",
+                "select 2",
+                "select 3"
+            ]
+        );
+        // Versioned code and optimizer hints are statement text.
+        assert_eq!(
+            texts(
+                "/*!40101 SET NAMES utf8 */; select /*+ NO_ICP(t) */ 1",
+                Dialect::Mysql
+            ),
+            ["/*!40101 SET NAMES utf8 */", "select /*+ NO_ICP(t) */ 1"]
+        );
+        // `#` is no comment elsewhere.
+        assert_eq!(
+            texts("select a #> 'b'; select 2", Dialect::Postgres),
+            ["select a #> 'b'", "select 2"]
+        );
+    }
+
+    #[test]
+    fn mysql_compound_bodies() {
+        let sql = "CREATE DEFINER=`root`@`localhost` PROCEDURE p(n int)\nBEGIN\n  \
+                   DECLARE i int DEFAULT 0;\n  \
+                   lbl: WHILE i < n DO\n    \
+                   IF i = 2 THEN SET i = i + 1; END IF;\n    \
+                   CASE i WHEN 1 THEN SELECT 1; ELSE BEGIN SELECT 2; END; END CASE;\n    \
+                   SET i = (CASE WHEN i > 0 THEN i + 1 ELSE 1 END);\n    \
+                   REPEAT SET i = i + 1; UNTIL i > 5 END REPEAT;\n  \
+                   END WHILE lbl;\nEND;\n\
+                   begin; commit;\n\
+                   create trigger tr before insert on t for each row set new.a = 1;\n\
+                   create function f() returns int deterministic return 1;\n\
+                   BEGIN NOT ATOMIC SELECT 1; SELECT 2; END;\n\
+                   select case when 1 then 2 end as x";
+        let texts = texts(sql, Dialect::Mysql);
+        assert_eq!(texts.len(), 7, "{texts:#?}");
+        assert!(texts[0].starts_with("CREATE DEFINER"), "{texts:#?}");
+        assert!(texts[0].ends_with("END WHILE lbl;\nEND"), "{texts:#?}");
+        assert_eq!(texts[1..3], ["begin", "commit"]);
+        assert!(texts[3].starts_with("create trigger"));
+        assert!(texts[4].starts_with("create function"));
+        assert_eq!(texts[5], "BEGIN NOT ATOMIC SELECT 1; SELECT 2; END");
+        assert_eq!(texts[6], "select case when 1 then 2 end as x");
+    }
+
+    #[test]
+    fn mysql_read_only_and_modifying() {
+        let my = |sql| read_only(sql, Dialect::Mysql);
+        for sql in [
+            "show tables",
+            "describe t",
+            "desc t",
+            "select 1",
+            "explain select 1",
+        ] {
+            assert!(my(sql), "{sql}");
+        }
+        for sql in [
+            "select * from t into outfile '/x'",
+            "explain analyze select 1",
+        ] {
+            assert!(!my(sql), "{sql}");
+        }
+        assert!(!read_only("describe t", Dialect::Postgres));
+        assert!(modifies_data(
+            "insert into t values (1) returning id",
+            Dialect::Mysql
+        ));
+        assert!(modifies_data("replace into t values (1)", Dialect::Mysql));
     }
 
     #[test]

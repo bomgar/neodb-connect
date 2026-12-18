@@ -99,11 +99,14 @@ pub fn quote_if_needed(name: &str, dialect: Dialect) -> String {
         && match dialect {
             // PostgreSQL folds unquoted names to lower case.
             Dialect::Postgres => !name.chars().any(|c| c.is_ascii_uppercase()),
-            Dialect::Sqlite => true,
+            // MySQL keeps the case of names, quoted or not.
+            Dialect::Mysql | Dialect::Sqlite => true,
         }
         && !crate::reserved::is_reserved(name, dialect);
     if plain {
         name.to_owned()
+    } else if dialect == Dialect::Mysql {
+        format!("`{}`", name.replace('`', "``"))
     } else {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
@@ -907,6 +910,11 @@ mod tests {
         assert_eq!(quote_if_needed("user", Dialect::Sqlite), "user");
         assert_eq!(quote_if_needed("key", Dialect::Postgres), "key");
         assert_eq!(quote_if_needed("key", Dialect::Sqlite), "\"key\"");
+        // MySQL: backticks, case kept unquoted.
+        assert_eq!(quote_if_needed("Users", Dialect::Mysql), "Users");
+        assert_eq!(quote_if_needed("order", Dialect::Mysql), "`order`");
+        assert_eq!(quote_if_needed("my`tab le", Dialect::Mysql), "`my``tab le`");
+        assert_eq!(quote_if_needed("user", Dialect::Mysql), "user");
         assert_eq!(quote_if_needed("begin", Dialect::Postgres), "begin");
     }
 

@@ -64,3 +64,6 @@ connection to the server.
   a connection that cannot connect shows its error as before.
 - Running SQL in two databases of one server side by side still needs two
   connections.
+
+2026-12-18: MySQL connections need no switch: their databases are the schema
+level of the tree (ADR 0030).

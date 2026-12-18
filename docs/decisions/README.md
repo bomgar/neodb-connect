@@ -38,3 +38,4 @@ decision, add a new record and mark the old one `Superseded by NNNN`.
 | 0026 | [Welcome page and unbound buffers](0026-welcome-page.md) | Accepted |
 | 0027 | [Transaction management: auto-commit per session, state from the database](0027-transaction-management.md) | Accepted |
 | 0028 | [A password that is asked for and kept until restart](0028-password-prompt.md) | Accepted |
+| 0029 | [Browsing other databases of a PostgreSQL server: a switch for the session](0029-switch-database.md) | Accepted |

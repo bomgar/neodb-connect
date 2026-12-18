@@ -172,6 +172,41 @@ describe("ConnectionsPane", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("settles an open transaction before switching the database and shows failures", async () => {
+    const tree = fakeTreeBackend([summary("pg", { engine: "postgres" })], (ref) =>
+      Promise.resolve(
+        ref.kind === "connection"
+          ? [
+              { kind: "database", connectionId: "pg", name: "app", active: true },
+              { kind: "database", connectionId: "pg", name: "other", active: false },
+            ]
+          : [],
+      ),
+    );
+    const sessions = fakeSessionBackend([
+      sessionState({ connectionId: "pg", label: "pg", transaction: "active" }),
+    ]);
+    render(
+      <TransactionGuardProvider backend={sessions.backend}>
+        <ConnectionsPane treeBackend={tree.backend} />
+      </TransactionGuardProvider>,
+    );
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /pg/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^other/ }));
+    const ask = await screen.findByRole("dialog", { name: "Open transaction on pg" });
+    expect(ask).toHaveTextContent("Before switching the database");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(tree.switched).toEqual([]);
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: /^other/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rollback" }));
+    await waitFor(() => expect(tree.switched).toEqual(["pg other"]));
+    // Without a transaction it switches at once; a failure is shown.
+    tree.failSwitch("database is gone");
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^other/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("database is gone");
+  });
+
   it("sets the default schema, refreshes the tree and shows failures", async () => {
     const fake = fakeTreeBackend([summary("pg", { engine: "postgres" })]);
     const change = vi

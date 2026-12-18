@@ -20,6 +20,11 @@ function schemaOf(row: Row): { name: string; isDefault: boolean } | null {
   return row.item.type === "node" && row.item.node.kind === "schema" ? row.item.node : null;
 }
 
+/** A database row (PostgreSQL), if it is one. */
+function databaseOf(row: Row): { name: string; active: boolean } | null {
+  return row.item.type === "node" && row.item.node.kind === "database" ? row.item.node : null;
+}
+
 /** The SQL file path of a row, if it is a SQL file. */
 function sqlFileOf(row: Row): string | null {
   return row.item.type === "node" && row.item.node.kind === "sqlFile" ? row.item.node.path : null;
@@ -125,6 +130,16 @@ export function ConnectionTree({
       if (row.item.node.kind === "sqlFolder") {
         return [{ label: "New SQL file…", onSelect: () => actions.onNewFile(id) }, refresh];
       }
+      const database = databaseOf(row);
+      if (database && !database.active) {
+        return [
+          {
+            label: "Switch to database",
+            onSelect: () => void tree.switchDatabase(id, database.name),
+          },
+          refresh,
+        ];
+      }
       const schema = schemaOf(row);
       const engine = rows.find((r) => r.item.type === "connection" && r.item.connection.id === id);
       const postgres =
@@ -170,6 +185,22 @@ export function ConnectionTree({
     }
   };
 
+  /** Double-click / Enter: expands, opens a file or switches to a database. */
+  const activate = (row: Row) => {
+    if (row.ref) {
+      tree.toggle(row);
+      return;
+    }
+    const file = sqlFileOf(row);
+    const database = databaseOf(row);
+    const id = connectionIdOf(row);
+    if (file) {
+      actions.onOpenFile(file);
+    } else if (database && id) {
+      void tree.switchDatabase(id, database.name);
+    }
+  };
+
   const onContextMenu = (event: MouseEvent, row: Row) => {
     event.preventDefault();
     openMenu(row, event.clientX, event.clientY);
@@ -211,13 +242,8 @@ export function ConnectionTree({
         }
         break;
       case "Enter":
-        if (current?.ref) {
-          tree.toggle(current);
-        } else if (current) {
-          const file = sqlFileOf(current);
-          if (file) {
-            actions.onOpenFile(file);
-          }
+        if (current) {
+          activate(current);
         }
         break;
       case "ContextMenu":
@@ -300,16 +326,11 @@ export function ConnectionTree({
                   isActiveFile ? "tree-row--active" : "",
                   isActiveConnection ? "tree-row--active-connection" : "",
                   schemaOf(row)?.isDefault ? "tree-row--default-schema" : "",
+                  databaseOf(row)?.active ? "tree-row--active-database" : "",
                 ].join(" ")}
                 style={{ paddingLeft: indent(row.level) }}
                 onClick={() => tree.select(row.key)}
-                onDoubleClick={() => {
-                  if (row.ref) {
-                    tree.toggle(row);
-                  } else if (file) {
-                    actions.onOpenFile(file);
-                  }
-                }}
+                onDoubleClick={() => activate(row)}
                 onContextMenu={(event) => onContextMenu(event, row)}
               >
                 <span

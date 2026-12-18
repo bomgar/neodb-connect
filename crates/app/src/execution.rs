@@ -193,6 +193,11 @@ pub trait Sessions: Send + Sync + 'static {
     fn label(&self, id: &ConnectionId) -> String {
         id.to_string()
     }
+    /// The database the connection's session uses (PostgreSQL; `None` for
+    /// SQLite): the one switched to in the tree or the configured one.
+    fn database(&self, _id: &ConnectionId) -> Option<String> {
+        None
+    }
 }
 
 impl Sessions for Connections {
@@ -228,6 +233,10 @@ impl Sessions for Connections {
             .ok()
             .and_then(|config| config.name)
             .unwrap_or_else(|| id.to_string())
+    }
+
+    fn database(&self, id: &ConnectionId) -> Option<String> {
+        self.active_database(id)
     }
 }
 
@@ -273,6 +282,9 @@ pub struct Execution {
 #[serde(rename_all = "camelCase")]
 pub struct RevealTarget {
     pub connection_id: String,
+    /// The connection's active database (PostgreSQL), the tree level above
+    /// the schemas; `None` for SQLite.
+    pub database: Option<String>,
     pub schema: String,
     pub relation: String,
     pub kind: querymoon_db::driver::RelationKind,
@@ -942,6 +954,7 @@ impl Executor for Execution {
             .unwrap_or(querymoon_db::driver::RelationKind::Table);
         (self.reveal)(RevealTarget {
             connection_id: connection.to_string(),
+            database: self.sessions.database(connection),
             schema: schema.to_owned(),
             relation: relation.to_owned(),
             kind,
@@ -1878,6 +1891,7 @@ mod tests {
             SessionState {
                 connection_id: "db".into(),
                 label: "db".into(),
+                database: None,
                 auto_commit: true,
                 transaction: TransactionState::Idle,
             }
@@ -1995,6 +2009,7 @@ mod tests {
             Some(&SessionState {
                 connection_id: "db".into(),
                 label: "db".into(),
+                database: None,
                 auto_commit: true,
                 transaction: TransactionState::Idle,
             })
@@ -2080,6 +2095,7 @@ mod tests {
         let json = serde_json::to_value(SessionState {
             connection_id: "c".into(),
             label: "Local".into(),
+            database: Some("shop".into()),
             auto_commit: false,
             transaction: TransactionState::Failed,
         })
@@ -2089,7 +2105,9 @@ mod tests {
             serde_json::json!({
                 "connectionId": "c",
                 "label": "Local",
+                "database": "shop",
                 "autoCommit": false,
+
                 "transaction": "failed"
             })
         );

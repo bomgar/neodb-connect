@@ -48,13 +48,18 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
   (`connections/<id>/connection.toml`); passwords in the OS keychain, an
   environment variable, or asked for when connecting and kept until the app quits
   (a rejected password is asked for again).
-- Tree: connection → schemas → tables/views → Columns / Indexes folders, next to
+- Tree: connection → (PostgreSQL: databases →) schemas → tables/views → Columns / Indexes folders, next to
   the connection's SQL files. Indexes show their columns or expressions and
   markers (primary key, unique, method, partial `WHERE`); views have only Columns
   (PostgreSQL materialized views also Indexes). Changes on disk appear immediately.
 - Open SQL files from the tree; the tree follows the active buffer; new SQL files
   per connection.
 - Default schema per PostgreSQL connection, chosen in the tree.
+- PostgreSQL: the server's databases are a tree level above the schemas; the
+  active one is marked and expands. Switching to another (double-click, Enter or
+  context menu) reconnects the connection's session for every buffer of it, until
+  the app restarts or the connection is saved (`connection.toml` is unchanged); an
+  open transaction is settled first. The connection header shows the database.
 
 ### Running SQL
 - Run the statement under the cursor, a selection or the whole file (keymaps,

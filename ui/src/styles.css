@@ -199,6 +199,15 @@ body,
   text-overflow: ellipsis;
 }
 
+.connection-header-database {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.connection-header-database::before {
+  content: "· ";
+}
+
 .connection-header-badge {
   padding: 0 6px;
   border-radius: 3px;
@@ -566,7 +575,8 @@ button.danger {
   color: var(--color-accent);
 }
 
-.tree-row--default-schema .tree-label {
+.tree-row--default-schema .tree-label,
+.tree-row--active-database .tree-label {
   font-weight: 600;
 }
 

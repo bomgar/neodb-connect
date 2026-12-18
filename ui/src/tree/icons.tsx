@@ -24,6 +24,8 @@ function iconName(item: RowItem): string {
       return "folder";
     case "sqlFile":
       return "file";
+    case "database":
+      return "database";
     case "schema":
       return "schema";
     case "group":

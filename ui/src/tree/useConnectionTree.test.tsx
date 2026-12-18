@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { TreeNode } from "../backend";
+import type { NodeRef, TreeNode } from "../backend";
 import { defaultChildren, fakeTreeBackend, summary } from "../test/treeBackend";
 import type { Row } from "./model";
 import { revealKeys, useConnectionTree } from "./useConnectionTree";
@@ -135,7 +135,13 @@ describe("useConnectionTree", () => {
     const { result } = renderHook(() => useConnectionTree(fake.backend));
     await waitFor(() => expect(result.current.loaded).toBe(true));
     act(() =>
-      fake.fireReveal({ connectionId: "local", schema: "main", relation: "users", kind: "table" }),
+      fake.fireReveal({
+        connectionId: "local",
+        database: null,
+        schema: "main",
+        relation: "users",
+        kind: "table",
+      }),
     );
     const key = "c:local/s:main/g:table/r:users";
     await waitFor(() => expect(result.current.rows.map((r) => r.key)).toContain(key));
@@ -146,10 +152,55 @@ describe("useConnectionTree", () => {
     expect(fake.calls.map((c) => c.kind)).not.toContain("relation");
     act(() => result.current.revealDone());
     expect(result.current.revealing).toBeNull();
-    expect(revealKeys({ connectionId: "c", schema: "s", relation: "v", kind: "view" })).toEqual({
+    expect(
+      revealKeys({ connectionId: "c", database: null, schema: "s", relation: "v", kind: "view" }),
+    ).toEqual({
       open: ["c:c", "c:c/s:s", "c:c/s:s/g:view"],
       relation: "c:c/s:s/g:view/r:v",
     });
+    // PostgreSQL: the schemas are under the active database.
+    expect(
+      revealKeys({ connectionId: "c", database: "d", schema: "s", relation: "v", kind: "view" }),
+    ).toEqual({
+      open: ["c:c", "c:c/db:d", "c:c/db:d/s:s", "c:c/db:d/s:s/g:view"],
+      relation: "c:c/db:d/s:s/g:view/r:v",
+    });
+  });
+
+  it("switches databases: drops what was open under the connection, opens the new one", async () => {
+    const children = (ref: NodeRef): Promise<TreeNode[]> =>
+      Promise.resolve(
+        ref.kind === "connection"
+          ? [
+              { kind: "database", connectionId: "pg", name: "app", active: true },
+              { kind: "database", connectionId: "pg", name: "other", active: false },
+            ]
+          : defaultChildren(ref),
+      );
+    const fake = fakeTreeBackend([summary("pg", { engine: "postgres" })], children);
+    const { result } = renderHook(() => useConnectionTree(fake.backend));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    act(() => result.current.expand(row(result.current.rows, "c:pg")));
+    await waitFor(() => expect(result.current.rows.map((r) => r.key)).toContain("c:pg/db:app"));
+    // Only the active database expands.
+    expect(row(result.current.rows, "c:pg/db:other").ref).toBeNull();
+    act(() => result.current.expand(row(result.current.rows, "c:pg/db:app")));
+    await waitFor(() =>
+      expect(result.current.rows.map((r) => r.key)).toContain("c:pg/db:app/s:public"),
+    );
+    const loads = fake.calls.length;
+    await act(() => result.current.switchDatabase("pg", "other"));
+    expect(fake.switched).toEqual(["pg other"]);
+    // The connection reloads; the new database is expanded and selected.
+    await waitFor(() => expect(fake.calls.length).toBeGreaterThan(loads));
+    expect(fake.calls[loads]).toEqual({ kind: "connection", connectionId: "pg" });
+    expect(result.current.selected).toBe("c:pg/db:other");
+    await waitFor(() =>
+      expect(result.current.rows.map((r) => r.key)).not.toContain("c:pg/db:app/s:public"),
+    );
+    // A failed switch changes nothing and reports the error.
+    fake.failSwitch("no such database");
+    await expect(result.current.switchDatabase("pg", "gone")).rejects.toBe("no such database");
   });
 
   it("refreshes the catalog with the tree", async () => {

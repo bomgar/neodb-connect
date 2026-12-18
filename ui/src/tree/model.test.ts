@@ -113,6 +113,16 @@ describe("tree model", () => {
     ).toBe("text");
   });
 
+  it("marks the active database, the only one that expands", () => {
+    const active: TreeNode = { kind: "database", connectionId: "a", name: "app", active: true };
+    const other: TreeNode = { kind: "database", connectionId: "a", name: "old", active: false };
+    expect(childKey("c:a", active, 0)).toBe("c:a/db:app");
+    expect(refOf(active)).toEqual({ kind: "database", connectionId: "a", database: "app" });
+    expect(refOf(other)).toBeNull();
+    expect([active, other].map(labelOf)).toEqual(["app", "old"]);
+    expect([active, other].map(detailOf)).toEqual(["active", null]);
+  });
+
   it("describes indexes by columns and markers", () => {
     const plain = { primaryKey: false, unique: false, constraint: false };
     expect(indexDetail(index({ ...plain, columns: ["a", "b"] }))).toBe("a, b");

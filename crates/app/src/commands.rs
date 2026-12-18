@@ -678,3 +678,22 @@ pub async fn connection_set_default_schema(
     execution.refresh_catalog(&ConnectionId::new(&id)?);
     Ok(())
 }
+
+/// Switches a PostgreSQL connection to another database of its server for this
+/// run of the app (decision record 0029): a running query is cancelled, and the
+/// session closes (its open result, catalog and transaction state go with it).
+/// The frontend settles an open transaction first.
+///
+/// # Errors
+///
+/// Invalid id, a SQLite connection or an unreadable config.
+#[tauri::command]
+pub async fn connection_switch_database(
+    connections: tauri::State<'_, Arc<Connections>>,
+    execution: tauri::State<'_, Arc<Execution>>,
+    id: String,
+    database: String,
+) -> Result<(), String> {
+    execution.cancel_connection(&ConnectionId::new(&id)?).await;
+    connections.switch_database(&id, &database).await.map(drop)
+}

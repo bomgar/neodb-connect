@@ -184,6 +184,19 @@ impl Session {
         }
     }
 
+    /// The databases of the server that accept connections, without templates,
+    /// sorted by name. `None` for engines without databases on a server (SQLite).
+    ///
+    /// # Errors
+    ///
+    /// The query failed.
+    pub async fn databases(&self) -> Result<Option<Vec<String>>, DbError> {
+        match self {
+            Self::Postgres(s) => s.databases().await.map(Some),
+            Self::Sqlite(_) => Ok(None),
+        }
+    }
+
     /// Schemas, without system schemas.
     ///
     /// # Errors

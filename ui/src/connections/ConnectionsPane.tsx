@@ -55,12 +55,23 @@ export function ConnectionsPane({
 }) {
   const plainTree = useConnectionTree(treeBackend);
   const guard = useTransactionGuard();
-  // Disconnecting, saving and deleting end the session: open transactions are
-  // settled first (or the action is called off).
+  const [error, setError] = useState<string | null>(null);
+  // Disconnecting, switching the database, saving and deleting end the session:
+  // open transactions are settled first (or the action is called off).
   const tree = {
     ...plainTree,
     disconnect: (id: string) => {
       guard([id], "disconnecting").then((go) => go && plainTree.disconnect(id));
+    },
+    switchDatabase: (id: string, database: string) => {
+      setError(null);
+      return guard([id], "switching the database").then((go) =>
+        go
+          ? plainTree
+              .switchDatabase(id, database)
+              .catch((err: unknown) => setError(describeError(err)))
+          : undefined,
+      );
     },
   };
   const guardedConnections = useMemo<ConnectionBackend>(
@@ -80,7 +91,7 @@ export function ConnectionsPane({
       go ? remove(id) : Promise.reject(new Error(NOT_DONE)),
     );
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [error, setError] = useState<string | null>(null);
+
   const close = () => setDialog(null);
   const done = () => {
     setDialog(null);

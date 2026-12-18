@@ -23,6 +23,8 @@ export function defaultChildren(ref: NodeRef): TreeNode[] {
       ];
     case "sqlFolder":
       return [{ kind: "sqlFile", connectionId, name: "report.sql", path: "/w/report.sql" }];
+    case "database":
+      return [{ kind: "schema", connectionId, name: "public", isDefault: false }];
     case "schema":
       return [{ kind: "group", connectionId, schema: ref.schema, relationKind: "table", count: 1 }];
     case "group":
@@ -77,6 +79,8 @@ export function fakeTreeBackend(
   const refreshed: string[] = [];
   const calls: NodeRef[] = [];
   const disconnected: string[] = [];
+  const switched: string[] = [];
+  let failSwitch: string | null = null;
   let list = connections;
   const backend: TreeBackend = {
     list: () => Promise.resolve(list),
@@ -104,11 +108,21 @@ export function fakeTreeBackend(
         onReveal = undefined;
       });
     },
+    switchDatabase: (id, database) => {
+      switched.push(`${id} ${database}`);
+      return failSwitch ? Promise.reject(failSwitch) : Promise.resolve();
+    },
   };
   return {
     backend,
     calls,
     disconnected,
+    /** `<connection> <database>` per switch. */
+    switched,
+    failSwitch: (message: string | null) => {
+      failSwitch = message;
+    },
+
     setList: (next: ConnectionSummary[]) => {
       list = next;
     },

@@ -45,6 +45,12 @@ pub enum NodeRef {
     Connection { connection_id: String },
     #[serde(rename_all = "camelCase")]
     SqlFolder { connection_id: String },
+    /// A database of a PostgreSQL server: the schemas of the active one.
+    #[serde(rename_all = "camelCase")]
+    Database {
+        connection_id: String,
+        database: String,
+    },
     #[serde(rename_all = "camelCase")]
     Schema {
         connection_id: String,
@@ -96,6 +102,14 @@ pub enum TreeNode {
         connection_id: String,
         name: String,
         path: PathBuf,
+    },
+    /// A database of a PostgreSQL server (decision record 0029). Only the
+    /// active one, which the connection's session is connected to, expands.
+    #[serde(rename_all = "camelCase")]
+    Database {
+        connection_id: String,
+        name: String,
+        active: bool,
     },
     #[serde(rename_all = "camelCase")]
     Schema {
@@ -184,8 +198,17 @@ async fn blocking<T: Send + 'static>(
 }
 
 struct Open {
+    /// The config as in `connection.toml` (without a switched database).
     config: ConnectionConfig,
     session: Arc<Session>,
+}
+
+/// A database switched to in the tree, for this run of the app (decision
+/// record 0029), and the config it was switched from: it only applies while
+/// `connection.toml` still names the same server, user and database.
+struct SwitchedDatabase {
+    database: String,
+    base: ConnectionConfig,
 }
 
 /// The answer of the password dialog.
@@ -244,6 +267,7 @@ pub struct Connections {
     failures: std::sync::Mutex<HashMap<ConnectionId, String>>,
     passwords: Passwords,
     closed: std::sync::Mutex<Vec<ClosedListener>>,
+    switched: std::sync::Mutex<HashMap<ConnectionId, SwitchedDatabase>>,
 }
 
 impl Connections {
@@ -258,7 +282,80 @@ impl Connections {
             failures: std::sync::Mutex::default(),
             passwords: Passwords::default(),
             closed: std::sync::Mutex::default(),
+            switched: std::sync::Mutex::default(),
         }
+    }
+
+    fn switched(&self) -> std::sync::MutexGuard<'_, HashMap<ConnectionId, SwitchedDatabase>> {
+        self.switched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The config a session connects with: `config` (from `connection.toml`)
+    /// with the database switched to in the tree, if any. A switch made for
+    /// another server, user or database in `connection.toml` is dropped.
+    fn active_config(&self, id: &ConnectionId, mut config: ConnectionConfig) -> ConnectionConfig {
+        let mut switched = self.switched();
+        match switched.get(id) {
+            Some(s) if same_server(&s.base, &config) => {
+                if let Engine::Postgres(pg) = &mut config.engine {
+                    pg.database.clone_from(&s.database);
+                }
+            }
+            Some(_) => {
+                switched.remove(id);
+            }
+            None => {}
+        }
+        config
+    }
+
+    /// The database a connection's session uses (or will use): the one
+    /// switched to in the tree, else the configured one. `None` for SQLite and
+    /// unreadable configs.
+    #[must_use]
+    pub fn active_database(&self, id: &ConnectionId) -> Option<String> {
+        let config = self.active_config(id, self.store.load(id).ok()?);
+        match config.engine {
+            Engine::Postgres(pg) => Some(pg.database),
+            Engine::Sqlite(_) => None,
+        }
+    }
+
+    /// Switches a PostgreSQL connection to another database of its server for
+    /// this run of the app (`connection.toml` is not changed). The open session
+    /// is closed (dependants are told, like on disconnect); the next use
+    /// connects to the new database, with the password known for the server.
+    /// Switching to the configured database removes the switch. Returns whether
+    /// the database changed.
+    ///
+    /// # Errors
+    ///
+    /// Invalid id, unreadable config, a SQLite connection or an empty name.
+    pub async fn switch_database(&self, raw_id: &str, database: &str) -> Result<bool, String> {
+        let id = parse_id(raw_id)?;
+        let config = self.store.load(&id).map_err(store_err)?;
+        let Engine::Postgres(pg) = &config.engine else {
+            return Err("only PostgreSQL connections have databases to switch to".into());
+        };
+        if database.is_empty() {
+            return Err("no database given".into());
+        }
+        if self.active_database(&id).as_deref() == Some(database) {
+            return Ok(false);
+        }
+        if pg.database == database {
+            self.switched().remove(&id);
+        } else {
+            let switch = SwitchedDatabase {
+                database: database.to_owned(),
+                base: config.clone(),
+            };
+            self.switched().insert(id.clone(), switch);
+        }
+        self.close(&id).await;
+        Ok(true)
     }
 
     /// Registers a dependant (e.g. the catalog cache) that is told whenever a
@@ -574,7 +671,8 @@ impl Connections {
         let mut typed: Option<String> = None;
         loop {
             // Loaded again each time: saving in the keychain changes the source.
-            let config = self.store.load(id).map_err(store_err)?;
+            let saved = self.store.load(id).map_err(store_err)?;
+            let config = self.active_config(id, saved.clone());
             let password = match typed.take() {
                 Some(password) => Some(password),
                 None => match self.password_for(id, &config).await? {
@@ -588,7 +686,7 @@ impl Connections {
                 },
             };
             let err = match Session::connect(&self.target(id, &config, password.clone())).await {
-                Ok(session) => return Ok(Some((config, session))),
+                Ok(session) => return Ok(Some((saved, session))),
                 Err(err) => err,
             };
             if !(err.auth_failed && asking == Asking::User && asks_again(&config)) {
@@ -657,16 +755,22 @@ impl Connections {
     /// # Errors
     ///
     /// The id is invalid.
+    /// A database switched to in the tree stays switched (decision record 0029).
     pub async fn disconnect(&self, raw_id: &str) -> Result<(), String> {
         let id = parse_id(raw_id)?;
-        self.open.lock().await.remove(&id);
-        self.set_failure(&id, None);
-        self.notify_closed(&id);
+        self.close(&id).await;
         Ok(())
     }
 
+    async fn close(&self, id: &ConnectionId) {
+        self.open.lock().await.remove(id);
+        self.set_failure(id, None);
+        self.notify_closed(id);
+    }
+
     /// Drops sessions whose config changed or disappeared on disk and tells
-    /// dependants. Returns whether any session was dropped.
+    /// dependants; they go back to the configured database. Returns whether
+    /// any session was dropped.
     pub async fn reconcile(&self) -> bool {
         let mut dropped = Vec::new();
         self.open.lock().await.retain(|id, o| {
@@ -677,6 +781,7 @@ impl Connections {
             keep
         });
         for id in &dropped {
+            self.switched().remove(id);
             self.notify_closed(id);
         }
         !dropped.is_empty()
@@ -691,25 +796,18 @@ impl Connections {
     pub async fn children(&self, node: &NodeRef) -> Result<Vec<TreeNode>, String> {
         match node {
             NodeRef::Connection { connection_id } => {
+                self.connection_children(&parse_id(connection_id)?).await
+            }
+            NodeRef::Database {
+                connection_id,
+                database,
+            } => {
                 let id = parse_id(connection_id)?;
-                let count = self.store.sql_files(&id).map_err(store_err)?.len();
-                let mut nodes = vec![TreeNode::SqlFolder {
-                    connection_id: connection_id.clone(),
-                    count,
-                }];
-                match self.session(connection_id).await {
-                    Ok(session) => {
-                        let schemas = session.schemas().await.map_err(|e| e.0)?;
-                        let default = self.default_schema(&id);
-                        nodes.extend(schemas.into_iter().map(|name| TreeNode::Schema {
-                            connection_id: connection_id.clone(),
-                            is_default: default.as_deref() == Some(name.as_str()),
-                            name,
-                        }));
-                    }
-                    Err(text) => nodes.push(TreeNode::Message { text, error: true }),
+                if self.active_database(&id).as_deref() != Some(database.as_str()) {
+                    return Ok(vec![message("switch to this database to browse it")]);
                 }
-                Ok(nodes)
+                let session = self.session(connection_id).await?;
+                self.schema_nodes(&id, &session).await
             }
             NodeRef::SqlFolder { connection_id } => {
                 let id = parse_id(connection_id)?;
@@ -784,6 +882,48 @@ impl Connections {
         }
     }
 
+    /// The SQL folder, then the databases (PostgreSQL) or schemas (SQLite).
+    async fn connection_children(&self, id: &ConnectionId) -> Result<Vec<TreeNode>, String> {
+        let count = self.store.sql_files(id).map_err(store_err)?.len();
+        let mut nodes = vec![TreeNode::SqlFolder {
+            connection_id: id.to_string(),
+            count,
+        }];
+        match self.session(id.as_str()).await {
+            Ok(session) => match session.databases().await.map_err(|e| e.0)? {
+                Some(databases) => {
+                    let active = self.active_database(id);
+                    nodes.extend(databases.into_iter().map(|name| TreeNode::Database {
+                        connection_id: id.to_string(),
+                        active: active.as_deref() == Some(name.as_str()),
+                        name,
+                    }));
+                }
+                None => nodes.extend(self.schema_nodes(id, &session).await?),
+            },
+            Err(text) => nodes.push(TreeNode::Message { text, error: true }),
+        }
+        Ok(nodes)
+    }
+
+    /// The schemas of a session's database, the default one marked.
+    async fn schema_nodes(
+        &self,
+        id: &ConnectionId,
+        session: &Session,
+    ) -> Result<Vec<TreeNode>, String> {
+        let schemas = session.schemas().await.map_err(|e| e.0)?;
+        let default = self.default_schema(id);
+        Ok(schemas
+            .into_iter()
+            .map(|name| TreeNode::Schema {
+                connection_id: id.to_string(),
+                is_default: default.as_deref() == Some(name.as_str()),
+                name,
+            })
+            .collect())
+    }
+
     /// A connection's config for editing.
     ///
     /// # Errors
@@ -846,6 +986,8 @@ impl Connections {
         {
             self.passwords.forget(&id);
         }
+        // Saving goes back to the configured database (decision record 0029).
+        self.switched().remove(&id);
         self.disconnect(raw_id).await
     }
 
@@ -859,8 +1001,10 @@ impl Connections {
     pub async fn delete(&self, raw_id: &str) -> Result<(), String> {
         let id = parse_id(raw_id)?;
         self.disconnect(raw_id).await?;
+        self.switched().remove(&id);
         self.passwords.forget(&id);
         self.passwords.cancel(&id);
+
         let account = secrets::account_for(&self.store.dir(&id));
         self.store.delete(&id).map_err(store_err)?;
         let store = Arc::clone(&self.secrets);
@@ -2127,5 +2271,233 @@ mod tests {
             requests(&seen),
             [(false, false, false), (true, false, false)]
         );
+    }
+
+    #[tokio::test]
+    async fn switched_databases_last_until_saved_or_changed_on_disk() {
+        let f = fixture();
+        let closed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&closed);
+        f.connections
+            .on_closed(move |id| seen.lock().unwrap().push(id.to_string()));
+        let take = || std::mem::take(&mut *closed.lock().unwrap());
+        add_sqlite(&f, "local");
+        let id = create(&f, "pg", &postgres(PasswordSource::None));
+        let active = || f.connections.active_database(&id);
+        assert_eq!(active().as_deref(), Some("d"));
+        let local = ConnectionId::new("local").unwrap();
+        assert_eq!(f.connections.active_database(&local), None);
+        let missing = ConnectionId::new("missing").unwrap();
+        assert_eq!(f.connections.active_database(&missing), None);
+
+        // Rejected: SQLite, no name, unknown connections.
+        let err = f
+            .connections
+            .switch_database("local", "x")
+            .await
+            .unwrap_err();
+        assert!(err.contains("only PostgreSQL"), "{err}");
+        assert!(f.connections.switch_database("pg", "").await.is_err());
+        assert!(f.connections.switch_database("missing", "x").await.is_err());
+        assert_eq!(take(), Vec::<String>::new());
+
+        // Switching closes the session; the same database again does nothing.
+        assert!(f.connections.switch_database("pg", "shop").await.unwrap());
+        assert_eq!(take(), ["pg"]);
+        assert_eq!(active().as_deref(), Some("shop"));
+        assert!(!f.connections.switch_database("pg", "shop").await.unwrap());
+        assert_eq!(take(), Vec::<String>::new());
+        // The password dialog names the database connected to.
+        let config = f
+            .connections
+            .active_config(&id, postgres(PasswordSource::None));
+        let request = Connections::password_request(&id, &config, false, true);
+        assert_eq!(request.target, "u@127.0.0.1:1/shop");
+        // Only the active database expands.
+        let other = f
+            .connections
+            .children(&NodeRef::Database {
+                connection_id: "pg".into(),
+                database: "d".into(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            &other[..],
+            [TreeNode::Message { error: false, .. }]
+        ));
+
+        // A disconnect keeps it; back to the configured database drops it.
+        f.connections.disconnect("pg").await.unwrap();
+        assert_eq!(active().as_deref(), Some("shop"));
+        assert!(f.connections.switch_database("pg", "d").await.unwrap());
+        assert!(f.connections.switched().is_empty());
+        take();
+
+        // Saving the connection goes back to the configured database.
+        f.connections.switch_database("pg", "shop").await.unwrap();
+        f.connections
+            .save(
+                "pg",
+                false,
+                &postgres(PasswordSource::None),
+                PasswordChange::Keep,
+            )
+            .await
+            .unwrap();
+        assert_eq!(active().as_deref(), Some("d"));
+        // So does deleting it.
+        f.connections.switch_database("pg", "shop").await.unwrap();
+        f.connections.delete("pg").await.unwrap();
+        assert!(f.connections.switched().is_empty());
+
+        // Changes on disk: only another server, user or database drops it.
+        let id = create(&f, "pg", &postgres(PasswordSource::None));
+        f.connections.switch_database("pg", "shop").await.unwrap();
+        f.connections
+            .set_default_schema("pg", Some("sales".into()))
+            .await
+            .unwrap();
+        let mut renamed = f.connections.store.load(&id).unwrap();
+        renamed.name = Some("Renamed".into());
+        f.connections.store.update(&id, &renamed).unwrap();
+        assert_eq!(active().as_deref(), Some("shop"));
+        let mut moved = renamed.clone();
+        if let Engine::Postgres(pg) = &mut moved.engine {
+            pg.database = "elsewhere".into();
+        }
+        f.connections.store.update(&id, &moved).unwrap();
+        assert_eq!(active().as_deref(), Some("elsewhere"));
+        assert!(f.connections.switched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reconciling_a_changed_config_drops_the_switch() {
+        let f = fixture();
+        add_sqlite(&f, "local");
+        let id = ConnectionId::new("local").unwrap();
+        f.connections.session("local").await.unwrap();
+        // Not reachable for SQLite through the API: set it directly.
+        f.connections.switched().insert(
+            id.clone(),
+            SwitchedDatabase {
+                database: "x".into(),
+                base: sqlite("db.sqlite"),
+            },
+        );
+        f.connections
+            .store
+            .update(&id, &sqlite("moved.sqlite"))
+            .unwrap();
+        assert!(f.connections.reconcile().await);
+        assert!(f.connections.switched().is_empty());
+    }
+
+    #[test]
+    fn database_nodes_on_the_wire() {
+        let node: NodeRef =
+            serde_json::from_str(r#"{"kind":"database","connectionId":"a","database":"shop"}"#)
+                .unwrap();
+        assert_eq!(
+            node,
+            NodeRef::Database {
+                connection_id: "a".into(),
+                database: "shop".into()
+            }
+        );
+        let json = serde_json::to_value(TreeNode::Database {
+            connection_id: "a".into(),
+            name: "shop".into(),
+            active: true,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "database", "connectionId": "a", "name": "shop", "active": true})
+        );
+    }
+
+    /// The first value a statement returns.
+    async fn scalar(session: &Session, sql: &str) -> Option<String> {
+        match session.execute(sql, 10).await.unwrap() {
+            querymoon_db::driver::Outcome::Rows { page, .. } => page.rows[0][0].clone(),
+            other @ querymoon_db::driver::Outcome::Done { .. } => {
+                panic!("rows expected: {other:?}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn switches_to_another_database_of_the_server() {
+        let Some((config, right)) = test_server(PasswordSource::Prompt) else {
+            eprintln!("skipped: QUERYMOON_TEST_POSTGRES_URL is not set");
+            return;
+        };
+        let Engine::Postgres(pg) = &config.engine else {
+            unreachable!()
+        };
+        let home = pg.database.clone();
+        let f = fixture();
+        let id = create(&f, "pg", &config);
+        let seen = answering(&f.connections, vec![Some((&right, false))]);
+        let session = f.connections.session("pg").await.unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let other = format!("querymoon_switch_{}_{nanos}", std::process::id());
+        session
+            .execute(&format!("create database {other}"), 10)
+            .await
+            .unwrap();
+
+        // The databases are the level above the schemas; the configured one is active.
+        let nodes = f.connections.children(&conn("pg")).await.unwrap();
+        let databases: Vec<(&str, bool)> = nodes
+            .iter()
+            .filter_map(|n| match n {
+                TreeNode::Database { name, active, .. } => Some((name.as_str(), *active)),
+                _ => None,
+            })
+            .collect();
+        assert!(databases.contains(&(home.as_str(), true)), "{databases:?}");
+        assert!(
+            databases.contains(&(other.as_str(), false)),
+            "{databases:?}"
+        );
+        assert!(!databases.iter().any(|(d, _)| d.starts_with("template")));
+        assert!(!nodes.iter().any(|n| matches!(n, TreeNode::Schema { .. })));
+
+        // Switching reconnects to the other database without asking again.
+        assert!(f.connections.switch_database("pg", &other).await.unwrap());
+        let schemas = f
+            .connections
+            .children(&NodeRef::Database {
+                connection_id: "pg".into(),
+                database: other.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            schemas
+                .iter()
+                .any(|n| matches!(n, TreeNode::Schema { name, .. } if name == "public")),
+            "{schemas:?}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let current = f.connections.session("pg").await.unwrap();
+        let database = scalar(&current, "select current_database()").await;
+        assert_eq!(database.as_deref(), Some(other.as_str()));
+        // Exports use the switched database too.
+        let separate = f.connections.connect_separate(&id).await.unwrap();
+        let database = scalar(&separate, "select current_database()").await;
+        assert_eq!(database.as_deref(), Some(other.as_str()));
+
+        drop((current, separate));
+        f.connections.switch_database("pg", &home).await.unwrap();
+        session
+            .execute(&format!("drop database {other} with (force)"), 10)
+            .await
+            .unwrap();
     }
 }

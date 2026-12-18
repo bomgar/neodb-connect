@@ -18,10 +18,21 @@ describe("ConnectionHeader", () => {
     render(<ConnectionHeader connectionId="pg" backend={fake.backend} />);
     await toolbar();
     expect(screen.getByText("Local PG")).toHaveAttribute("title", "Connection pg");
+    expect(screen.getByText("shop")).toHaveClass("connection-header-database");
     expect(screen.getByRole("checkbox", { name: "Auto-commit" })).toBeChecked();
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByRole("button", { name: "Commit" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Rollback" })).toBeDisabled();
+  });
+
+  it("follows the active database; none for SQLite", async () => {
+    const fake = fakeSessionBackend();
+    const { container } = render(<ConnectionHeader connectionId="pg" backend={fake.backend} />);
+    await toolbar();
+    act(() => fake.push("pg", { database: "archive" }));
+    expect(screen.getByText("archive")).toBeInTheDocument();
+    act(() => fake.push("pg", { database: null }));
+    expect(container.querySelector(".connection-header-database")).toBeNull();
   });
 
   it("switches auto-commit and follows the transaction state", async () => {

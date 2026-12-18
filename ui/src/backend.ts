@@ -195,6 +195,7 @@ export type RelationKind = "table" | "view";
 export type NodeRef =
   | { kind: "connection"; connectionId: string }
   | { kind: "sqlFolder"; connectionId: string }
+  | { kind: "database"; connectionId: string; database: string }
   | { kind: "schema"; connectionId: string; schema: string }
   | { kind: "group"; connectionId: string; schema: string; relationKind: RelationKind }
   | {
@@ -228,6 +229,8 @@ export type IndexInfo = {
 export type TreeNode =
   | { kind: "sqlFolder"; connectionId: string; count: number }
   | { kind: "sqlFile"; connectionId: string; name: string; path: string }
+  /** A database of a PostgreSQL server; only the active one expands (to its schemas). */
+  | { kind: "database"; connectionId: string; name: string; active: boolean }
   | { kind: "schema"; connectionId: string; name: string; isDefault: boolean }
   | {
       kind: "group";
@@ -560,6 +563,8 @@ export type SessionState = {
   connectionId: string;
   /** The connection's name (its id when it has none). */
   label: string;
+  /** The database the session uses (PostgreSQL; switched to in the tree or configured); null for SQLite. */
+  database: string | null;
   /** Off: a run opens a transaction first, which stays open until commit/rollback. */
   autoCommit: boolean;
   transaction: TransactionState;
@@ -612,6 +617,8 @@ export function refreshCatalog(connectionId: string): Promise<void> {
 /** Mirrors `execution::RevealTarget`: a table or view to show in the tree. */
 export type RevealTarget = {
   connectionId: string;
+  /** The connection's active database (PostgreSQL), the tree level above the schemas. */
+  database: string | null;
   schema: string;
   relation: string;
   kind: RelationKind;
@@ -638,7 +645,16 @@ export function onTheme(handler: (theme: Theme) => void): Promise<UnlistenFn> {
   return listen<Theme>(THEME_EVENT, (event) => handler(event.payload));
 }
 
+/**
+ * Switches a PostgreSQL connection to another database of its server until the
+ * app restarts (the session reconnects; `connection.toml` is unchanged).
+ */
+export function switchDatabase(id: string, database: string): Promise<void> {
+  return invoke<void>("connection_switch_database", { id, database });
+}
+
 /** Sets (or clears, with `null`) a PostgreSQL connection's default schema. */
+
 export function setDefaultSchema(id: string, schema: string | null): Promise<void> {
   return invoke<void>("connection_set_default_schema", { id, schema });
 }

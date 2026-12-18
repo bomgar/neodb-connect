@@ -143,6 +143,16 @@ constraint), its method when not `btree`, and the `WHERE` of a partial index
 (SQLite shows `partial`). Right-click (or Shift+F10) a connection to connect,
 disconnect, refresh, edit or delete it. Deleting keeps the SQL files.
 
+For PostgreSQL the tree lists the **databases** of the server above the schemas;
+the one in use is bold and marked *active*, and only it expands. Double-click
+another database (or select it and press Enter, or **Switch to database** in its
+context menu) to switch the connection to it: all its SQL files then run against
+that database, completion follows, and the connection header above the editor
+shows it. A running query is cancelled and open results are closed; an open
+transaction is committed or rolled back first (you are asked). The switch lasts
+until the app restarts or the connection is saved; `connection.toml` keeps its
+`database`. A password typed for the server is not asked for again.
+
 **Double-click a SQL file** to open it in Neovim; **New SQL file…** (context menu of
 a connection or its SQL files) creates one and opens it. The file shown in Neovim
 and its connection are highlighted in the tree, however you opened it.

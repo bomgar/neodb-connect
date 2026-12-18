@@ -8,8 +8,8 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ActiveBuffer } from "../backend";
-import { fakeTreeBackend, summary } from "../test/treeBackend";
+import type { ActiveBuffer, NodeRef, TreeNode } from "../backend";
+import { defaultChildren, fakeTreeBackend, summary } from "../test/treeBackend";
 import { type ConnectionActions, ConnectionTree } from "./ConnectionTree";
 import { type TreeBackend, useConnectionTree } from "./useConnectionTree";
 
@@ -45,6 +45,18 @@ function text(el: Element | undefined): string {
 
 function items() {
   return screen.getAllByRole("treeitem").map(text);
+}
+
+/** A PostgreSQL connection with an active and another database. */
+function pgChildren(ref: NodeRef): Promise<TreeNode[]> {
+  return Promise.resolve(
+    ref.kind === "connection"
+      ? [
+          { kind: "database", connectionId: "pg", name: "app", active: true },
+          { kind: "database", connectionId: "pg", name: "other", active: false },
+        ]
+      : defaultChildren(ref),
+  );
 }
 
 describe("ConnectionTree", () => {
@@ -278,6 +290,35 @@ describe("ConnectionTree", () => {
     fireEvent.keyDown(screen.getByRole("tree"), { key: "Enter" });
     fireEvent.doubleClick(column);
     expect(acts.onOpenFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("switches databases by double-click, Enter and context menu; a click only selects", async () => {
+    const fake = fakeTreeBackend([summary("pg", { engine: "postgres" })], pgChildren);
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /pg/ }));
+    const active = await screen.findByRole("treeitem", { name: /^appactive/ });
+    expect(active).toHaveClass("tree-row--active-database");
+    expect(active).toHaveAttribute("aria-expanded", "false");
+    const other = screen.getByRole("treeitem", { name: /^other/ });
+    expect(other).not.toHaveAttribute("aria-expanded");
+    fireEvent.click(other);
+    expect(fake.switched).toEqual([]);
+    fireEvent.doubleClick(other);
+    await waitFor(() => expect(fake.switched).toEqual(["pg other"]));
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^other/ }));
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Enter" });
+    await waitFor(() => expect(fake.switched).toHaveLength(2));
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /^other/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Switch to database" }));
+    await waitFor(() => expect(fake.switched).toHaveLength(3));
+    // The active database expands instead and offers no switch.
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /^appactive/ }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "Refresh connection",
+    ]);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: /^appactive/ }));
+    expect(await screen.findByRole("treeitem", { name: /public/ })).toBeInTheDocument();
   });
 
   it("shows a table's columns and indexes in folders", async () => {

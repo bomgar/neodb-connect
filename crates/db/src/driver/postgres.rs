@@ -427,6 +427,17 @@ impl PgSession {
         Ok(format!("PostgreSQL {version}"))
     }
 
+    pub async fn databases(&self) -> Result<Vec<String>, DbError> {
+        let rows = self
+            .strings(
+                "select datname::text from pg_catalog.pg_database \
+                 where datallowconn and not datistemplate order by datname",
+                &[],
+            )
+            .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
     pub async fn schemas(&self) -> Result<Vec<String>, DbError> {
         let rows = self
             .strings(

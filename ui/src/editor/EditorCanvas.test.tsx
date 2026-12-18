@@ -465,4 +465,95 @@ describe("EditorCanvas", () => {
     fireEvent.wheel(screen.getByTestId("editor-container"), { deltaY: 3, deltaMode: 1 });
     expect(fake.mouse).not.toHaveBeenCalled();
   });
+
+  describe("cursor animation", () => {
+    function animatedEditor(cursorAnimation: "smear" | "none" = "smear") {
+      const grid = fakeContext();
+      const overlay = fakeContext();
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
+        this: HTMLCanvasElement,
+      ) {
+        return (this.dataset.testid === "editor-cursor" ? overlay : grid) as never;
+      });
+      const clock = { now: 0 };
+      vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      const cancel = vi.fn();
+      vi.stubGlobal("cancelAnimationFrame", cancel);
+      const fake = fakeBackend();
+      const settings = vi.fn().mockResolvedValue({ cursorAnimation });
+      const view = render(<EditorCanvas backend={{ ...fake.backend, settings }} />);
+      fireEvent.focus(screen.getByLabelText("Editor input"));
+      const runFrames = (at: number) => {
+        clock.now = at;
+        act(() => {
+          for (const frame of frames.splice(0)) {
+            frame(at);
+          }
+        });
+      };
+      return { grid, overlay, frames, runFrames, cancel, fake, settings, view };
+    }
+
+    const fills = (calls: ReturnType<typeof fakeContext>["calls"]) =>
+      calls.flatMap((c) => (c.op === "fill" ? [c.points] : []));
+
+    it("draws the cursor on the overlay and smears it to a new position", async () => {
+      const { grid, overlay, frames, runFrames, fake } = animatedEditor();
+      act(() => fake.push(textFrame(["abcdef"], { cursor: { col: 0 } })));
+      await waitFor(() => expect(fills(overlay.calls)).not.toHaveLength(0));
+      // The grid canvas no longer draws the cursor ("a" alone).
+      grid.calls.length = 0;
+      overlay.calls.length = 0;
+      act(() => fake.push(textFrame(["abcdef"], { reset: false, cursor: { col: 4 } })));
+      expect(texts(grid.calls)).not.toContain("a");
+      expect(texts(grid.calls)).not.toContain("e");
+      // Starts where it was, then stretches towards the target.
+      expect(fills(overlay.calls).at(-1)?.[0]).toEqual({ x: 0, y: 0 });
+      expect(frames).toHaveLength(1);
+      runFrames(60);
+      const mid = fills(overlay.calls).at(-1);
+      expect(mid?.[1]?.x).toBeGreaterThan(8);
+      expect(mid?.[0]?.x).toBeLessThan(32);
+      runFrames(400);
+      expect(fills(overlay.calls).at(-1)?.[0]).toEqual({ x: 32, y: 0 });
+      // Settled: no more frames.
+      expect(frames).toHaveLength(0);
+      // The overlay clears only what it drew.
+      expect(overlay.calls.filter((c) => c.op === "clearRect").length).toBeGreaterThan(0);
+    });
+
+    it("jumps when unfocused and stops animating on unmount", async () => {
+      const { overlay, frames, cancel, fake, view } = animatedEditor();
+      act(() => fake.push(textFrame(["abcdef"], { cursor: { col: 0 } })));
+      await waitFor(() => expect(fills(overlay.calls)).not.toHaveLength(0));
+      act(() => fake.push(textFrame(["abcdef"], { reset: false, cursor: { col: 4 } })));
+      expect(frames).toHaveLength(1);
+      view.unmount();
+      expect(cancel).toHaveBeenCalled();
+
+      const second = animatedEditor();
+      act(() => second.fake.push(textFrame(["abcdef"], { cursor: { col: 0 } })));
+      await waitFor(() => expect(fills(second.overlay.calls)).not.toHaveLength(0));
+      fireEvent.blur(screen.getAllByLabelText("Editor input").at(-1) as HTMLElement);
+      second.overlay.calls.length = 0;
+      act(() => second.fake.push(textFrame(["abcdef"], { reset: false, cursor: { col: 4 } })));
+      expect(second.frames).toHaveLength(0);
+      // Hollow outline at the new cell.
+      expect(second.overlay.calls.find((c) => c.op === "fillRect")).toMatchObject({ x: 32, y: 0 });
+    });
+
+    it("leaves the cursor on the grid when animation is off", async () => {
+      const { grid, overlay, fake, settings } = animatedEditor("none");
+      await waitFor(() => expect(settings).toHaveBeenCalled());
+      await act(async () => {});
+      act(() => fake.push(textFrame(["abcdef"], { cursor: { col: 0 } })));
+      expect(texts(grid.calls)).toContain("a");
+      expect(fills(overlay.calls)).toHaveLength(0);
+    });
+  });
 });

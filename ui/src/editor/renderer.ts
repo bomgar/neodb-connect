@@ -1,5 +1,6 @@
 import type { DefaultColors, HlAttrs, Rgb, Underline } from "../backend";
 import type { CursorStyle } from "./blink";
+import { type Quad, type Rect, rectCorners } from "./cursorAnimation";
 import type { Damage, GridBuffer } from "./gridBuffer";
 
 /** The subset of the 2D canvas API the renderer uses (easy to fake in tests). */
@@ -16,6 +17,15 @@ export type DrawContext = {
   beginPath(): void;
   rect(x: number, y: number, w: number, h: number): void;
   clip(): void;
+};
+
+/** What the cursor overlay needs besides the grid drawing calls. */
+export type OverlayContext = DrawContext & {
+  clearRect(x: number, y: number, w: number, h: number): void;
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  closePath(): void;
+  fill(): void;
 };
 
 /** A CSS font family list, a size in CSS pixels and extra line spacing. */
@@ -170,6 +180,63 @@ function cursorInGrid(buffer: GridBuffer): boolean {
   return cursor.row < buffer.height && cursor.col < buffer.width;
 }
 
+/** The cursor's fill and text colors: attr_id 0 inverts the cell under it. */
+export function cursorColors(
+  buffer: GridBuffer,
+  theme: ThemeColors,
+): { fill: string; text: string } {
+  const cursor = buffer.cursor;
+  const cell = buffer.cell(cursor.row, cursor.col);
+  if (cursor.attrId === 0) {
+    const c = resolveColors(buffer.attrs(cell.hl), buffer.defaultColors, theme);
+    return { fill: c.fg, text: c.bg };
+  }
+  const c = resolveColors(buffer.attrs(cursor.attrId), buffer.defaultColors, theme);
+  return { fill: c.bg, text: c.fg };
+}
+
+/** The rectangle the cursor fills in its mode's shape (a whole cell when hollow). */
+export function cursorRect(buffer: GridBuffer, m: CellMetrics, hollow = false): Rect {
+  const cursor = buffer.cursor;
+  const x = cursor.col * m.width;
+  const y = cursor.row * m.height;
+  const fraction = Math.min(100, Math.max(1, cursor.cellPercentage)) / 100;
+  if (hollow) {
+    return { x, y, width: m.width, height: m.height };
+  }
+  switch (cursor.shape) {
+    case "vertical":
+      return { x, y, width: Math.max(1, Math.round(m.width * fraction)), height: m.height };
+    case "horizontal": {
+      const h = Math.max(1, Math.round(m.height * fraction));
+      return { x, y: y + m.height - h, width: m.width, height: h };
+    }
+    case "block":
+      return { x, y, width: m.width, height: m.height };
+  }
+}
+
+/** Whether the cursor is drawn at all in this style. */
+function cursorShown(buffer: GridBuffer, style: CursorStyle): boolean {
+  return style !== "hidden" && buffer.cursor.visible && cursorInGrid(buffer);
+}
+
+function strokeRect(ctx: DrawContext, r: Rect) {
+  ctx.fillRect(r.x, r.y, r.width, 1);
+  ctx.fillRect(r.x, r.y + r.height - 1, r.width, 1);
+  ctx.fillRect(r.x, r.y, 1, r.height);
+  ctx.fillRect(r.x + r.width - 1, r.y, 1, r.height);
+}
+
+/** The character under a block cursor, in the cursor's text color. */
+function drawCursorText(ctx: DrawContext, buffer: GridBuffer, m: CellMetrics, color: string) {
+  const cursor = buffer.cursor;
+  const cell = buffer.cell(cursor.row, cursor.col);
+  ctx.font = fontFor(buffer.attrs(cell.hl), m);
+  ctx.fillStyle = color;
+  ctx.fillText(cell.text, cursor.col * m.width, cursor.row * m.height + m.textY);
+}
+
 function drawCursor(
   ctx: DrawContext,
   buffer: GridBuffer,
@@ -177,49 +244,83 @@ function drawCursor(
   theme: ThemeColors,
   style: CursorStyle,
 ) {
-  const cursor = buffer.cursor;
-  if (style === "hidden" || !cursor.visible || !cursorInGrid(buffer)) {
+  if (!cursorShown(buffer, style)) {
     return;
   }
-  const cell = buffer.cell(cursor.row, cursor.col);
-  const cellAttrs = buffer.attrs(cell.hl);
-  const cellColors = resolveColors(cellAttrs, buffer.defaultColors, theme);
-  // attr_id 0: invert the cell. Otherwise use the cursor highlight's colors.
-  const colors =
-    cursor.attrId === 0
-      ? { fill: cellColors.fg, text: cellColors.bg }
-      : (() => {
-          const c = resolveColors(buffer.attrs(cursor.attrId), buffer.defaultColors, theme);
-          return { fill: c.bg, text: c.fg };
-        })();
-  const x = cursor.col * m.width;
-  const y = cursor.row * m.height;
-  const fraction = Math.min(100, Math.max(1, cursor.cellPercentage)) / 100;
+  const colors = cursorColors(buffer, theme);
+  const rect = cursorRect(buffer, m, style === "hollow");
   ctx.fillStyle = colors.fill;
   if (style === "hollow") {
     // Unfocused: an outline of the cell in the cursor color, whatever the mode's shape.
-    ctx.fillRect(x, y, m.width, 1);
-    ctx.fillRect(x, y + m.height - 1, m.width, 1);
-    ctx.fillRect(x, y, 1, m.height);
-    ctx.fillRect(x + m.width - 1, y, 1, m.height);
+    strokeRect(ctx, rect);
     return;
   }
-  switch (cursor.shape) {
-    case "vertical":
-      ctx.fillRect(x, y, Math.max(1, Math.round(m.width * fraction)), m.height);
-      return;
-    case "horizontal": {
-      const h = Math.max(1, Math.round(m.height * fraction));
-      ctx.fillRect(x, y + m.height - h, m.width, h);
-      return;
-    }
-    case "block":
-      ctx.fillRect(x, y, m.width, m.height);
-      ctx.font = fontFor(cellAttrs, m);
-      ctx.fillStyle = colors.text;
-      ctx.fillText(cell.text, x, y + m.textY);
-      return;
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  if (buffer.cursor.shape === "block") {
+    drawCursorText(ctx, buffer, m, colors.text);
   }
+}
+
+/** The bounding box of a quad, grown by `pad` pixels (antialiased edges). */
+export function quadBounds(quad: Quad, pad = 2): Rect {
+  const xs = quad.map((p) => p.x);
+  const ys = quad.map((p) => p.y);
+  const x = Math.floor(Math.min(...xs)) - pad;
+  const y = Math.floor(Math.min(...ys)) - pad;
+  return {
+    x,
+    y,
+    width: Math.ceil(Math.max(...xs)) + pad - x,
+    height: Math.ceil(Math.max(...ys)) + pad - y,
+  };
+}
+
+/**
+ * Draws the cursor on its own (transparent) overlay canvas, as the quad an
+ * animation is at (see `CursorAnimation`). Only `drawn` (what the previous call
+ * returned) is cleared first; returns the area drawn now. The character under
+ * a block cursor is clipped to the quad, so it shows wherever the cursor
+ * already covers it.
+ */
+export function renderCursorOverlay(
+  ctx: OverlayContext,
+  buffer: GridBuffer,
+  m: CellMetrics,
+  theme: ThemeColors,
+  pixelRatio: number,
+  style: CursorStyle,
+  quad: Quad | null,
+  drawn: Rect | null,
+): Rect | null {
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  if (drawn) {
+    ctx.clearRect(drawn.x, drawn.y, drawn.width, drawn.height);
+  }
+  if (!quad || !cursorShown(buffer, style)) {
+    return null;
+  }
+  ctx.textBaseline = "top";
+  const colors = cursorColors(buffer, theme);
+  ctx.fillStyle = colors.fill;
+  if (style === "hollow") {
+    const rect = cursorRect(buffer, m, true);
+    strokeRect(ctx, rect);
+    return quadBounds(rectCorners(rect));
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(quad[0].x, quad[0].y);
+  for (const p of quad.slice(1)) {
+    ctx.lineTo(p.x, p.y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  if (buffer.cursor.shape === "block") {
+    ctx.clip();
+    drawCursorText(ctx, buffer, m, colors.text);
+  }
+  ctx.restore();
+  return quadBounds(quad);
 }
 
 /** The color behind the grid (Neovim's default background, else the theme's). */

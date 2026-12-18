@@ -1,6 +1,7 @@
 //! Tauri commands callable from the frontend. Keep these as thin wrappers around
 //! tested functions.
 
+use crate::config::EditorConfig;
 use crate::connections::{
     ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordAnswer, PasswordChange,
     TreeNode,
@@ -52,6 +53,14 @@ pub fn workspace_info(state: tauri::State<'_, WorkspaceInfo>) -> WorkspaceInfo {
 #[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
 pub fn editor_status(editor: tauri::State<'_, Arc<Editor>>) -> EditorStatus {
     editor.status()
+}
+
+/// The `[editor]` settings from the config file.
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn editor_settings(config: tauri::State<'_, EditorConfig>) -> EditorConfig {
+    config.inner().clone()
 }
 
 /// Attaches the frontend's grid renderer: it receives a snapshot, then every frame.

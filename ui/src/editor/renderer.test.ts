@@ -3,6 +3,7 @@ import type { GridCursor, GridFrame, HlAttrs } from "../backend";
 import { type DrawCall, fakeContext, texts } from "../test/fakeCanvas";
 import { textFrame } from "../test/frames";
 import type { CursorStyle } from "./blink";
+import { rectCorners } from "./cursorAnimation";
 import { DEFAULT_FONT } from "./font";
 import { GridBuffer } from "./gridBuffer";
 import {
@@ -10,8 +11,10 @@ import {
   fontFor,
   gridPixelSize,
   measureCell,
+  quadBounds,
   render,
   renderCursor,
+  renderCursorOverlay,
   resolveColors,
   rgbToCss,
 } from "./renderer";
@@ -239,6 +242,91 @@ describe("renderer", () => {
         { op: "fillRect", x: w, y: 0, w: 1, h, style: "#ffffff" },
         { op: "fillRect", x: 2 * w - 1, y: 0, w: 1, h, style: "#ffffff" },
       ]);
+    });
+
+    describe("renderCursorOverlay", () => {
+      function overlay(
+        style: CursorStyle,
+        cursor: Partial<GridCursor> = {},
+        drawn: Parameters<typeof renderCursorOverlay>[7] = null,
+      ) {
+        const ctx = fakeContext();
+        const metrics = measureCell(ctx, DEFAULT_FONT);
+        const buffer = new GridBuffer();
+        buffer.apply(textFrame(["ab"], { defaultColors: defaults, cursor: { col: 1, ...cursor } }));
+        const { width: w, height: h } = metrics;
+        // Mid-smear: stretched from the first cell to the second.
+        const quad = [
+          { x: 2, y: 0 },
+          { x: 2 * w, y: 0 },
+          { x: 2 * w, y: h },
+          { x: 2, y: h },
+        ] as const;
+        const result = renderCursorOverlay(
+          ctx,
+          buffer,
+          metrics,
+          theme,
+          2,
+          style,
+          [...quad] as never,
+          drawn,
+        );
+        return { calls: ctx.calls, metrics, result, quad };
+      }
+
+      it("fills the animated quad and clips a block cursor's character to it", () => {
+        const { calls, metrics, result, quad } = overlay("solid");
+        expect(calls).toEqual([
+          { op: "fill", points: [...quad], style: "#ffffff" },
+          { op: "clip", x: 0, y: 0, w: 0, h: 0 },
+          { op: "fillText", text: "b", x: metrics.width, y: 0, style: "#000000" },
+          { op: "restore" },
+        ]);
+        expect(result).toEqual(quadBounds([...quad] as never));
+      });
+
+      it("draws no character for bar cursors", () => {
+        const { calls } = overlay("solid", { shape: "vertical", cellPercentage: 25 });
+        expect(calls.map((c) => c.op)).toEqual(["fill", "restore"]);
+      });
+
+      it("clears only what it drew last", () => {
+        const drawn = { x: 1, y: 2, width: 3, height: 4 };
+        const { calls, result } = overlay("hidden", {}, drawn);
+        expect(calls).toEqual([{ op: "clearRect", x: 1, y: 2, w: 3, h: 4 }]);
+        expect(result).toBeNull();
+      });
+
+      it("draws the unfocused outline at the cell, not the quad", () => {
+        const { calls, metrics, result } = overlay("hollow");
+        const { width: w, height: h } = metrics;
+        expect(calls).toHaveLength(4);
+        expect(calls[0]).toEqual({ op: "fillRect", x: w, y: 0, w, h: 1, style: "#ffffff" });
+        expect(result).toEqual(quadBounds(rectCorners({ x: w, y: 0, width: w, height: h })));
+      });
+
+      it("draws nothing without a quad or a visible cursor", () => {
+        const ctx = fakeContext();
+        const metrics = measureCell(ctx, DEFAULT_FONT);
+        const buffer = new GridBuffer();
+        buffer.apply(textFrame(["ab"], { cursor: { visible: false } }));
+        const quad = rectCorners({ x: 0, y: 0, width: 8, height: 16 });
+        expect(renderCursorOverlay(ctx, buffer, metrics, theme, 1, "solid", quad, null)).toBeNull();
+        expect(renderCursorOverlay(ctx, buffer, metrics, theme, 1, "solid", null, null)).toBeNull();
+        expect(ctx.calls).toEqual([]);
+      });
+
+      it("bounds a quad on whole pixels with room for antialiasing", () => {
+        expect(
+          quadBounds([
+            { x: 1.5, y: 2.5 },
+            { x: 9.2, y: 2.5 },
+            { x: 9.2, y: 18 },
+            { x: 1.5, y: 18 },
+          ]),
+        ).toEqual({ x: -1, y: 0, width: 13, height: 20 });
+      });
     });
 
     describe("renderCursor", () => {

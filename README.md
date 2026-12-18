@@ -78,6 +78,9 @@ idle_close_secs = 60        # close a partly read result after this long without
 copy_format = "tsv"         # default copy format: tsv, csv or json (JSON Lines)
 header = true               # default: column names as first line when copying/exporting
 
+[editor]
+cursor_animation = "smear"  # the cursor stretches along its path and settles; "none" jumps
+
 # Theme overrides (colors otherwise come from your Neovim colorscheme).
 # Tokens: bg, surface, fg, muted, border, accent, selection, error, warning_fg,
 # warning_bg, menu, menu_selection.
@@ -193,6 +196,10 @@ end
   `vim.o.guicursor = "n-v-c:block,i-ci-ve:ver25,r-cr:hor20,a:blinkwait700-blinkoff400-blinkon250"`.
   The cursor stays solid while you type, is drawn as a hollow block while the
   editor is not focused, and does not blink when the system asks for reduced motion.
+  When it moves (also into the command line) or changes shape, it smears: its
+  leading edge moves first and the rest follows, settling within about 150 ms.
+  Turn it off with `cursor_animation = "none"` in `[editor]`; it is also off when
+  the system asks for reduced motion.
 - **Files and windows** are Neovim's: buffers, splits, tabs and your plugins work as
   usual.
 - **Mouse and IME:** clicks, drags and scrolling are forwarded when `mouse` is

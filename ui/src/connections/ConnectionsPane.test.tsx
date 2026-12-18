@@ -107,7 +107,9 @@ describe("ConnectionsPane", () => {
     sessions.push("local", { transaction: "active" });
     menu("Delete…");
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await screen.findByRole("dialog", { name: "Open transaction on local" });
+    const question = await screen.findByRole("dialog", { name: "Open transaction on local" });
+    // Its keys are handled once its effects ran (it took focus then).
+    await waitFor(() => expect(question).toContainElement(document.activeElement as HTMLElement));
     fireEvent.keyDown(document, { key: "Escape" });
     expect(await screen.findByRole("alert")).toHaveTextContent(NOT_DONE);
     expect(remove).not.toHaveBeenCalled();

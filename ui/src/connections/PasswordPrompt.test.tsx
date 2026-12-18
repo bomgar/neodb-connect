@@ -63,8 +63,10 @@ describe("PasswordPrompts", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await screen.findByRole("dialog", { name: "Password for Other" });
     expect(fake.answer).toHaveBeenCalledWith(1, { password: "s3cret", save: false });
-    // The next one starts empty; Escape cancels it.
+    // The next one starts empty; Escape cancels it. Its keys are handled once
+    // its effects ran (it took focus then): the dialog itself shows earlier.
     expect(password().value).toBe("");
+    await waitFor(() => expect(password()).toHaveFocus());
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(fake.answer).toHaveBeenCalledWith(2, null);

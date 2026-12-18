@@ -59,6 +59,9 @@ describe("connection form", () => {
     expect(toConfig(pg({ passwordKind: "none" })).engine).toMatchObject({
       password: { kind: "none" },
     });
+    expect(toConfig(pg({ passwordKind: "prompt" })).engine).toMatchObject({
+      password: { kind: "prompt" },
+    });
     expect(toConfig({ ...emptyForm(), id: "f", engine: "sqlite", path: " app.db " })).toEqual({
       name: null,
       engine: { engine: "sqlite", path: "app.db" },
@@ -98,6 +101,10 @@ describe("connection form", () => {
       action: "clear",
     });
     expect(passwordChange(pg({ passwordKind: "none" }), false)).toEqual({ action: "keep" });
+    // Asking instead of the keychain removes the stored password.
+    expect(passwordChange(pg({ passwordKind: "prompt", password: "pw" }), true)).toEqual({
+      action: "clear",
+    });
     expect(passwordChange({ ...emptyForm(), engine: "sqlite", path: "a" }, true)).toEqual({
       action: "clear",
     });
@@ -107,5 +114,7 @@ describe("connection form", () => {
     expect(testPassword(pg({ password: "pw" }))).toBe("pw");
     expect(testPassword(pg())).toBeNull();
     expect(testPassword(pg({ passwordKind: "env", envVar: "X", password: "pw" }))).toBeNull();
+    // The backend asks for it.
+    expect(testPassword(pg({ passwordKind: "prompt", password: "pw" }))).toBeNull();
   });
 });

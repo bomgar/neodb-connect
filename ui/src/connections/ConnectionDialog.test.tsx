@@ -81,6 +81,24 @@ describe("ConnectionDialog", () => {
     });
   });
 
+  it("offers a password that is asked for and kept until restart", async () => {
+    const fake = fakeConnectionBackend();
+    const onSaved = vi.fn();
+    render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={onSaved} />);
+    type(/Id/, "pg");
+    type("User", "me");
+    fireEvent.change(screen.getByLabelText("Password source"), { target: { value: "prompt" } });
+    expect(screen.getByRole("option", { name: "Ask (keep until restart)" })).toBeInTheDocument();
+    expect(screen.getByText(/kept in memory until querymoon quits/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(fake.save.mock.calls[0]?.[2]).toMatchObject({
+      engine: { password: { kind: "prompt" } },
+    });
+    expect(fake.save.mock.calls[0]?.[3]).toEqual({ action: "keep" });
+  });
+
   it("tests a connection and shows the result", async () => {
     const fake = fakeConnectionBackend();
     render(<ConnectionDialog backend={fake.backend} onClose={vi.fn()} onSaved={vi.fn()} />);

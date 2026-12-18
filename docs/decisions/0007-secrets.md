@@ -20,3 +20,6 @@ passwords.
 
 - Moving or renaming a connection directory loses the keychain link.
 - Users without a Secret Service on Linux use env vars.
+- 2026-12-18: a fourth source, `password = "prompt"`, asks in the app and keeps
+  the password in memory until it quits; a rejected keychain password is asked
+  for again and can update the keychain (ADR 0028).

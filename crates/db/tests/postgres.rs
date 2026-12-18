@@ -213,7 +213,33 @@ async fn wrong_password_is_explained() {
         password: Some("definitely-wrong".into()),
     };
     let err = test_connection(&target).await.unwrap_err();
-    assert!(err.0.contains("password authentication failed"), "{err}");
+    assert!(
+        err.message.contains("password authentication failed"),
+        "{err}"
+    );
+    assert!(err.auth_failed, "a rejected password is an auth failure");
+}
+
+#[tokio::test]
+async fn missing_password_is_an_auth_failure() {
+    let (config, _) = require_postgres!();
+    let err = test_connection(&ConnectTarget::Postgres {
+        config,
+        password: None,
+    })
+    .await
+    .unwrap_err();
+    assert!(err.auth_failed, "{err}");
+}
+
+#[tokio::test]
+async fn unknown_database_is_not_an_auth_failure() {
+    let (mut config, password) = require_postgres!();
+    config.database = "querymoon_no_such_database".into();
+    let err = test_connection(&ConnectTarget::Postgres { config, password })
+        .await
+        .unwrap_err();
+    assert!(!err.auth_failed, "{err}");
 }
 
 #[tokio::test]

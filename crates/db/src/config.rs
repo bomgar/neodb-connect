@@ -101,6 +101,8 @@ pub enum PasswordSource {
     None,
     /// An environment variable of the app process.
     Env(String),
+    /// Asked for in the app when needed and kept in memory until it quits.
+    Prompt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,9 +196,11 @@ fn password(raw: Option<RawPassword>) -> Result<PasswordSource, String> {
         None => Ok(PasswordSource::Keyring),
         Some(RawPassword::Keyword(k)) if k == "keyring" => Ok(PasswordSource::Keyring),
         Some(RawPassword::Keyword(k)) if k == "none" => Ok(PasswordSource::None),
+        Some(RawPassword::Keyword(k)) if k == "prompt" => Ok(PasswordSource::Prompt),
         Some(RawPassword::Keyword(_)) => Err(
-            "`password` must be \"keyring\", \"none\" or { env = \"VAR\" }; passwords are never \
-             stored in connection.toml (use the keychain or an environment variable)"
+            "`password` must be \"keyring\", \"prompt\", \"none\" or { env = \"VAR\" }; \
+             passwords are never stored in connection.toml (use the keychain, an environment \
+             variable, or let the app ask)"
                 .into(),
         ),
         Some(RawPassword::Env { env }) => non_empty(Some(env))
@@ -273,6 +277,7 @@ fn password_item(source: &PasswordSource) -> Item {
     match source {
         PasswordSource::Keyring => value("keyring"),
         PasswordSource::None => value("none"),
+        PasswordSource::Prompt => value("prompt"),
         PasswordSource::Env(var) => {
             let mut table = InlineTable::new();
             table.insert("env", var.as_str().into());
@@ -463,6 +468,7 @@ mod tests {
         };
         assert_eq!(with("\"keyring\"").password, PasswordSource::Keyring);
         assert_eq!(with("\"none\"").password, PasswordSource::None);
+        assert_eq!(with("\"prompt\"").password, PasswordSource::Prompt);
         let literal = parse("engine = \"postgres\"\nuser = \"u\"\npassword = \"hunter2\"");
         assert!(literal.unwrap_err().contains("never stored"));
         let empty_env = parse("engine = \"postgres\"\nuser = \"u\"\npassword = { env = \" \" }");
@@ -516,6 +522,7 @@ mod tests {
             parse("name = \"N\"\nengine = \"postgres\"\nuser = \"u\"\npassword = \"none\"")
                 .unwrap(),
             parse("engine = \"sqlite\"\npath = \"~/x.db\"").unwrap(),
+            parse("engine = \"postgres\"\nuser = \"u\"\npassword = \"prompt\"").unwrap(),
         ];
         for config in configs {
             let text = to_toml(&config);

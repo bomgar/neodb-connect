@@ -37,3 +37,4 @@ decision, add a new record and mark the old one `Superseded by NNNN`.
 | 0025 | [The webview refers to statements; a strict content security policy](0025-backend-held-statements-and-csp.md) | Accepted |
 | 0026 | [Welcome page and unbound buffers](0026-welcome-page.md) | Accepted |
 | 0027 | [Transaction management: auto-commit per session, state from the database](0027-transaction-management.md) | Accepted |
+| 0028 | [A password that is asked for and kept until restart](0028-password-prompt.md) | Accepted |

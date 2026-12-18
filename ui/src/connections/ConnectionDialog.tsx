@@ -235,6 +235,7 @@ export function ConnectionDialog({
                 }
               >
                 <option value="keyring">Stored in the keychain</option>
+                <option value="prompt">Ask (keep until restart)</option>
                 <option value="env">From an environment variable</option>
                 <option value="none">No password</option>
               </select>
@@ -259,6 +260,11 @@ export function ConnectionDialog({
                   </label>
                 )}
               </>
+            )}
+            {form.passwordKind === "prompt" && (
+              <p className="form-hint">
+                Asked for when connecting; kept in memory until querymoon quits.
+              </p>
             )}
             {form.passwordKind === "env" && (
               <Field label="Environment variable" error={shown.envVar}>

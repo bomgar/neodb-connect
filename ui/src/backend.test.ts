@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  answerPassword,
   attachEditor,
   cancelQuery,
   connectConnection,
@@ -25,12 +26,15 @@ import {
   onActiveBuffer,
   onConnectionsChanged,
   onEditorStatus,
+  onPasswordRequest,
   onQueryEvent,
   onQuitWithTransactions,
   onSessionState,
   onTheme,
   onTreeReveal,
   openFile,
+  type PasswordRequest,
+  pendingPasswordRequests,
   type QueryEvent,
   quitApp,
   type RevealTarget,
@@ -294,5 +298,38 @@ describe("backend", () => {
     unlistenState();
     unlistenQuit();
     expect(seen).toEqual([state, [state]]);
+  });
+
+  it("lists, follows and answers password requests", async () => {
+    const request: PasswordRequest = {
+      requestId: 3,
+      connectionId: "pg",
+      label: "Local",
+      target: "me@h:5432/d",
+      wrong: false,
+      canSave: true,
+      save: false,
+    };
+    const calls: unknown[] = [];
+    mockIPC(
+      (cmd, payload) => {
+        calls.push({ cmd, payload });
+        return cmd === "password_requests" ? [request] : undefined;
+      },
+      { shouldMockEvents: true },
+    );
+    await expect(pendingPasswordRequests()).resolves.toEqual([request]);
+    await answerPassword(3, { password: "pw", save: true });
+    await answerPassword(4, null);
+    expect(calls).toEqual([
+      { cmd: "password_requests", payload: {} },
+      { cmd: "password_answer", payload: { requestId: 3, answer: { password: "pw", save: true } } },
+      { cmd: "password_answer", payload: { requestId: 4, answer: null } },
+    ]);
+    const seen: unknown[] = [];
+    const unlisten = await onPasswordRequest((r) => seen.push(r));
+    await emit("password-request", request);
+    unlisten();
+    expect(seen).toEqual([request]);
   });
 });

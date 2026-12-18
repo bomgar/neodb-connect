@@ -107,6 +107,17 @@ without another query. Indexes come from `pg_index` (key columns via
 `index_list` / `index_xinfo` pragmas. "Reveal in tree" (go to definition) expands
 down to the relation and selects it; its folders stay closed.
 
+**Passwords typed in the app** (ADR 0028): connecting resolves the password
+source (`Connections::open_session`); a `prompt` source without a known password,
+or a password the server rejected (`ConnectError::auth_failed`; `prompt` and
+`keyring` only), asks through `passwords::Passwords`: it emits a
+`password-request` event, joins concurrent waiters for the same connection into
+one request, and wakes them when the frontend answers (`password_answer`; `None`
+fails them with "no password given"). Answers are kept in memory per connection
+and server (user, host, port), or saved in the keychain, which switches the source
+to `keyring`. Background work uses `Sessions::background_session`, which never
+asks and yields `None` while no password is known.
+
 A session closes when the connection is disconnected, saved, deleted, or its
 `connection.toml` changes on disk. The connection manager then notifies its
 dependants in one place (`Connections::on_closed`): the execution layer drops the
@@ -208,7 +219,7 @@ The plugin reads Neovim highlight groups (`Normal`, `NormalFloat`, `Comment`,
 | Working directory (connections, SQL files) | `working_dir`, default `$XDG_DATA_HOME/querymoon`; `QUERYMOON_WORKING_DIR` overrides it for one run |
 | Remembered UI settings (copy format, header) | `$XDG_STATE_HOME/querymoon/state.toml` |
 | Runtime (LSP socket, Lua runtime) | `$XDG_RUNTIME_DIR/querymoon-<random>/` |
-| Secrets | OS keychain (service `querymoon`, account = connection directory) or an env var |
+| Secrets | OS keychain (service `querymoon`, account = connection directory), an env var, or memory only (`prompt`) |
 | Webview data | `$XDG_DATA_HOME/dev.querymoon.app` |
 
 XDG paths are used on Linux **and** macOS. The app never writes `config.toml`.

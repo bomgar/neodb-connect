@@ -530,7 +530,7 @@ mod tests {
         let err = test_connection(&ConnectTarget::Sqlite { path: path.clone() })
             .await
             .unwrap_err();
-        assert!(err.0.contains("not found"), "{err}");
+        assert!(err.message.contains("not found"), "{err}");
         assert!(!path.exists());
     }
 
@@ -546,7 +546,7 @@ mod tests {
         let Err(err) = Session::connect(&ConnectTarget::Sqlite { path }).await else {
             panic!("should fail");
         };
-        assert!(err.0.contains("not a database"), "{err}");
+        assert!(err.message.contains("not a database"), "{err}");
     }
 
     #[tokio::test]

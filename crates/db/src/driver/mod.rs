@@ -26,6 +26,31 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[error("{0}")]
 pub struct DbError(pub String);
 
+/// Why opening a session failed, phrased for users. `auth_failed` tells a
+/// rejected (or missing but required) password apart from other failures, so
+/// the app can ask for another one.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct ConnectError {
+    pub message: String,
+    pub auth_failed: bool,
+}
+
+impl From<DbError> for ConnectError {
+    fn from(err: DbError) -> Self {
+        Self {
+            message: err.0,
+            auth_failed: false,
+        }
+    }
+}
+
+impl From<ConnectError> for DbError {
+    fn from(err: ConnectError) -> Self {
+        Self(err.message)
+    }
+}
+
 /// Everything needed to open a session (password already resolved).
 #[derive(Clone)]
 pub enum ConnectTarget {
@@ -133,16 +158,17 @@ impl Session {
     /// # Errors
     ///
     /// Connection or authentication failures, phrased for users.
-    pub async fn connect(target: &ConnectTarget) -> Result<Self, DbError> {
+    pub async fn connect(target: &ConnectTarget) -> Result<Self, ConnectError> {
         match target {
             ConnectTarget::Postgres { config, password } => {
                 postgres::PgSession::connect(config, password.as_deref())
                     .await
                     .map(|s| Self::Postgres(Box::new(s)))
             }
-            ConnectTarget::Sqlite { path } => {
-                sqlite::SqliteSession::open(path).await.map(Self::Sqlite)
-            }
+            ConnectTarget::Sqlite { path } => sqlite::SqliteSession::open(path)
+                .await
+                .map(Self::Sqlite)
+                .map_err(ConnectError::from),
         }
     }
 
@@ -443,11 +469,11 @@ impl Canceller {
 /// # Errors
 ///
 /// Connection, authentication or query failures, phrased for users.
-pub async fn test_connection(target: &ConnectTarget) -> Result<String, DbError> {
+pub async fn test_connection(target: &ConnectTarget) -> Result<String, ConnectError> {
     let session = Session::connect(target).await?;
     let version = session.server_version().await;
     session.close().await;
-    version
+    Ok(version?)
 }
 
 #[cfg(test)]

@@ -16,8 +16,8 @@ SQL written for them.
   the display name.
 - A SQL file's connection is **where it lives**: `<id>/sql/` binds it to `<id>`.
 - Engine-tagged TOML schema (`engine = "postgres"` with host, port, database,
-  user, `ssl_mode` = disable|prefer|require, `password` = "keyring"|"none"|
-  `{ env = "VAR" }`, optional `default_schema`; or `engine = "sqlite"` with `path`,
+  user, `ssl_mode` = disable|prefer|require, `password` = "keyring"|"prompt"|"none"|
+  `{ env = "VAR" }` (`prompt`: ADR 0028), optional `default_schema`; or `engine = "sqlite"` with `path`,
   absolute, `~/…` or relative to the connection directory). Unknown keys and
   literal passwords are rejected.
 - The app edits TOML with **`toml_edit`**, keeping comments and formatting.

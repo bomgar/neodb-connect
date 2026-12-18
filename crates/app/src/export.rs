@@ -243,7 +243,7 @@ mod tests {
                     path: self.0.clone(),
                 })
                 .await
-                .map_err(|e| e.0)
+                .map_err(|e| e.message)
             })
         }
 

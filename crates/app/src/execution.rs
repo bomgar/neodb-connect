@@ -172,7 +172,17 @@ pub type EventSink = Arc<dyn Fn(QueryEvent) + Send + Sync>;
 
 /// Where a session comes from (the connection manager; a fake in tests).
 pub trait Sessions: Send + Sync + 'static {
+    /// The connection's session, for an action the user started: may ask for
+    /// a password.
     fn session<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Arc<Session>, String>>;
+    /// The session for background work (live checks, completion): never asks
+    /// for a password; `None` while it is not known yet.
+    fn background_session<'a>(
+        &'a self,
+        id: &'a ConnectionId,
+    ) -> BoxFuture<'a, Result<Option<Arc<Session>>, String>> {
+        Box::pin(async move { self.session(id).await.map(Some) })
+    }
     /// A session of its own (for exports).
     fn separate<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Session, String>>;
     /// # Errors
@@ -188,6 +198,13 @@ pub trait Sessions: Send + Sync + 'static {
 impl Sessions for Connections {
     fn session<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Arc<Session>, String>> {
         Box::pin(Connections::session(self, id.as_str()))
+    }
+
+    fn background_session<'a>(
+        &'a self,
+        id: &'a ConnectionId,
+    ) -> BoxFuture<'a, Result<Option<Arc<Session>>, String>> {
+        Box::pin(Connections::background_session(self, id.as_str()))
     }
 
     fn separate<'a>(&'a self, id: &'a ConnectionId) -> BoxFuture<'a, Result<Session, String>> {
@@ -439,7 +456,7 @@ impl Execution {
                     tokio::time::sleep(wait).await;
                     continue;
                 }
-                if let Ok(session) = sessions.session(&connection).await {
+                if let Ok(Some(session)) = sessions.background_session(&connection).await {
                     session.close_result().await;
                 }
                 events(QueryEvent::ResultClosed {
@@ -518,7 +535,11 @@ impl Execution {
         }
         let cell = Arc::clone(lock(&self.catalogs).entry(connection.clone()).or_default());
         cell.get_or_try_init(|| async {
-            let session = self.sessions.session(connection).await?;
+            let session = self
+                .sessions
+                .background_session(connection)
+                .await?
+                .ok_or_else(|| format!("waiting for the password of {connection}"))?;
             session.catalog().await.map(Arc::new).map_err(|e| e.0)
         })
         .await
@@ -829,7 +850,8 @@ impl Execution {
 impl Execution {
     /// Checks statements on the connection's metadata session, connecting if
     /// needed. A connection that cannot be reached is reported once and retried
-    /// after [`CHECK_RETRY`].
+    /// after [`CHECK_RETRY`]. Checks never ask for a password: until one is known
+    /// (a run or the tree asked for it), they quietly wait.
     async fn check_statements(
         &self,
         connection: &ConnectionId,
@@ -842,8 +864,9 @@ impl Execution {
         {
             return Err(silent);
         }
-        let session = match self.sessions.session(connection).await {
-            Ok(session) => session,
+        let session = match self.sessions.background_session(connection).await {
+            Ok(Some(session)) => session,
+            Ok(None) => return Err(silent),
             Err(err) => {
                 let first = lock(&self.check_failures)
                     .insert(connection.clone(), Instant::now())
@@ -932,13 +955,26 @@ mod tests {
     use querymoon_db::driver::{ConnectTarget, TransactionState};
     use std::time::Duration;
 
-    /// SQLite sessions for any connection id; ids starting with `down` fail.
+    /// SQLite sessions for any connection id; ids starting with `down` fail,
+    /// ids starting with `locked` have no password yet for background work.
     struct SqliteSessions {
         path: PathBuf,
         session: tokio::sync::OnceCell<Arc<Session>>,
     }
 
     impl Sessions for SqliteSessions {
+        fn background_session<'a>(
+            &'a self,
+            id: &'a ConnectionId,
+        ) -> BoxFuture<'a, Result<Option<Arc<Session>>, String>> {
+            Box::pin(async move {
+                if id.as_str().starts_with("locked") {
+                    return Ok(None);
+                }
+                self.session(id).await.map(Some)
+            })
+        }
+
         fn session<'a>(
             &'a self,
             id: &'a ConnectionId,
@@ -954,7 +990,7 @@ mod tests {
                         })
                         .await
                         .map(Arc::new)
-                        .map_err(|e| e.0)
+                        .map_err(|e| e.message)
                     })
                     .await
                     .cloned()
@@ -970,7 +1006,7 @@ mod tests {
                     path: self.path.clone(),
                 })
                 .await
-                .map_err(|e| e.0)
+                .map_err(|e| e.message)
             })
         }
 
@@ -1598,6 +1634,20 @@ mod tests {
         assert!(lock(&f.execution.check_failures).contains_key(&down));
         f.execution.connection_closed(&down);
         assert!(!lock(&f.execution.check_failures).contains_key(&down));
+    }
+
+    #[tokio::test]
+    async fn checks_and_completion_wait_for_a_password() {
+        let f = fixture(10);
+        let locked = id("locked");
+        // Quietly unavailable, and not remembered as a failure.
+        let Err(unavailable) = f.execution.check(&locked, vec!["select 1".into()]).await else {
+            panic!("no session without a password");
+        };
+        assert_eq!(unavailable.notice, None);
+        assert!(!lock(&f.execution.check_failures).contains_key(&locked));
+        let err = f.execution.catalog_of(&locked).await.unwrap_err();
+        assert!(err.contains("waiting for the password"), "{err}");
     }
 
     #[tokio::test]

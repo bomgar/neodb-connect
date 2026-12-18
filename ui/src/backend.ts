@@ -253,7 +253,8 @@ export type TreeNode =
 export type SslMode = "disable" | "prefer" | "require";
 
 /** Mirrors `config::PasswordSource`. */
-export type PasswordSource = { kind: "keyring" } | { kind: "none" } | { kind: "env"; var: string };
+export type PasswordSource =
+  { kind: "keyring" } | { kind: "none" } | { kind: "prompt" } | { kind: "env"; var: string };
 
 /** Mirrors `config::Engine`. */
 export type EngineConfig =
@@ -333,6 +334,43 @@ export function pickSqliteFile(): Promise<string | null> {
 
 export function onConnectionsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen<null>(CONNECTIONS_CHANGED_EVENT, () => handler());
+}
+
+// ---- Password prompts -----------------------------------------------------------
+
+/** Mirrors `passwords::PasswordRequest`. */
+export type PasswordRequest = {
+  requestId: number;
+  connectionId: string;
+  label: string;
+  /** Who connects where, e.g. `me@db.example.com:5432/app`. */
+  target: string;
+  /** The previous password was rejected. */
+  wrong: boolean;
+  /** Whether "Save in keychain" is offered, and whether it starts ticked. */
+  canSave: boolean;
+  save: boolean;
+};
+
+/** Mirrors `connections::PasswordAnswer`. */
+export type PasswordAnswer = { password: string; save: boolean };
+
+export const PASSWORD_REQUEST_EVENT = "password-request";
+
+export function onPasswordRequest(
+  handler: (request: PasswordRequest) => void,
+): Promise<UnlistenFn> {
+  return listen<PasswordRequest>(PASSWORD_REQUEST_EVENT, (event) => handler(event.payload));
+}
+
+/** Requests asked before the frontend listened (e.g. after a reload). */
+export function pendingPasswordRequests(): Promise<PasswordRequest[]> {
+  return invoke<PasswordRequest[]>("password_requests");
+}
+
+/** Answers a request; `null` cancels it (the waiting action fails). */
+export function answerPassword(requestId: number, answer: PasswordAnswer | null): Promise<void> {
+  return invoke<void>("password_answer", { requestId, answer });
 }
 
 // ---- Files & active buffer ------------------------------------------------------

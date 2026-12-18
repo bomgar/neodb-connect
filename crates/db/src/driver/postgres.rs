@@ -2,7 +2,7 @@
 
 use super::pg_exec::PgExec;
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
-use super::{Column, DbError, Index, Relation, RelationKind, TransactionState};
+use super::{Column, ConnectError, DbError, Index, Relation, RelationKind, TransactionState};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -61,6 +61,23 @@ pub(super) fn describe(err: &tokio_postgres::Error) -> DbError {
         source = cause.source();
     }
     DbError(message)
+}
+
+/// Whether a failed connect was about the password: the server rejected it
+/// (`28P01`, invalid password) or asked for one while none was given.
+fn auth_failed(err: &tokio_postgres::Error) -> bool {
+    if let Some(db) = err.as_db_error() {
+        return db.code() == &tokio_postgres::error::SqlState::INVALID_PASSWORD;
+    }
+    std::error::Error::source(err).is_some_and(|cause| cause.to_string() == "password missing")
+}
+
+/// Phrases a failed connect, keeping whether it was about the password.
+fn describe_connect(err: &tokio_postgres::Error) -> ConnectError {
+    ConnectError {
+        message: describe(err).0,
+        auth_failed: auth_failed(err),
+    }
 }
 
 /// Turns a failed prepare into a problem with the statement, or an error when the
@@ -122,11 +139,11 @@ impl PgSession {
     async fn open(
         config: &PostgresConfig,
         password: Option<&str>,
-    ) -> Result<(Client, JoinHandle<()>), DbError> {
+    ) -> Result<(Client, JoinHandle<()>), ConnectError> {
         let (client, connection) = pg_config(config, password)
             .connect(tls()?)
             .await
-            .map_err(|e| describe(&e))?;
+            .map_err(|e| describe_connect(&e))?;
         let connection = tokio::spawn(async move {
             if let Err(err) = connection.await {
                 tracing::debug!("postgres connection ended: {err}");
@@ -135,7 +152,10 @@ impl PgSession {
         Ok((client, connection))
     }
 
-    pub async fn connect(config: &PostgresConfig, password: Option<&str>) -> Result<Self, DbError> {
+    pub async fn connect(
+        config: &PostgresConfig,
+        password: Option<&str>,
+    ) -> Result<Self, ConnectError> {
         let (client, connection) = Self::open(config, password).await?;
         if let Some(schema) = &config.default_schema {
             client
@@ -189,7 +209,9 @@ impl PgSession {
             if let Some(old) = exec.take() {
                 old.close();
             }
-            let (client, connection) = Self::open(&self.config, self.password.as_deref()).await?;
+            let (client, connection) = Self::open(&self.config, self.password.as_deref())
+                .await
+                .map_err(DbError::from)?;
             if let Some(schema) = self.schema() {
                 client
                     .batch_execute(&search_path_sql(Some(&schema)))
@@ -568,8 +590,10 @@ mod tests {
             panic!("connecting to port 1 should fail");
         };
         assert!(
-            err.0.to_lowercase().contains("connect") || err.0.to_lowercase().contains("refused"),
+            err.message.to_lowercase().contains("connect")
+                || err.message.to_lowercase().contains("refused"),
             "{err}"
         );
+        assert!(!err.auth_failed);
     }
 }

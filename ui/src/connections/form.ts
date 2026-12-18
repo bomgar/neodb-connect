@@ -1,6 +1,6 @@
 import type { ConnectionConfig, ConnectionDetails, PasswordChange, SslMode } from "../backend";
 
-export type PasswordKind = "keyring" | "none" | "env";
+export type PasswordKind = "keyring" | "prompt" | "none" | "env";
 
 /** Everything the connection dialog edits, as strings where inputs need them. */
 export type ConnectionForm = {

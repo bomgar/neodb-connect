@@ -2,11 +2,13 @@
 //! tested functions.
 
 use crate::connections::{
-    ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordChange, TreeNode,
+    ConnectionDetails, ConnectionSummary, Connections, NodeRef, PasswordAnswer, PasswordChange,
+    TreeNode,
 };
 use crate::editor::{ActiveBuffer, Editor, EditorStatus, MouseInput};
 use crate::execution::{Execution, SessionState, TransactionEnd};
 use crate::fonts::IconFonts;
+use crate::passwords::PasswordRequest;
 use crate::workspace::WorkspaceInfo;
 use querymoon_db::config::{ConnectionConfig, ConnectionId};
 use querymoon_db::driver::Page;
@@ -269,6 +271,29 @@ pub async fn connection_test(
     password: Option<String>,
 ) -> Result<String, String> {
     connections.test(&id, &config, password).await
+}
+
+/// Password requests not answered yet (also pushed as
+/// [`crate::passwords::PASSWORD_REQUEST_EVENT`] events).
+#[tauri::command]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes State by value.
+pub fn password_requests(connections: tauri::State<'_, Arc<Connections>>) -> Vec<PasswordRequest> {
+    connections.password_requests()
+}
+
+/// Answers a password request; `None` cancels it.
+///
+/// # Errors
+///
+/// The password could not be saved in the keychain.
+#[tauri::command]
+pub async fn password_answer(
+    connections: tauri::State<'_, Arc<Connections>>,
+    request_id: u64,
+    answer: Option<PasswordAnswer>,
+) -> Result<(), String> {
+    connections.answer_password(request_id, answer).await
 }
 
 /// The buffer currently shown in Neovim (changes are pushed as

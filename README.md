@@ -114,7 +114,7 @@ port = 5432
 database = "app"             # defaults to the user name
 user = "app"
 ssl_mode = "prefer"          # disable | prefer | require
-password = "keyring"         # "keyring" | "none" | { env = "PGPASSWORD" }
+password = "keyring"         # "keyring" | "prompt" | "none" | { env = "PGPASSWORD" }
 ```
 
 ```toml
@@ -124,7 +124,13 @@ path = "app.db"              # relative to the connection folder, ~/…, or abso
 
 Passwords are never written to `connection.toml`: they go to the OS keychain
 (macOS Keychain, Secret Service on Linux) or come from an environment variable,
-so the working directory can be put under version control. **Test** in the
+so the working directory can be put under version control. With
+`password = "prompt"` ("Ask (keep until restart)" in the dialog) querymoon asks
+for the password when it first connects (also for a run started in Neovim) and
+keeps it in memory until it quits; tick **Save in keychain** to store it after all.
+Background checks never ask: they start once the password is known. When the server
+rejects a password from the keychain or a prompt, querymoon asks again (and, for
+the keychain, updates the stored one). **Test** in the
 connection dialog uses the stored password only while host, port, database and
 user still match the saved connection; after changing one of them, type the
 password to test.

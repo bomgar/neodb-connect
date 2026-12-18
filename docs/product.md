@@ -45,8 +45,9 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL and SQLite.
 
 ### Connections and tree
 - PostgreSQL and SQLite connections, created and edited in a dialog or by hand
-  (`connections/<id>/connection.toml`); passwords in the OS keychain or an
-  environment variable.
+  (`connections/<id>/connection.toml`); passwords in the OS keychain, an
+  environment variable, or asked for when connecting and kept until the app quits
+  (a rejected password is asked for again).
 - Tree: connection → schemas → tables/views → Columns / Indexes folders, next to
   the connection's SQL files. Indexes show their columns or expressions and
   markers (primary key, unique, method, partial `WHERE`); views have only Columns

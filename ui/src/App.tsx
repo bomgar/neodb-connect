@@ -1,6 +1,7 @@
 import { getWorkspaceInfo, type WorkspaceInfo } from "./backend";
 import type { ConnectionBackend } from "./connections/ConnectionDialog";
 import { ConnectionsPane, type FileBackend } from "./connections/ConnectionsPane";
+import { PasswordPrompts, type PromptSource } from "./connections/PasswordPrompt";
 import { EditorPane } from "./editor/EditorPane";
 import { type ActiveBufferSource, useActiveBuffer } from "./editor/useActiveBuffer";
 import { type EditorStatusSource, useEditorStatus } from "./editor/useEditorStatus";
@@ -27,6 +28,7 @@ export type AppProps = {
   themeSource?: ThemeSource;
   sessionBackend?: SessionBackend;
   quitSource?: QuitSource;
+  passwordSource?: PromptSource;
 };
 
 /** Asks about open transactions when the app is asked to quit. */
@@ -57,6 +59,7 @@ export function App({
   themeSource,
   sessionBackend,
   quitSource,
+  passwordSource,
 }: AppProps) {
   useTheme(themeSource);
   const workspace = useWorkspace(loadWorkspace);
@@ -66,6 +69,7 @@ export function App({
   return (
     <TransactionGuardProvider backend={sessionBackend}>
       <QuitGuard source={quitSource} />
+      <PasswordPrompts source={passwordSource} />
       <div className="app">
         <ProblemsBanner problems={problemsOf(workspace)} />
         <div className="app-main">

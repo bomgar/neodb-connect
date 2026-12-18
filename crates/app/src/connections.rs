@@ -1,6 +1,7 @@
 //! Connections of the working directory: the tree shown in the UI, lazily opened
 //! metadata sessions, and create/update/delete/test of connections.
 
+use crate::passwords::{NO_PASSWORD, PasswordRequest, Passwords};
 use querymoon_db::config::{ConnectionConfig, ConnectionId, Engine, PasswordSource};
 use querymoon_db::driver::{ConnectTarget, Index, RelationKind, Session};
 use querymoon_db::secrets::{self, SecretStore};
@@ -187,6 +188,49 @@ struct Open {
     session: Arc<Session>,
 }
 
+/// The answer of the password dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordAnswer {
+    pub password: String,
+    /// Save it in the keychain (and make that the connection's source).
+    pub save: bool,
+}
+
+/// Whether connecting may ask the user for a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    /// Background work (live checks, completion): never asks.
+    Never,
+    /// An action the user started: asks, and keeps the answer.
+    User,
+}
+
+/// A password from the connection's source.
+enum Password {
+    /// The password, `None` to connect without one.
+    Known(Option<String>),
+    /// Typed in the app (source `prompt`), but not yet.
+    Ask,
+}
+
+/// The server a typed password belongs to: user, host and port. Not the
+/// database, so it stays valid when switching databases on the same server.
+fn server_of(config: &ConnectionConfig) -> String {
+    match &config.engine {
+        Engine::Postgres(pg) => format!("{}@{}:{}", pg.user, pg.host, pg.port),
+        Engine::Sqlite(_) => String::new(),
+    }
+}
+
+/// Whether a rejected password is asked for again (decision record 0028):
+/// for passwords typed in the app or kept in the keychain, not for
+/// environment variables or connections without a password.
+fn asks_again(config: &ConnectionConfig) -> bool {
+    matches!(&config.engine, Engine::Postgres(pg)
+        if matches!(pg.password, PasswordSource::Prompt | PasswordSource::Keyring))
+}
+
 /// Told when a connection's session closed (see [`Connections::on_closed`]).
 pub type ClosedListener = Box<dyn Fn(&ConnectionId) + Send + Sync>;
 
@@ -198,6 +242,7 @@ pub struct Connections {
     env: EnvLookup,
     open: tokio::sync::Mutex<HashMap<ConnectionId, Open>>,
     failures: std::sync::Mutex<HashMap<ConnectionId, String>>,
+    passwords: Passwords,
     closed: std::sync::Mutex<Vec<ClosedListener>>,
 }
 
@@ -211,6 +256,7 @@ impl Connections {
             env,
             open: tokio::sync::Mutex::default(),
             failures: std::sync::Mutex::default(),
+            passwords: Passwords::default(),
             closed: std::sync::Mutex::default(),
         }
     }
@@ -322,35 +368,163 @@ impl Connections {
         }
     }
 
-    async fn resolve_password(
+    /// The password a connection's source gives, or [`Password::Ask`] when it
+    /// must be asked for first. A password typed in the app (kept in memory for
+    /// the server it was typed for) comes before the keychain.
+    async fn password_for(
         &self,
         id: &ConnectionId,
         config: &ConnectionConfig,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Password, String> {
         let Engine::Postgres(pg) = &config.engine else {
-            return Ok(None);
+            return Ok(Password::Known(None));
         };
+        if matches!(
+            pg.password,
+            PasswordSource::Prompt | PasswordSource::Keyring
+        ) && let Some(kept) = self.passwords.known(id, &server_of(config))
+        {
+            return Ok(Password::Known(Some(kept)));
+        }
+        if pg.password == PasswordSource::Prompt {
+            return Ok(Password::Ask);
+        }
         let source = pg.password.clone();
         let account = secrets::account_for(&self.store.dir(id));
         let store = Arc::clone(&self.secrets);
         let env = Arc::clone(&self.env);
         blocking(move || secrets::resolve_password(&source, &account, store.as_ref(), |v| env(v)))
             .await
+            .map(Password::Known)
     }
 
-    /// The open session of a connection, connecting first if needed.
+    /// What the password dialog shows for a connection.
+    fn password_request(
+        id: &ConnectionId,
+        config: &ConnectionConfig,
+        wrong: bool,
+        can_save: bool,
+    ) -> PasswordRequest {
+        let (target, keyring) = match &config.engine {
+            Engine::Postgres(pg) => (
+                format!("{}@{}:{}/{}", pg.user, pg.host, pg.port, pg.database),
+                pg.password == PasswordSource::Keyring,
+            ),
+            Engine::Sqlite(_) => (String::new(), false),
+        };
+        PasswordRequest {
+            request_id: 0,
+            connection_id: id.to_string(),
+            label: config.name.clone().unwrap_or_else(|| id.to_string()),
+            target,
+            wrong,
+            can_save,
+            save: can_save && keyring,
+        }
+    }
+
+    /// Answers a password request from the dialog (`None`: cancelled). With
+    /// `save`, the connection's source becomes the keychain and the password is
+    /// stored there; otherwise it is kept in memory until the app quits.
+    ///
+    /// # Errors
+    ///
+    /// The password could not be saved (the request stays open then).
+    pub async fn answer_password(
+        &self,
+        request_id: u64,
+        answer: Option<PasswordAnswer>,
+    ) -> Result<(), String> {
+        let Some(request) = self.passwords.request(request_id) else {
+            return Ok(()); // Already answered or cancelled.
+        };
+        if let Some(answer) = &answer
+            && request.can_save
+        {
+            let id = parse_id(&request.connection_id)?;
+            let config = self.store.load(&id).map_err(store_err)?;
+            if answer.save {
+                self.save_in_keychain(&id, config, &answer.password).await?;
+                self.passwords.forget(&id);
+            } else {
+                self.passwords
+                    .keep(&id, &server_of(&config), answer.password.clone());
+            }
+        }
+        self.passwords
+            .answer(request_id, answer.as_ref().map(|a| a.password.as_str()));
+        Ok(())
+    }
+
+    /// Stores a password in the keychain and makes it the connection's source.
+    async fn save_in_keychain(
+        &self,
+        id: &ConnectionId,
+        mut config: ConnectionConfig,
+        password: &str,
+    ) -> Result<(), String> {
+        let account = secrets::account_for(&self.store.dir(id));
+        let store = Arc::clone(&self.secrets);
+        let secret = password.to_owned();
+        blocking(move || store.set(&account, &secret))
+            .await
+            .map_err(|e| format!("the password could not be stored in the keychain: {e}"))?;
+        if let Engine::Postgres(pg) = &mut config.engine
+            && pg.password != PasswordSource::Keyring
+        {
+            pg.password = PasswordSource::Keyring;
+            self.store.update(id, &config).map_err(store_err)?;
+        }
+        Ok(())
+    }
+
+    /// Password requests not answered yet.
+    #[must_use]
+    pub fn password_requests(&self) -> Vec<PasswordRequest> {
+        self.passwords.pending()
+    }
+
+    /// Where password requests are shown.
+    pub fn on_password_request(&self, sink: crate::passwords::RequestSink) {
+        self.passwords.set_sink(sink);
+    }
+
+    /// The open session of a connection, connecting first if needed (asking for
+    /// a password if one is needed: for actions the user started).
+    ///
+    /// # Errors
+    ///
+    /// The config is invalid, the password cannot be resolved or was not given,
+    /// or connecting fails.
+    pub async fn session(&self, raw_id: &str) -> Result<Arc<Session>, String> {
+        self.session_with(raw_id, Asking::User)
+            .await?
+            .ok_or_else(|| NO_PASSWORD.to_owned())
+    }
+
+    /// Like [`session`](Self::session), but never asks for a password (for
+    /// background work such as live checks): `None` while it is not known yet.
     ///
     /// # Errors
     ///
     /// The config is invalid, the password cannot be resolved or connecting fails.
-    pub async fn session(&self, raw_id: &str) -> Result<Arc<Session>, String> {
+    pub async fn background_session(&self, raw_id: &str) -> Result<Option<Arc<Session>>, String> {
+        self.session_with(raw_id, Asking::Never).await
+    }
+
+    async fn session_with(
+        &self,
+        raw_id: &str,
+        asking: Asking,
+    ) -> Result<Option<Arc<Session>>, String> {
         let id = parse_id(raw_id)?;
         if let Some(open) = self.open.lock().await.get(&id) {
-            return Ok(Arc::clone(&open.session));
+            return Ok(Some(Arc::clone(&open.session)));
         }
-        let result = self.connect_new(&id).await;
+        let result = self.connect_new(&id, asking).await;
         match &result {
-            Ok(_) => self.set_failure(&id, None),
+            Ok(Some(_)) => self.set_failure(&id, None),
+            Ok(None) => {}
             Err(message) => self.set_failure(&id, Some(message.clone())),
         }
         result
@@ -361,30 +535,75 @@ impl Connections {
     ///
     /// # Errors
     ///
-    /// The config is invalid, the password cannot be resolved or connecting fails.
+    /// The config is invalid, the password cannot be resolved or was not given,
+    /// or connecting fails.
     pub async fn connect_separate(&self, id: &ConnectionId) -> Result<Session, String> {
-        let config = self.store.load(id).map_err(store_err)?;
-        let password = self.resolve_password(id, &config).await?;
-        Session::connect(&self.target(id, &config, password))
-            .await
-            .map_err(|e| e.0)
+        self.open_session(id, Asking::User)
+            .await?
+            .map(|(_, session)| session)
+            .ok_or_else(|| NO_PASSWORD.to_owned())
     }
 
-    async fn connect_new(&self, id: &ConnectionId) -> Result<Arc<Session>, String> {
-        let config = self.store.load(id).map_err(store_err)?;
-        let password = self.resolve_password(id, &config).await?;
-        let session = Arc::new(
-            Session::connect(&self.target(id, &config, password))
-                .await
-                .map_err(|e| e.0)?,
-        );
+    async fn connect_new(
+        &self,
+        id: &ConnectionId,
+        asking: Asking,
+    ) -> Result<Option<Arc<Session>>, String> {
+        let Some((config, session)) = self.open_session(id, asking).await? else {
+            return Ok(None);
+        };
+        let session = Arc::new(session);
         let mut open = self.open.lock().await;
         // Another request may have connected meanwhile; keep the first session.
         let entry = open.entry(id.clone()).or_insert(Open {
             config,
             session: Arc::clone(&session),
         });
-        Ok(Arc::clone(&entry.session))
+        Ok(Some(Arc::clone(&entry.session)))
+    }
+
+    /// Connects with the configured password source. When the password must be
+    /// typed (source `prompt`) or the server rejected it (`prompt`, `keyring`),
+    /// asks for one — unless `asking` is [`Asking::Never`]: then `None` while no
+    /// password is known, and a rejected one is an error.
+    async fn open_session(
+        &self,
+        id: &ConnectionId,
+        asking: Asking,
+    ) -> Result<Option<(ConnectionConfig, Session)>, String> {
+        let mut typed: Option<String> = None;
+        loop {
+            // Loaded again each time: saving in the keychain changes the source.
+            let config = self.store.load(id).map_err(store_err)?;
+            let password = match typed.take() {
+                Some(password) => Some(password),
+                None => match self.password_for(id, &config).await? {
+                    Password::Known(password) => password,
+                    Password::Ask if asking == Asking::Never => return Ok(None),
+                    Password::Ask => {
+                        let request = Self::password_request(id, &config, false, true);
+                        typed = Some(self.passwords.ask(id, request).await?);
+                        continue;
+                    }
+                },
+            };
+            let err = match Session::connect(&self.target(id, &config, password.clone())).await {
+                Ok(session) => return Ok(Some((config, session))),
+                Err(err) => err,
+            };
+            if !(err.auth_failed && asking == Asking::User && asks_again(&config)) {
+                return Err(err.message);
+            }
+            // Another action may have got a new password meanwhile: try that.
+            if let Password::Known(now @ Some(_)) = self.password_for(id, &config).await?
+                && now != password
+            {
+                continue;
+            }
+            self.passwords.forget(id);
+            let request = Self::password_request(id, &config, password.is_some(), true);
+            typed = Some(self.passwords.ask(id, request).await?);
+        }
     }
 
     /// The configured default schema of a connection (PostgreSQL only).
@@ -620,10 +839,19 @@ impl Connections {
                     .map_err(|e| format!("saved, but the password could not be removed: {e}"))?;
             }
         }
+        // A typed password is only kept while the source still asks for one
+        // (it is tied to its server anyway). Otherwise it would come before a
+        // password just stored in the keychain.
+        if !matches!(&config.engine, Engine::Postgres(pg) if pg.password == PasswordSource::Prompt)
+        {
+            self.passwords.forget(&id);
+        }
         self.disconnect(raw_id).await
     }
 
-    /// Deletes a connection's config and stored password (SQL files are kept).
+    /// Deletes a connection's config and stored password (SQL files are kept);
+    /// a password typed for it is forgotten and an open password dialog for it
+    /// cancelled.
     ///
     /// # Errors
     ///
@@ -631,6 +859,8 @@ impl Connections {
     pub async fn delete(&self, raw_id: &str) -> Result<(), String> {
         let id = parse_id(raw_id)?;
         self.disconnect(raw_id).await?;
+        self.passwords.forget(&id);
+        self.passwords.cancel(&id);
         let account = secrets::account_for(&self.store.dir(&id));
         self.store.delete(&id).map_err(store_err)?;
         let store = Arc::clone(&self.secrets);
@@ -668,13 +898,17 @@ impl Connections {
     }
 
     /// Tests a (possibly unsaved) config. Without an explicit password, the
-    /// configured source is used: an environment variable, or the keychain entry
+    /// configured source is used: an environment variable, the keychain entry
     /// of `raw_id` — the latter only while the tested config still points at the
-    /// server it was stored for (see [`test_password`](Self::test_password)).
+    /// server it was stored for (see [`test_password`](Self::test_password)) —
+    /// or, for source `prompt`, the password typed for that server, asking for
+    /// one (again, if it is rejected) when needed. A password typed for a test
+    /// cannot be saved in the keychain from the password dialog (the connection
+    /// dialog saves the source), but it is kept in memory like any other.
     ///
     /// # Errors
     ///
-    /// Why connecting failed.
+    /// Why connecting failed, or that no password was given.
     pub async fn test(
         &self,
         raw_id: &str,
@@ -682,10 +916,34 @@ impl Connections {
         password: Option<String>,
     ) -> Result<String, String> {
         let id = parse_id(raw_id)?;
-        let password = self.test_password(&id, config, password).await?;
-        querymoon_db::driver::test_connection(&self.target(&id, config, password))
-            .await
-            .map_err(|e| e.0)
+        let explicit = password.is_some();
+        let mut password = match self.test_password(&id, config, password).await? {
+            Password::Known(password) => password,
+            Password::Ask => {
+                let request = Self::password_request(&id, config, false, false);
+                Some(self.passwords.ask(&id, request).await?)
+            }
+        };
+        let prompt =
+            matches!(&config.engine, Engine::Postgres(pg) if pg.password == PasswordSource::Prompt);
+        loop {
+            match querymoon_db::driver::test_connection(&self.target(&id, config, password.clone()))
+                .await
+            {
+                Ok(version) => {
+                    if let (true, Some(password)) = (prompt && !explicit, password) {
+                        self.passwords.keep(&id, &server_of(config), password);
+                    }
+                    return Ok(version);
+                }
+                Err(err) if err.auth_failed && prompt && !explicit => {
+                    self.passwords.forget(&id);
+                    let request = Self::password_request(&id, config, password.is_some(), false);
+                    password = Some(self.passwords.ask(&id, request).await?);
+                }
+                Err(err) => return Err(err.message),
+            }
+        }
     }
 
     /// The password a test of `config` connects with. The keychain password of
@@ -698,9 +956,9 @@ impl Connections {
         id: &ConnectionId,
         config: &ConnectionConfig,
         password: Option<String>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Password, String> {
         if password.is_some() {
-            return Ok(password);
+            return Ok(Password::Known(password));
         }
         if uses_keychain(config)
             && !self
@@ -708,9 +966,9 @@ impl Connections {
                 .load(id)
                 .is_ok_and(|saved| same_server(&saved, config))
         {
-            return Ok(None);
+            return Ok(Password::Known(None));
         }
-        self.resolve_password(id, config).await
+        self.password_for(id, config).await
     }
 }
 
@@ -801,19 +1059,19 @@ mod tests {
 
     struct Fixture {
         _dir: tempfile::TempDir,
-        connections: Connections,
+        connections: Arc<Connections>,
         secrets: Arc<MemorySecrets>,
     }
 
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(MemorySecrets::default());
-        let connections = Connections::new(
+        let connections = Arc::new(Connections::new(
             Store::new(dir.path()),
             dir.path().to_path_buf(),
             secrets.clone(),
             Arc::new(|var| (var == "TEST_PW").then(|| "from-env".to_owned())),
-        );
+        ));
         Fixture {
             _dir: dir,
             connections,
@@ -861,6 +1119,14 @@ mod tests {
              create view names as select name from users;",
         )
         .unwrap();
+    }
+
+    /// The password of a source that does not ask.
+    fn known(password: Password) -> Option<String> {
+        match password {
+            Password::Known(password) => password,
+            Password::Ask => panic!("the source should not ask"),
+        }
     }
 
     fn conn(id: &str) -> NodeRef {
@@ -1274,10 +1540,12 @@ mod tests {
             let connections = &f.connections;
             let id = id.clone();
             async move {
-                connections
-                    .test_password(&id, &config, given.map(str::to_owned))
-                    .await
-                    .unwrap()
+                known(
+                    connections
+                        .test_password(&id, &config, given.map(str::to_owned))
+                        .await
+                        .unwrap(),
+                )
             }
         };
         let stored = Some("s3cret".to_owned());
@@ -1315,7 +1583,7 @@ mod tests {
             .test_password(&ConnectionId::new("new").unwrap(), &saved, None)
             .await
             .unwrap();
-        assert_eq!(unsaved, None);
+        assert_eq!(known(unsaved), None);
         // Environment sources are not keychain secrets.
         assert_eq!(
             password(postgres(PasswordSource::Env("TEST_PW".into())), None).await,
@@ -1510,5 +1778,354 @@ mod tests {
         assert_eq!(change, PasswordChange::Set("pw".into()));
         let keep: PasswordChange = serde_json::from_str(r#"{"action":"keep"}"#).unwrap();
         assert_eq!(keep, PasswordChange::Keep);
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<PasswordRequest>>>;
+
+    /// Answers password requests in order with `answers` (`None`: cancel; no
+    /// answer left: cancel), recording the requests.
+    fn answering(connections: &Arc<Connections>, answers: Vec<Option<(&str, bool)>>) -> Seen {
+        let seen: Seen = Arc::default();
+        let answers: Vec<Option<PasswordAnswer>> = answers
+            .into_iter()
+            .map(|a| {
+                a.map(|(password, save)| PasswordAnswer {
+                    password: password.to_owned(),
+                    save,
+                })
+            })
+            .collect();
+        let answers = Arc::new(std::sync::Mutex::new(answers.into_iter()));
+        let weak = Arc::downgrade(connections);
+        let record = Arc::clone(&seen);
+        connections.on_password_request(Arc::new(move |request| {
+            record.lock().unwrap().push(request.clone());
+            let answer = answers.lock().unwrap().next().flatten();
+            let weak = weak.clone();
+            tokio::spawn(async move {
+                if let Some(connections) = weak.upgrade() {
+                    connections
+                        .answer_password(request.request_id, answer)
+                        .await
+                        .unwrap();
+                }
+            });
+        }));
+        seen
+    }
+
+    /// (wrong, can save, save ticked) of each request.
+    fn requests(seen: &Seen) -> Vec<(bool, bool, bool)> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|r| (r.wrong, r.can_save, r.save))
+            .collect()
+    }
+
+    fn create(f: &Fixture, id: &str, config: &ConnectionConfig) -> ConnectionId {
+        let id = ConnectionId::new(id).unwrap();
+        f.connections.store().create(&id, config).unwrap();
+        id
+    }
+
+    fn kept(f: &Fixture, id: &ConnectionId, config: &ConnectionConfig) -> Option<String> {
+        f.connections.passwords.known(id, &server_of(config))
+    }
+
+    #[tokio::test]
+    async fn prompt_passwords_are_asked_for_and_kept() {
+        let f = fixture();
+        let config = postgres(PasswordSource::Prompt);
+        let id = create(&f, "pg", &config);
+        let seen = answering(&f.connections, vec![Some(("typed", false))]);
+        // Nothing listens on port 1: the typed password was used, connecting failed.
+        let err = f.connections.session("pg").await.err().unwrap();
+        assert!(!err.contains(NO_PASSWORD), "{err}");
+        assert_eq!(requests(&seen), [(false, true, false)]);
+        let request = seen.lock().unwrap()[0].clone();
+        assert_eq!(request.label, "PG");
+        assert_eq!(request.target, "u@127.0.0.1:1/d");
+        assert_eq!(kept(&f, &id, &config).as_deref(), Some("typed"));
+        // Kept: not asked again, also after disconnecting.
+        f.connections.disconnect("pg").await.unwrap();
+        assert!(f.connections.session("pg").await.is_err());
+        assert!(f.connections.connect_separate(&id).await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // Not for another server.
+        let mut moved = config.clone();
+        if let Engine::Postgres(pg) = &mut moved.engine {
+            pg.host = "elsewhere".into();
+        }
+        assert_eq!(kept(&f, &id, &moved), None);
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_dialog_fails_the_action() {
+        let f = fixture();
+        let id = create(&f, "pg", &postgres(PasswordSource::Prompt));
+        let seen = answering(&f.connections, vec![None]);
+        assert_eq!(
+            f.connections.session("pg").await.err().as_deref(),
+            Some(NO_PASSWORD)
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            f.connections.list().await.unwrap()[0].status,
+            ConnectionStatus::Failed(NO_PASSWORD.into())
+        );
+        // Exports fail the same way.
+        let err = f.connections.connect_separate(&id).await.err();
+        assert_eq!(err.as_deref(), Some(NO_PASSWORD));
+    }
+
+    #[tokio::test]
+    async fn background_sessions_never_ask() {
+        let f = fixture();
+        create(&f, "pg", &postgres(PasswordSource::Prompt));
+        let seen = answering(&f.connections, vec![]);
+        assert!(matches!(
+            f.connections.background_session("pg").await,
+            Ok(None)
+        ));
+        assert_eq!(seen.lock().unwrap().len(), 0);
+        // No failure is shown for it.
+        assert_eq!(
+            f.connections.list().await.unwrap()[0].status,
+            ConnectionStatus::Disconnected
+        );
+        // Other sources connect as usual (and fail here: nothing on port 1).
+        create(&f, "env", &postgres(PasswordSource::Env("TEST_PW".into())));
+        assert!(f.connections.background_session("env").await.is_err());
+        // An open session is used.
+        add_sqlite(&f, "local");
+        f.connections.session("local").await.unwrap();
+        assert!(matches!(
+            f.connections.background_session("local").await,
+            Ok(Some(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn saving_in_the_keychain_switches_the_source() {
+        let f = fixture();
+        let id = ConnectionId::new("pg").unwrap();
+        let dir = f.connections.store().dir(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("connection.toml"),
+            "# production\nname = \"PG\"\nengine = \"postgres\"\nhost = \"127.0.0.1\"\nport = 1\n\
+             database = \"d\"\nuser = \"u\"\nssl_mode = \"disable\"\npassword = \"prompt\"\n",
+        )
+        .unwrap();
+        let seen = answering(&f.connections, vec![Some(("saved", true))]);
+        assert!(f.connections.session("pg").await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let text = std::fs::read_to_string(dir.join("connection.toml")).unwrap();
+        assert!(text.starts_with("# production\n"), "{text}");
+        assert!(text.contains("password = \"keyring\""), "{text}");
+        let account = secrets::account_for(&dir);
+        assert_eq!(f.secrets.get(&account), Ok(Some("saved".into())));
+        let config = f.connections.store().load(&id).unwrap();
+        assert_eq!(kept(&f, &id, &config), None);
+    }
+
+    #[tokio::test]
+    async fn answers_are_checked_and_unknown_requests_ignored() {
+        let f = fixture();
+        f.connections.answer_password(42, None).await.unwrap();
+        assert_eq!(f.connections.password_requests(), Vec::new());
+        // A request whose connection disappeared cannot be saved.
+        let id = create(&f, "pg", &postgres(PasswordSource::Prompt));
+        f.connections.on_password_request(Arc::new(|_| {}));
+        let connections = Arc::clone(&f.connections);
+        let waiting = tokio::spawn(async move { connections.session("pg").await });
+        while f.connections.password_requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let request = f.connections.password_requests()[0].clone();
+        std::fs::remove_dir_all(f.connections.store().dir(&id)).unwrap();
+        let answer = PasswordAnswer {
+            password: "x".into(),
+            save: true,
+        };
+        assert!(
+            f.connections
+                .answer_password(request.request_id, Some(answer))
+                .await
+                .is_err()
+        );
+        // Still open; cancelling ends it.
+        assert_eq!(f.connections.password_requests().len(), 1);
+        f.connections.passwords.cancel(&id);
+        assert_eq!(waiting.await.unwrap().err().as_deref(), Some(NO_PASSWORD));
+    }
+
+    #[tokio::test]
+    async fn deleting_or_changing_the_source_forgets_typed_passwords() {
+        let f = fixture();
+        let config = postgres(PasswordSource::Prompt);
+        f.connections
+            .save("pg", true, &config, PasswordChange::Keep)
+            .await
+            .unwrap();
+        let id = ConnectionId::new("pg").unwrap();
+        let server = server_of(&config);
+        f.connections.passwords.keep(&id, &server, "typed".into());
+        // Saving with the same source keeps it.
+        f.connections
+            .save("pg", false, &config, PasswordChange::Keep)
+            .await
+            .unwrap();
+        assert_eq!(kept(&f, &id, &config).as_deref(), Some("typed"));
+        // Another source drops it (it would come before the keychain).
+        let keyring = postgres(PasswordSource::Keyring);
+        f.connections
+            .save("pg", false, &keyring, PasswordChange::Set("stored".into()))
+            .await
+            .unwrap();
+        assert_eq!(kept(&f, &id, &config), None);
+        assert_eq!(
+            known(f.connections.password_for(&id, &keyring).await.unwrap()).as_deref(),
+            Some("stored")
+        );
+        // Deleting forgets it.
+        f.connections.passwords.keep(&id, &server, "typed".into());
+        f.connections.delete("pg").await.unwrap();
+        assert_eq!(kept(&f, &id, &config), None);
+    }
+
+    #[tokio::test]
+    async fn tests_ask_for_prompt_passwords_without_saving() {
+        let f = fixture();
+        let config = postgres(PasswordSource::Prompt);
+        let seen = answering(&f.connections, vec![None, Some(("typed", true))]);
+        // Cancelled.
+        let err = f.connections.test("new", &config, None).await.unwrap_err();
+        assert_eq!(err, NO_PASSWORD);
+        // Answered (nothing listens on port 1); a test cannot save to the keychain.
+        let err = f.connections.test("new", &config, None).await.unwrap_err();
+        assert_ne!(err, NO_PASSWORD);
+        assert_eq!(
+            requests(&seen),
+            [(false, false, false), (false, false, false)]
+        );
+        let new_dir = f
+            .connections
+            .store()
+            .dir(&ConnectionId::new("new").unwrap());
+        assert_eq!(f.secrets.get(&secrets::account_for(&new_dir)), Ok(None));
+        // An explicitly given password does not ask.
+        assert!(
+            f.connections
+                .test("new", &config, Some("given".into()))
+                .await
+                .is_err()
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    /// The PostgreSQL test server (`QUERYMOON_TEST_POSTGRES_URL`, e.g.
+    /// `postgres://user:password@host:port/db`): a config with `source`, and the
+    /// right password.
+    fn test_server(source: PasswordSource) -> Option<(ConnectionConfig, String)> {
+        let url = std::env::var("QUERYMOON_TEST_POSTGRES_URL").ok()?;
+        let rest = url.split_once("://")?.1;
+        let (credentials, location) = rest.rsplit_once('@')?;
+        let (user, password) = credentials.split_once(':')?;
+        let (address, database) = location.split_once('/').unwrap_or((location, "postgres"));
+        let database = database.split('?').next().unwrap_or("postgres");
+        let (host, port) = address.rsplit_once(':').unwrap_or((address, "5432"));
+        let config = ConnectionConfig {
+            name: None,
+            engine: Engine::Postgres(PostgresConfig {
+                host: host.into(),
+                port: port.parse().ok()?,
+                database: database.into(),
+                user: user.into(),
+                ssl_mode: SslMode::Prefer,
+                password: source,
+                default_schema: None,
+            }),
+        };
+        Some((config, password.to_owned()))
+    }
+
+    #[tokio::test]
+    async fn rejected_passwords_are_asked_for_again() {
+        let Some((config, right)) = test_server(PasswordSource::Prompt) else {
+            eprintln!("skipped: QUERYMOON_TEST_POSTGRES_URL is not set");
+            return;
+        };
+        let f = fixture();
+        let id = create(&f, "pg", &config);
+        let seen = answering(
+            &f.connections,
+            vec![Some(("wrong", false)), Some((&right, false))],
+        );
+        f.connections.session("pg").await.unwrap();
+        // First asked, then told it was wrong.
+        assert_eq!(requests(&seen), [(false, true, false), (true, true, false)]);
+        assert_eq!(kept(&f, &id, &config), Some(right.clone()));
+        // A wrong password that is cancelled fails with "no password given".
+        f.connections.disconnect("pg").await.unwrap();
+        f.connections
+            .passwords
+            .keep(&id, &server_of(&config), "stale".into());
+        let seen = answering(&f.connections, vec![None]);
+        assert_eq!(
+            f.connections.session("pg").await.err().as_deref(),
+            Some(NO_PASSWORD)
+        );
+        assert_eq!(requests(&seen), [(true, true, false)]);
+        assert_eq!(kept(&f, &id, &config), None);
+        // Background work does not ask: the error stays.
+        f.connections
+            .passwords
+            .keep(&id, &server_of(&config), "stale".into());
+        let err = f.connections.background_session("pg").await.err().unwrap();
+        assert!(err.contains("password"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rejected_keychain_passwords_update_the_keychain() {
+        let Some((config, right)) = test_server(PasswordSource::Keyring) else {
+            eprintln!("skipped: QUERYMOON_TEST_POSTGRES_URL is not set");
+            return;
+        };
+        let f = fixture();
+        f.connections
+            .save("pg", true, &config, PasswordChange::Set("outdated".into()))
+            .await
+            .unwrap();
+        let seen = answering(&f.connections, vec![Some((&right, true))]);
+        f.connections.session("pg").await.unwrap();
+        // Told it was wrong, with "Save in keychain" ticked.
+        assert_eq!(requests(&seen), [(true, true, true)]);
+        let account =
+            secrets::account_for(&f.connections.store().dir(&ConnectionId::new("pg").unwrap()));
+        assert_eq!(f.secrets.get(&account), Ok(Some(right.clone())));
+        // Environment variables keep the plain error.
+        let (env, _) = test_server(PasswordSource::Env("TEST_PW".into())).unwrap();
+        f.connections
+            .save("env", true, &env, PasswordChange::Keep)
+            .await
+            .unwrap();
+        let err = f.connections.session("env").await.err().unwrap();
+        assert!(err.contains("password authentication failed"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // A test of a prompt password that is rejected asks again.
+        let (prompt, _) = test_server(PasswordSource::Prompt).unwrap();
+        let seen = answering(
+            &f.connections,
+            vec![Some(("wrong", false)), Some((&right, false))],
+        );
+        let version = f.connections.test("other", &prompt, None).await.unwrap();
+        assert!(version.starts_with("PostgreSQL"), "{version}");
+        assert_eq!(
+            requests(&seen),
+            [(false, false, false), (true, false, false)]
+        );
     }
 }

@@ -12,6 +12,7 @@ pub mod export;
 pub mod files;
 pub mod fonts;
 pub mod logging;
+pub mod passwords;
 pub mod paths;
 pub mod result_settings;
 pub mod runtime_dir;
@@ -114,6 +115,7 @@ pub fn run() {
             *events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle.clone());
+            ask_passwords_in_window(&handle, &connections);
             if let Some(dir) = runtime {
                 serve_language_server(&handle, dir, language);
             }
@@ -210,6 +212,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::connection_save,
         commands::connection_delete,
         commands::connection_test,
+        commands::password_requests,
+        commands::password_answer,
         commands::result_fetch,
         commands::query_cancel,
         commands::catalog_refresh,
@@ -278,6 +282,20 @@ fn open_secrets(problems: &mut Vec<String>) -> Arc<dyn SecretStore> {
             Arc::new(MemorySecrets::default())
         }
     }
+}
+
+/// Shows password requests in the window (they may come from a run started in
+/// Neovim, so the window is focused first).
+fn ask_passwords_in_window(handle: &AppHandle, connections: &connections::Connections) {
+    let handle = handle.clone();
+    connections.on_password_request(Arc::new(move |request| {
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.set_focus();
+        }
+        if let Err(err) = handle.emit(passwords::PASSWORD_REQUEST_EVENT, request) {
+            tracing::error!("cannot ask for a password: {err}");
+        }
+    }));
 }
 
 /// Watches the connections directory: drops stale sessions and tells the

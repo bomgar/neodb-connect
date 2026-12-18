@@ -17,6 +17,10 @@ subqueries). Full parsers fail on incomplete input or differ per dialect.
 - 2026-12-17: also the table of `CREATE [UNIQUE] INDEX … ON [ONLY] t` (in scope for
   the whole statement) and of `REFERENCES t (…)` (in scope only in its column list);
   a table name is expected after either (#73).
+- 2026-12-18: after `TABLE` (`ALTER TABLE [IF EXISTS] [ONLY] t`, `CREATE TABLE [IF
+  NOT EXISTS] t`, ...) the name never has an alias, so an action keyword (`ADD`,
+  `DROP`, ...) is not read as one; columns of `t` are expected after `ALTER COLUMN`,
+  `DROP COLUMN [IF EXISTS]` and `RENAME COLUMN` (#76).
 - It sits behind the **`SqlAnalysis` trait**, so a real parser can replace it.
 
 ## Consequences

@@ -90,6 +90,7 @@ pub fn run() {
         .manage(Arc::new(export::Exports::new(
             Arc::clone(&connections) as Arc<dyn execution::Sessions>
         )))
+        .manage(loaded.config.editor.clone())
         .manage(Arc::new(result_settings::ResultSettingsStore::load(
             loaded.dirs.state.join("state.toml"),
             result_settings::ResultSettings {
@@ -195,6 +196,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::workspace_info,
         commands::editor_status,
+        commands::editor_settings,
         commands::editor_attach,
         commands::editor_input,
         commands::editor_resize,

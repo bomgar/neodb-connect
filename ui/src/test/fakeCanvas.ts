@@ -1,16 +1,19 @@
-import type { DrawContext } from "../editor/renderer";
+import type { OverlayContext } from "../editor/renderer";
 
 export type DrawCall =
   | { op: "fillRect"; x: number; y: number; w: number; h: number; style: string }
   | { op: "fillText"; text: string; x: number; y: number; style: string }
   | { op: "clip"; x: number; y: number; w: number; h: number }
+  | { op: "clearRect"; x: number; y: number; w: number; h: number }
+  | { op: "fill"; points: { x: number; y: number }[]; style: string }
   | { op: "restore" };
 
 /** A DrawContext that records drawing calls; every glyph is 8px wide. */
 export function fakeContext() {
   const calls: DrawCall[] = [];
   let path = { x: 0, y: 0, w: 0, h: 0 };
-  const ctx: DrawContext & { calls: DrawCall[] } = {
+  let points: { x: number; y: number }[] = [];
+  const ctx: OverlayContext & { calls: DrawCall[] } = {
     calls,
     font: "",
     fillStyle: "",
@@ -29,7 +32,22 @@ export function fakeContext() {
     restore() {
       calls.push({ op: "restore" });
     },
-    beginPath() {},
+    beginPath() {
+      points = [];
+    },
+    moveTo(x, y) {
+      points = [{ x, y }];
+    },
+    lineTo(x, y) {
+      points.push({ x, y });
+    },
+    closePath() {},
+    fill() {
+      calls.push({ op: "fill", points: [...points], style: String(this.fillStyle) });
+    },
+    clearRect(x, y, w, h) {
+      calls.push({ op: "clearRect", x, y, w, h });
+    },
     rect(x, y, w, h) {
       path = { x, y, w, h };
     },

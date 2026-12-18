@@ -9,8 +9,10 @@ import {
 } from "react";
 import {
   attachEditor,
+  type EditorSettings,
   type FontSettings,
   type GridFrame,
+  getEditorSettings,
   getFontFallbacks,
   type MouseInput,
   resizeEditor,
@@ -19,6 +21,7 @@ import {
 } from "../backend";
 import { describeError } from "../errorForwarding";
 import { CursorBlinker, cursorStyle, restartsBlink } from "./blink";
+import { CursorAnimation, type Rect } from "./cursorAnimation";
 import { FOCUS_EDITOR_EVENT } from "./focus";
 import { DEFAULT_FONT, fontSpecFrom } from "./font";
 import { GridBuffer } from "./gridBuffer";
@@ -27,11 +30,14 @@ import { buttonName, cellAt, modifierString, WheelAccumulator } from "./mouse";
 import {
   backgroundColor,
   type CellMetrics,
+  cursorRect,
   type DrawContext,
   gridPixelSize,
   measureCell,
+  type OverlayContext,
   render,
   renderCursor,
+  renderCursorOverlay,
   type ThemeColors,
 } from "./renderer";
 import { gridSizeFor } from "./sizing";
@@ -43,6 +49,8 @@ export type EditorBackend = {
   mouse: (event: MouseInput) => Promise<void>;
   /** Installed icon fonts to append to the font list. */
   fontFallbacks: () => Promise<string[]>;
+  /** `[editor]` settings; without them the cursor is not animated. */
+  settings?: () => Promise<EditorSettings>;
 };
 
 const defaultBackend: EditorBackend = {
@@ -51,7 +59,18 @@ const defaultBackend: EditorBackend = {
   resize: resizeEditor,
   mouse: sendEditorMouse,
   fontFallbacks: getFontFallbacks,
+  settings: getEditorSettings,
 };
+
+/** Calls `callback` on the next animation frame; returns a cancel function. */
+function nextFrame(callback: () => void): () => void {
+  if (typeof window.requestAnimationFrame === "function") {
+    const id = window.requestAnimationFrame(callback);
+    return () => window.cancelAnimationFrame(id);
+  }
+  const id = setTimeout(callback, 16);
+  return () => clearTimeout(id);
+}
 
 function themeColors(element: Element): ThemeColors {
   const style = getComputedStyle(element);
@@ -83,6 +102,7 @@ export function EditorCanvas({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bufferRef = useRef(new GridBuffer());
   const metricsRef = useRef<CellMetrics | null>(null);
@@ -100,7 +120,9 @@ export function EditorCanvas({
     const container = containerRef.current;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d") as DrawContext | null | undefined;
-    if (!container || !canvas || !ctx) {
+    const overlay = overlayRef.current;
+    const overlayCtx = overlay?.getContext("2d") as OverlayContext | null | undefined;
+    if (!container || !canvas || !ctx || !overlay || !overlayCtx) {
       return;
     }
     const buffer = new GridBuffer();
@@ -136,8 +158,49 @@ export function EditorCanvas({
         ? window.matchMedia("(prefers-reduced-motion: reduce)")
         : null;
     const style = () => cursorStyle(focused, blinker.visible);
-    const drawCursor = () =>
+
+    // Animated cursor (decision record 0031): drawn on the overlay canvas, as
+    // the quad the animation is at; the grid canvas then draws no cursor.
+    let animated = false;
+    const animation = new CursorAnimation();
+    let drawn: Rect | null = null;
+    let cancelFrame: (() => void) | null = null;
+    const paintOverlay = () => {
+      const now = performance.now();
+      drawn = renderCursorOverlay(
+        overlayCtx,
+        buffer,
+        metrics,
+        colors,
+        window.devicePixelRatio || 1,
+        style(),
+        animated ? animation.at(now) : null,
+        drawn,
+      );
+      if (animated && !animation.settled(now) && cancelFrame === null) {
+        cancelFrame = nextFrame(() => {
+          cancelFrame = null;
+          paintOverlay();
+        });
+      }
+    };
+    /** Points the animation at the cursor; `jump` skips animating there. */
+    const followCursor = (jump: boolean) => {
+      if (!animated) {
+        return;
+      }
+      const moves = focused && !reducedMotion?.matches && !jump;
+      animation.moveTo(cursorRect(buffer, metrics, !focused), performance.now(), moves);
+      paintOverlay();
+    };
+    const gridStyle = () => (animated ? "hidden" : style());
+    const drawCursor = () => {
+      if (animated) {
+        paintOverlay();
+        return;
+      }
       renderCursor(ctx, buffer, metrics, colors, window.devicePixelRatio || 1, style());
+    };
     const blinker = new CursorBlinker(drawCursor);
     blinkerRef.current = blinker;
     const updateBlink = () =>
@@ -149,6 +212,7 @@ export function EditorCanvas({
       focused = value;
       updateBlink();
       drawCursor();
+      followCursor(true);
     };
     const onFocus = () => setFocused(true);
     const onBlur = () => setFocused(false);
@@ -161,10 +225,18 @@ export function EditorCanvas({
         canvas.height = Math.ceil(size.height * ratio);
         canvas.style.width = `${size.width}px`;
         canvas.style.height = `${size.height}px`;
+        // Resizing clears the overlay.
+        overlay.width = canvas.width;
+        overlay.height = canvas.height;
+        overlay.style.width = canvas.style.width;
+        overlay.style.height = canvas.style.height;
+        drawn = null;
         // Fill the area around the grid with Neovim's background.
         container.style.background = backgroundColor(buffer, colors);
       }
-      render(ctx, buffer, damage, metrics, colors, ratio, style());
+      render(ctx, buffer, damage, metrics, colors, ratio, gridStyle());
+      // A new cell size or grid jumps; everything else animates.
+      followCursor(damage.all === true);
       const input = inputRef.current;
       if (input) {
         input.style.left = `${buffer.cursor.col * metrics.width}px`;
@@ -195,6 +267,16 @@ export function EditorCanvas({
 
     backend.attach(onFrame).then(requestResize).catch(report("cannot attach editor"));
     backend
+      .settings?.()
+      .then((settings) => {
+        if (!active || settings.cursorAnimation !== "smear") {
+          return;
+        }
+        animated = true;
+        draw({ all: true });
+      })
+      .catch(report("cannot read editor settings"));
+    backend
       .fontFallbacks()
       .then((families) => {
         if (!active || families.length === 0) {
@@ -221,6 +303,7 @@ export function EditorCanvas({
     setFocused(input !== null && document.activeElement === input && document.hasFocus());
     return () => {
       active = false;
+      cancelFrame?.();
       blinker.dispose();
       observer.disconnect();
       input?.removeEventListener("focus", onFocus);
@@ -367,6 +450,7 @@ export function EditorCanvas({
       onContextMenu={(event) => event.preventDefault()}
     >
       <canvas ref={canvasRef} data-testid="editor-canvas" />
+      <canvas ref={overlayRef} className="editor-cursor" data-testid="editor-cursor" />
       <textarea
         ref={inputRef}
         className="editor-input"

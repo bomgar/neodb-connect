@@ -243,6 +243,14 @@ body,
   display: block;
 }
 
+/* The animated cursor, drawn over the grid. */
+.editor-canvas canvas.editor-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
 /* Receives keyboard input; visually hidden but focusable. */
 .editor-input {
   position: absolute;

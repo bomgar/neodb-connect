@@ -78,7 +78,11 @@ The cursor in each frame carries the mode's shape and `guicursor` blink timing;
 the blink cycle lives in the frontend (`ui/src/editor/blink.ts`) and redraws only
 the cursor cell (its row redrawn clipped to the cell). No timer runs while the mode
 does not blink, the editor is unfocused (hollow cursor), the window is hidden or
-reduced motion is requested.
+reduced motion is requested. With `cursor_animation = "smear"` (default, decision
+0031) the grid canvas draws no cursor: a transparent overlay canvas draws it as a
+four-cornered shape whose corners move independently towards the cursor's
+rectangle (`ui/src/editor/cursorAnimation.ts`, pure). Frames run only while a
+move is in progress, and each frame clears only the area drawn before.
 
 Status values the frontend needs (editor status, theme, …) follow one pattern: the
 backend keeps the latest value (command) and pushes changes (event); the frontend

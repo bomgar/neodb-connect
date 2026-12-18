@@ -19,6 +19,13 @@ export type WorkspaceInfo = {
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 
+/** Mirrors `config::EditorConfig` (`[editor]` in config.toml). */
+export type EditorSettings = { cursorAnimation: "smear" | "none" };
+
+export function getEditorSettings(): Promise<EditorSettings> {
+  return invoke<EditorSettings>("editor_settings");
+}
+
 export function getWorkspaceInfo(): Promise<WorkspaceInfo> {
   return invoke<WorkspaceInfo>("workspace_info");
 }

@@ -19,6 +19,9 @@ pub struct AppConfig {
     /// How results are fetched.
     #[serde(default)]
     pub results: ResultsConfig,
+    /// How the editor is drawn.
+    #[serde(default)]
+    pub editor: EditorConfig,
     /// Theme token overrides, e.g. `accent = "#c4a7e7"` (see `theme::TOKENS`).
     #[serde(default)]
     pub theme: std::collections::BTreeMap<String, String>,
@@ -77,6 +80,25 @@ impl Keymaps {
         .map(|(action, keys)| (action.to_owned(), keys.trim().to_owned()))
         .collect()
     }
+}
+
+/// `[editor]` settings, sent to the frontend's editor.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
+pub struct EditorConfig {
+    /// How the cursor moves between positions.
+    pub cursor_animation: CursorAnimation,
+}
+
+/// `cursor_animation` in `[editor]`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorAnimation {
+    /// The cursor stretches along its path and settles (leading edge first).
+    #[default]
+    Smear,
+    /// The cursor jumps.
+    None,
 }
 
 /// Default number of rows per page.
@@ -239,6 +261,22 @@ mod tests {
         assert_eq!(off.results.idle_timeout(), None);
         assert!(parse("[keymaps]\nrun = \"x\"").unwrap_err().contains("run"));
         assert!(parse("[results]\npagesize = 1").is_err());
+    }
+
+    #[test]
+    fn cursor_animation_defaults_to_smear() {
+        assert_eq!(
+            parse("").unwrap().editor.cursor_animation,
+            CursorAnimation::Smear
+        );
+        let off = parse("[editor]\ncursor_animation = \"none\"").unwrap();
+        assert_eq!(off.editor.cursor_animation, CursorAnimation::None);
+        assert!(parse("[editor]\ncursor_animation = \"wobble\"").is_err());
+        assert!(parse("[editor]\ncursor = \"smear\"").is_err());
+        assert_eq!(
+            serde_json::to_value(&off.editor).unwrap(),
+            serde_json::json!({ "cursorAnimation": "none" })
+        );
     }
 
     #[test]

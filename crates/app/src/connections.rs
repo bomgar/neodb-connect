@@ -245,6 +245,7 @@ enum Password {
 fn server_of(config: &ConnectionConfig) -> String {
     match &config.engine {
         Engine::Postgres(pg) => format!("{}@{}:{}", pg.user, pg.host, pg.port),
+        Engine::Mysql(my) => format!("{}@{}:{}", my.user, my.host, my.port),
         Engine::Sqlite(_) => String::new(),
     }
 }
@@ -253,8 +254,10 @@ fn server_of(config: &ConnectionConfig) -> String {
 /// for passwords typed in the app or kept in the keychain, not for
 /// environment variables or connections without a password.
 fn asks_again(config: &ConnectionConfig) -> bool {
-    matches!(&config.engine, Engine::Postgres(pg)
-        if matches!(pg.password, PasswordSource::Prompt | PasswordSource::Keyring))
+    matches!(
+        config.engine.password(),
+        Some(PasswordSource::Prompt | PasswordSource::Keyring)
+    )
 }
 
 /// Told when a connection's session closed (see [`Connections::on_closed`]).
@@ -315,14 +318,14 @@ impl Connections {
     }
 
     /// The database a connection's session uses (or will use): the one
-    /// switched to in the tree, else the configured one. `None` for SQLite and
-    /// unreadable configs.
+    /// switched to in the tree, else the configured one. `None` for SQLite,
+    /// MySQL (its databases are the schema level) and unreadable configs.
     #[must_use]
     pub fn active_database(&self, id: &ConnectionId) -> Option<String> {
         let config = self.active_config(id, self.store.load(id).ok()?);
         match config.engine {
             Engine::Postgres(pg) => Some(pg.database),
-            Engine::Sqlite(_) => None,
+            Engine::Mysql(_) | Engine::Sqlite(_) => None,
         }
     }
 
@@ -462,6 +465,10 @@ impl Connections {
                 config: pg.clone(),
                 password,
             },
+            Engine::Mysql(my) => ConnectTarget::Mysql {
+                config: my.clone(),
+                password,
+            },
             Engine::Sqlite(sqlite) => ConnectTarget::Sqlite {
                 path: self.store.sqlite_path(id, &sqlite.path, &self.home),
             },
@@ -476,20 +483,18 @@ impl Connections {
         id: &ConnectionId,
         config: &ConnectionConfig,
     ) -> Result<Password, String> {
-        let Engine::Postgres(pg) = &config.engine else {
+        let Some(source) = config.engine.password() else {
             return Ok(Password::Known(None));
         };
-        if matches!(
-            pg.password,
-            PasswordSource::Prompt | PasswordSource::Keyring
-        ) && let Some(kept) = self.passwords.known(id, &server_of(config))
+        if matches!(source, PasswordSource::Prompt | PasswordSource::Keyring)
+            && let Some(kept) = self.passwords.known(id, &server_of(config))
         {
             return Ok(Password::Known(Some(kept)));
         }
-        if pg.password == PasswordSource::Prompt {
+        if *source == PasswordSource::Prompt {
             return Ok(Password::Ask);
         }
-        let source = pg.password.clone();
+        let source = source.clone();
         let account = secrets::account_for(&self.store.dir(id));
         let store = Arc::clone(&self.secrets);
         let env = Arc::clone(&self.env);
@@ -509,6 +514,13 @@ impl Connections {
             Engine::Postgres(pg) => (
                 format!("{}@{}:{}/{}", pg.user, pg.host, pg.port, pg.database),
                 pg.password == PasswordSource::Keyring,
+            ),
+            Engine::Mysql(my) => (
+                match &my.database {
+                    Some(database) => format!("{}@{}:{}/{database}", my.user, my.host, my.port),
+                    None => format!("{}@{}:{}", my.user, my.host, my.port),
+                },
+                my.password == PasswordSource::Keyring,
             ),
             Engine::Sqlite(_) => (String::new(), false),
         };
@@ -576,10 +588,10 @@ impl Connections {
         blocking(move || store.set(&account, &secret))
             .await
             .map_err(|e| format!("the password could not be stored in the keychain: {e}"))?;
-        if let Engine::Postgres(pg) = &mut config.engine
-            && pg.password != PasswordSource::Keyring
+        if let Some(source) = config.engine.password_mut()
+            && *source != PasswordSource::Keyring
         {
-            pg.password = PasswordSource::Keyring;
+            *source = PasswordSource::Keyring;
             self.store.update(id, &config).map_err(store_err)?;
         }
         Ok(())
@@ -714,16 +726,19 @@ impl Connections {
         }
     }
 
-    /// The configured default schema of a connection (PostgreSQL only).
+    /// The configured default schema of a connection: PostgreSQL's
+    /// `default_schema`, MySQL's default database.
     fn default_schema(&self, id: &ConnectionId) -> Option<String> {
         match self.store.load(id).ok()?.engine {
             Engine::Postgres(pg) => pg.default_schema,
+            Engine::Mysql(my) => my.database,
             Engine::Sqlite(_) => None,
         }
     }
 
-    /// Sets (or clears) a connection's default schema: saved in its
-    /// `connection.toml` and applied to an open session at once.
+    /// Sets (or clears) a connection's default schema (MySQL: its default
+    /// database): saved in its `connection.toml` and applied to an open session
+    /// at once.
     ///
     /// # Errors
     ///
@@ -736,8 +751,8 @@ impl Connections {
     ) -> Result<(), String> {
         let id = parse_id(raw_id)?;
         let config = self.store.load(&id).map_err(store_err)?;
-        if !matches!(config.engine, Engine::Postgres(_)) {
-            return Err("only PostgreSQL connections have a default schema".into());
+        if matches!(config.engine, Engine::Sqlite(_)) {
+            return Err("SQLite connections have no default schema".into());
         }
         self.store
             .set_default_schema(&id, schema.as_deref())
@@ -747,8 +762,10 @@ impl Connections {
             open.get_mut(&id).map(|entry| {
                 // Keep the cached config in step, so the file watcher does not
                 // see a change and drop the session.
-                if let Engine::Postgres(pg) = &mut entry.config.engine {
-                    pg.default_schema.clone_from(&schema);
+                match &mut entry.config.engine {
+                    Engine::Postgres(pg) => pg.default_schema.clone_from(&schema),
+                    Engine::Mysql(my) => my.database.clone_from(&schema),
+                    Engine::Sqlite(_) => {}
                 }
                 Arc::clone(&entry.session)
             })
@@ -993,13 +1010,12 @@ impl Connections {
         // A typed password is only kept while the source still asks for one
         // (it is tied to its server anyway). Otherwise it would come before a
         // password just stored in the keychain.
-        match (&config.engine, password) {
-            (Engine::Postgres(pg), PasswordChange::Remember(secret))
-                if pg.password == PasswordSource::Prompt =>
-            {
+        let prompt = config.engine.password() == Some(&PasswordSource::Prompt);
+        match password {
+            PasswordChange::Remember(secret) if prompt => {
                 self.passwords.keep(&id, &server_of(config), secret);
             }
-            (Engine::Postgres(pg), _) if pg.password == PasswordSource::Prompt => {}
+            _ if prompt => {}
             _ => self.passwords.forget(&id),
         }
         // Saving goes back to the configured database (decision record 0029).
@@ -1084,8 +1100,7 @@ impl Connections {
                 Some(self.passwords.ask(&id, request).await?)
             }
         };
-        let prompt =
-            matches!(&config.engine, Engine::Postgres(pg) if pg.password == PasswordSource::Prompt);
+        let prompt = config.engine.password() == Some(&PasswordSource::Prompt);
         loop {
             match querymoon_db::driver::test_connection(&self.target(&id, config, password.clone()))
                 .await
@@ -1138,6 +1153,11 @@ fn same_server(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
     match (&a.engine, &b.engine) {
         (Engine::Postgres(a), Engine::Postgres(b)) => {
             a.host == b.host && a.port == b.port && a.database == b.database && a.user == b.user
+        }
+        // MySQL's database is only the default one: the password belongs to
+        // the server and user.
+        (Engine::Mysql(a), Engine::Mysql(b)) => {
+            a.host == b.host && a.port == b.port && a.user == b.user
         }
         (Engine::Sqlite(_), Engine::Sqlite(_)) => true,
         _ => false,
@@ -1208,13 +1228,13 @@ fn message(text: &str) -> TreeNode {
 /// Whether the given password source stores the password in the keychain.
 #[must_use]
 pub fn uses_keychain(config: &ConnectionConfig) -> bool {
-    matches!(&config.engine, Engine::Postgres(pg) if pg.password == PasswordSource::Keyring)
+    config.engine.password() == Some(&PasswordSource::Keyring)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use querymoon_db::config::{PostgresConfig, SqliteConfig, SslMode};
+    use querymoon_db::config::{MysqlConfig, PostgresConfig, SqliteConfig, SslMode};
     use querymoon_db::secrets::MemorySecrets;
 
     struct Fixture {
@@ -1261,6 +1281,91 @@ mod tests {
         }
     }
 
+    fn mysql(password: PasswordSource) -> ConnectionConfig {
+        ConnectionConfig {
+            name: Some("My".into()),
+            engine: Engine::Mysql(MysqlConfig {
+                host: "127.0.0.1".into(),
+                port: 1,
+                database: Some("shop".into()),
+                user: "u".into(),
+                ssl_mode: SslMode::Disable,
+                password,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_connections_use_the_server_password_and_default_database() {
+        let f = fixture();
+        let config = mysql(PasswordSource::Keyring);
+        let id = create(&f, "my", &config);
+        assert_eq!(server_of(&config), "u@127.0.0.1:1");
+        assert!(asks_again(&config));
+        assert!(uses_keychain(&config));
+        assert!(!asks_again(&mysql(PasswordSource::None)));
+        // The database is only the default: the password belongs to the server.
+        let mut elsewhere = config.clone();
+        if let Engine::Mysql(my) = &mut elsewhere.engine {
+            my.database = None;
+        }
+        assert!(same_server(&config, &elsewhere));
+        assert!(!same_server(&config, &postgres(PasswordSource::None)));
+        let request = Connections::password_request(&id, &config, true, true);
+        assert_eq!(request.target, "u@127.0.0.1:1/shop");
+        assert!(request.can_save && request.save && request.wrong);
+        let request = Connections::password_request(&id, &elsewhere, false, true);
+        assert_eq!(request.target, "u@127.0.0.1:1");
+        assert!(matches!(
+            f.connections.target(&id, &config, Some("pw".into())),
+            ConnectTarget::Mysql {
+                password: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            f.connections
+                .password_for(&id, &mysql(PasswordSource::Prompt))
+                .await,
+            Ok(Password::Ask)
+        ));
+        // No database level in the tree: its databases are the schemas.
+        assert_eq!(f.connections.active_database(&id), None);
+        // The default database is `database`, also set from the tree.
+        assert_eq!(f.connections.default_schema(&id).as_deref(), Some("shop"));
+        f.connections
+            .set_default_schema("my", Some("sales".into()))
+            .await
+            .unwrap();
+        let Engine::Mysql(my) = f.connections.store().load(&id).unwrap().engine else {
+            panic!()
+        };
+        assert_eq!(my.database.as_deref(), Some("sales"));
+        f.connections.set_default_schema("my", None).await.unwrap();
+        assert_eq!(f.connections.default_schema(&id), None);
+        // Saving a typed password for a prompt source keeps it in memory.
+        let prompt = mysql(PasswordSource::Prompt);
+        f.connections
+            .save(
+                "my",
+                false,
+                &prompt,
+                PasswordChange::Remember("typed".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kept(&f, &id, &prompt).as_deref(), Some("typed"));
+        // Saving in the keychain from the password dialog switches the source.
+        f.connections
+            .save_in_keychain(&id, prompt, "stored")
+            .await
+            .unwrap();
+        assert_eq!(
+            f.connections.store().load(&id).unwrap().engine.password(),
+            Some(&PasswordSource::Keyring)
+        );
+    }
+
     /// Creates a SQLite connection `id` whose database has one table and one view.
     fn add_sqlite(f: &Fixture, id: &str) {
         f.connections
@@ -1304,7 +1409,7 @@ mod tests {
             .set_default_schema("local", Some("main".into()))
             .await
             .unwrap_err();
-        assert!(err.contains("only PostgreSQL"), "{err}");
+        assert!(err.contains("SQLite"), "{err}");
         // A PostgreSQL connection (not reachable): the setting is still saved.
         let id = ConnectionId::new("pg").unwrap();
         f.connections
@@ -2249,6 +2354,91 @@ mod tests {
             }),
         };
         Some((config, password.to_owned()))
+    }
+
+    /// The MySQL test server (`QUERYMOON_TEST_MYSQL_URL`, else
+    /// `QUERYMOON_TEST_MARIADB_URL`, e.g. `mysql://user:password@host:port`): a
+    /// config with `source` and `database`, and the right password.
+    fn mysql_server(
+        source: PasswordSource,
+        database: Option<&str>,
+    ) -> Option<(ConnectionConfig, String)> {
+        let url = std::env::var("QUERYMOON_TEST_MYSQL_URL")
+            .or_else(|_| std::env::var("QUERYMOON_TEST_MARIADB_URL"))
+            .ok()?;
+        let rest = url.split_once("://")?.1;
+        let (credentials, address) = rest.rsplit_once('@')?;
+        let (user, password) = credentials.split_once(':')?;
+        let (host, port) = address.trim_end_matches('/').rsplit_once(':')?;
+        let config = ConnectionConfig {
+            name: None,
+            engine: Engine::Mysql(MysqlConfig {
+                host: host.into(),
+                port: port.parse().ok()?,
+                database: database.map(str::to_owned),
+                user: user.into(),
+                ssl_mode: SslMode::Prefer,
+                password: source,
+            }),
+        };
+        Some((config, password.to_owned()))
+    }
+
+    #[tokio::test]
+    async fn browses_a_mysql_server_and_asks_again_for_rejected_passwords() {
+        let Some((config, right)) = mysql_server(PasswordSource::Prompt, None) else {
+            eprintln!("skipped: QUERYMOON_TEST_MYSQL_URL / QUERYMOON_TEST_MARIADB_URL not set");
+            return;
+        };
+        let f = fixture();
+        let id = create(&f, "my", &config);
+        let seen = answering(
+            &f.connections,
+            vec![Some(("wrong", false)), Some((&right, false))],
+        );
+        let database = format!("qm_app_{}", std::process::id());
+        let session = f.connections.session("my").await.unwrap();
+        // First asked, then told it was wrong (error 1045).
+        assert_eq!(
+            requests(&seen),
+            [(false, false, false), (true, false, false)]
+        );
+        for sql in [
+            format!("drop database if exists {database}"),
+            format!("create database {database}"),
+            format!("create table {database}.t (id int primary key)"),
+        ] {
+            session.execute(&sql, 1).await.unwrap();
+        }
+        f.connections
+            .set_default_schema("my", Some(database.clone()))
+            .await
+            .unwrap();
+        // Connection -> SQL folder and databases (the default one marked).
+        let top = f.connections.children(&conn("my")).await.unwrap();
+        assert!(matches!(top[0], TreeNode::SqlFolder { .. }));
+        assert!(top.contains(&TreeNode::Schema {
+            connection_id: "my".into(),
+            name: database.clone(),
+            is_default: true,
+        }));
+        let tables = f
+            .connections
+            .children(&NodeRef::Group {
+                connection_id: "my".into(),
+                schema: database.clone(),
+                relation_kind: RelationKind::Table,
+            })
+            .await
+            .unwrap();
+        assert_eq!(tables.len(), 1);
+        // The default database applies to the open session at once.
+        assert!(session.execute("select id from t", 1).await.is_ok());
+        assert_eq!(kept(&f, &id, &config), Some(right.clone()));
+        session
+            .execute(&format!("drop database {database}"), 1)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -17,8 +17,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The full gate (what `just check` runs), with PostgreSQL integration tests and
-  # the coverage report.
+  # The full gate (what `just check` runs), with PostgreSQL, MySQL and MariaDB
+  # integration tests and the coverage report.
   linux:
     name: Check (Linux)
     runs-on: ubuntu-latest
@@ -37,8 +37,32 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: querymoon
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pquerymoon"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: querymoon
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
     env:
       QUERYMOON_TEST_POSTGRES_URL: postgres://postgres:querymoon@localhost:5432/postgres
+      QUERYMOON_TEST_MYSQL_URL: mysql://root:querymoon@127.0.0.1:3306
+      QUERYMOON_TEST_MARIADB_URL: mysql://root:querymoon@127.0.0.1:3307
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -58,7 +82,7 @@ jobs:
           cargo build --workspace --locked
 
   # Lint and tests without coverage (the gate is platform-independent). GitHub
-  # offers no service containers on macOS, so PostgreSQL tests skip here.
+  # offers no service containers on macOS, so database server tests skip here.
   macos:
     name: Check (macOS)
     runs-on: macos-latest

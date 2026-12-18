@@ -408,6 +408,28 @@ describe("ConnectionTree", () => {
     expect(a.onSetDefaultSchema).toHaveBeenCalledWith("pg", "public");
   });
 
+  it("offers the default database on MySQL databases", async () => {
+    const a = actions();
+    const fake = fakeTreeBackend([summary("my", { engine: "mysql" })], (ref) =>
+      Promise.resolve(
+        ref.kind === "connection"
+          ? [
+              { kind: "schema", connectionId: "my", name: "shop", isDefault: true },
+              { kind: "schema", connectionId: "my", name: "sales", isDefault: false },
+            ]
+          : [],
+      ),
+    );
+    render(<Harness backend={fake.backend} actions={a} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /my/ }));
+    fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /shop/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Clear default database" }));
+    expect(a.onSetDefaultSchema).toHaveBeenCalledWith("my", null);
+    fireEvent.contextMenu(screen.getByRole("treeitem", { name: /sales/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use as default database" }));
+    expect(a.onSetDefaultSchema).toHaveBeenCalledWith("my", "sales");
+  });
+
   it("offers no default schema on SQLite", async () => {
     const fake = fakeTreeBackend();
     render(<Harness backend={fake.backend} actions={actions()} />);

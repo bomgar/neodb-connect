@@ -34,7 +34,7 @@ before changing an area).
 | Project data | Central working directory (config `working_dir`, default `~/.local/share/querymoon`): connections as TOML, one subdirectory per connection, each with a `sql/` folder of SQL files bound to it |
 | Testing | Measured coverage, **≥ 70%** for Rust and frontend, enforced in CI |
 | Language server | App-only, runs inside the app process; Neovim's built-in LSP client connects to it over a local channel |
-| Databases (first) | PostgreSQL, SQLite. Others later behind a driver abstraction |
+| Databases | PostgreSQL, MySQL / MariaDB, SQLite, behind a driver abstraction |
 | Theming | Theme tokens derived from Neovim highlight groups, overridable by a user theme file |
 | Targets | macOS, Linux (Windows not a goal) |
 
@@ -104,7 +104,8 @@ crates/app/         # Tauri app crate (binary `querymoon`, lib `querymoon_lib`)
   src/export.rs     # export to a file: re-run on a separate session, stream pages
   src/result_settings.rs # copy format/header: [results] defaults + state.toml
 crates/db/          # querymoon-db: connection.toml schema, working-dir store, keychain secrets,
-                    #   drivers (PostgreSQL via tokio-postgres, SQLite via rusqlite),
+                    #   drivers (PostgreSQL via tokio-postgres, MySQL/MariaDB via mysql_async,
+                    #   SQLite via rusqlite),
                     #   statement splitter (split.rs), paged execution on a separate connection,
                     #   schema catalog (driver/catalog.rs), CSV/TSV/JSON Lines writers (export.rs)
 crates/lsp/         # querymoon-lsp: in-process language server (tower-lsp-server), document store,
@@ -212,6 +213,12 @@ Locally, e.g.:
 then `QUERYMOON_TEST_POSTGRES_URL=postgres://postgres:querymoon@127.0.0.1:54329/postgres just test`
 (host networking because rootless/bridged container networking fails on some
 machines; `scram` so wrong passwords are actually rejected).
+MySQL and MariaDB integration tests run against each server whose URL is set
+(CI sets both). Locally, e.g.:
+`docker run -d --rm --network host --name querymoon-test-mysql -e MYSQL_ROOT_PASSWORD=querymoon mysql:8.0 --port=33069 --bind-address=127.0.0.1 --mysqlx=OFF`
+and
+`docker run -d --rm --network host --name querymoon-test-mariadb -e MARIADB_ROOT_PASSWORD=querymoon mariadb:10.11 --port=33070 --bind-address=127.0.0.1`
+then `QUERYMOON_TEST_MYSQL_URL=mysql://root:querymoon@127.0.0.1:33069 QUERYMOON_TEST_MARIADB_URL=mysql://root:querymoon@127.0.0.1:33070 just test`.
 
 When driving a dev run from scripts, identify the app's processes by exact name or
 parent (`pgrep -x querymoon`, `pgrep -P <pid>`), never with `pgrep -f <pattern>`:

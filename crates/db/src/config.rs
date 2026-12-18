@@ -12,6 +12,9 @@ use toml_edit::{DocumentMut, InlineTable, Item, value};
 /// Default PostgreSQL port.
 pub const DEFAULT_PORT: u16 = 5432;
 
+/// Default MySQL / MariaDB port.
+pub const DEFAULT_MYSQL_PORT: u16 = 3306;
+
 /// A validated connection id: the connection's directory name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -70,7 +73,8 @@ impl From<ConnectionId> for String {
     }
 }
 
-/// TLS usage for PostgreSQL, with libpq's meaning (no certificate verification).
+/// TLS usage for PostgreSQL and MySQL, with libpq's meaning (no certificate
+/// verification).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SslMode {
@@ -120,6 +124,21 @@ pub struct PostgresConfig {
     pub default_schema: Option<String>,
 }
 
+/// A MySQL or MariaDB server. Its databases are the schema level: one
+/// connection sees every database the user may access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlConfig {
+    pub host: String,
+    pub port: u16,
+    /// The default database (`USE`) for unqualified names; optional. Set in the
+    /// connection dialog or from the tree ("Use as default database").
+    pub database: Option<String>,
+    pub user: String,
+    pub ssl_mode: SslMode,
+    pub password: PasswordSource,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteConfig {
@@ -132,6 +151,7 @@ pub struct SqliteConfig {
 #[serde(rename_all = "camelCase", tag = "engine")]
 pub enum Engine {
     Postgres(PostgresConfig),
+    Mysql(MysqlConfig),
     Sqlite(SqliteConfig),
 }
 
@@ -140,7 +160,27 @@ impl Engine {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Postgres(_) => "postgres",
+            Self::Mysql(_) => "mysql",
             Self::Sqlite(_) => "sqlite",
+        }
+    }
+
+    /// Where the password comes from; `None` for engines without one (SQLite).
+    #[must_use]
+    pub fn password(&self) -> Option<&PasswordSource> {
+        match self {
+            Self::Postgres(pg) => Some(&pg.password),
+            Self::Mysql(my) => Some(&my.password),
+            Self::Sqlite(_) => None,
+        }
+    }
+
+    /// Mutable [`password`](Self::password).
+    pub fn password_mut(&mut self) -> Option<&mut PasswordSource> {
+        match self {
+            Self::Postgres(pg) => Some(&mut pg.password),
+            Self::Mysql(my) => Some(&mut my.password),
+            Self::Sqlite(_) => None,
         }
     }
 }
@@ -176,6 +216,20 @@ struct RawPostgres {
     ssl_mode: Option<SslMode>,
     password: Option<RawPassword>,
     default_schema: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMysql {
+    #[allow(dead_code)] // Checked before; present so the key is allowed.
+    engine: String,
+    name: Option<String>,
+    host: Option<String>,
+    port: Option<u16>,
+    database: Option<String>,
+    user: Option<String>,
+    ssl_mode: Option<SslMode>,
+    password: Option<RawPassword>,
 }
 
 #[derive(Deserialize)]
@@ -233,9 +287,9 @@ fn describe_toml_error(text: &str, err: &toml::de::Error) -> String {
 pub fn parse(text: &str) -> Result<ConnectionConfig, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| describe_toml_error(text, &e))?;
     let engine = match table.get("engine") {
-        None => return Err("`engine` is required (\"postgres\" or \"sqlite\")".into()),
+        None => return Err(format!("`engine` is required ({ENGINES})")),
         Some(toml::Value::String(engine)) => engine.as_str(),
-        Some(_) => return Err("`engine` must be a string (\"postgres\" or \"sqlite\")".into()),
+        Some(_) => return Err(format!("`engine` must be a string ({ENGINES})")),
     };
     match engine {
         "postgres" => {
@@ -255,6 +309,20 @@ pub fn parse(text: &str) -> Result<ConnectionConfig, String> {
                 }),
             })
         }
+        "mysql" => {
+            let raw: RawMysql = toml::from_str(text).map_err(|e| describe_toml_error(text, &e))?;
+            Ok(ConnectionConfig {
+                name: non_empty(raw.name),
+                engine: Engine::Mysql(MysqlConfig {
+                    host: non_empty(raw.host).unwrap_or_else(|| "localhost".into()),
+                    port: raw.port.unwrap_or(DEFAULT_MYSQL_PORT),
+                    database: non_empty(raw.database),
+                    user: non_empty(raw.user).ok_or("`user` is required for mysql")?,
+                    ssl_mode: raw.ssl_mode.unwrap_or_default(),
+                    password: password(raw.password)?,
+                }),
+            })
+        }
         "sqlite" => {
             let raw: RawSqlite = toml::from_str(text).map_err(|e| describe_toml_error(text, &e))?;
             Ok(ConnectionConfig {
@@ -264,13 +332,22 @@ pub fn parse(text: &str) -> Result<ConnectionConfig, String> {
                 }),
             })
         }
-        other => Err(format!(
-            "unknown engine {other:?}; supported are \"postgres\" and \"sqlite\""
-        )),
+        other => Err(format!("unknown engine {other:?}; supported are {ENGINES}")),
     }
 }
 
-const POSTGRES_KEYS: [&str; 6] = ["host", "port", "database", "user", "ssl_mode", "password"];
+/// The engines `engine` may name, for error messages.
+const ENGINES: &str = "\"postgres\", \"mysql\" or \"sqlite\"";
+
+const SERVER_KEYS: [&str; 7] = [
+    "host",
+    "port",
+    "database",
+    "user",
+    "ssl_mode",
+    "password",
+    "default_schema",
+];
 const SQLITE_KEYS: [&str; 1] = ["path"];
 
 fn password_item(source: &PasswordSource) -> Item {
@@ -307,8 +384,24 @@ pub fn update_document(doc: &mut DocumentMut, config: &ConnectionConfig) {
             doc["ssl_mode"] = value(pg.ssl_mode.as_str());
             doc["password"] = password_item(&pg.password);
         }
+        Engine::Mysql(my) => {
+            for key in SQLITE_KEYS.iter().chain(&["default_schema"]) {
+                doc.remove(key);
+            }
+            doc["host"] = value(my.host.as_str());
+            doc["port"] = value(i64::from(my.port));
+            match &my.database {
+                Some(database) => doc["database"] = value(database.as_str()),
+                None => {
+                    doc.remove("database");
+                }
+            }
+            doc["user"] = value(my.user.as_str());
+            doc["ssl_mode"] = value(my.ssl_mode.as_str());
+            doc["password"] = password_item(&my.password);
+        }
         Engine::Sqlite(sqlite) => {
-            for key in POSTGRES_KEYS {
+            for key in SERVER_KEYS {
                 doc.remove(key);
             }
             doc["path"] = value(sqlite.path.as_str());
@@ -316,17 +409,24 @@ pub fn update_document(doc: &mut DocumentMut, config: &ConnectionConfig) {
     }
 }
 
-/// Sets or removes `default_schema` in existing file contents, keeping comments.
+/// Sets or removes the default schema in existing file contents, keeping
+/// comments: `default_schema` for PostgreSQL, `database` (the default database)
+/// for MySQL.
 ///
 /// # Errors
 ///
 /// `existing` is not valid TOML.
 pub fn set_default_schema(existing: &str, schema: Option<&str>) -> Result<String, String> {
     let mut doc = existing.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let key = if doc.get("engine").and_then(Item::as_str) == Some("mysql") {
+        "database"
+    } else {
+        "default_schema"
+    };
     match schema {
-        Some(schema) => doc["default_schema"] = value(schema),
+        Some(schema) => doc[key] = value(schema),
         None => {
-            doc.remove("default_schema");
+            doc.remove(key);
         }
     }
     Ok(doc.to_string())
@@ -392,8 +492,88 @@ mod tests {
     fn pg(text: &str) -> PostgresConfig {
         match parse(text).unwrap().engine {
             Engine::Postgres(pg) => pg,
-            Engine::Sqlite(_) => panic!("expected postgres"),
+            _ => panic!("expected postgres"),
         }
+    }
+
+    fn my(text: &str) -> MysqlConfig {
+        match parse(text).unwrap().engine {
+            Engine::Mysql(my) => my,
+            _ => panic!("expected mysql"),
+        }
+    }
+
+    #[test]
+    fn mysql_with_defaults_and_all_fields() {
+        assert_eq!(
+            my("engine = \"mysql\"\nuser = \"me\""),
+            MysqlConfig {
+                host: "localhost".into(),
+                port: DEFAULT_MYSQL_PORT,
+                database: None,
+                user: "me".into(),
+                ssl_mode: SslMode::Prefer,
+                password: PasswordSource::Keyring,
+            }
+        );
+        let full = my(
+            "engine = \"mysql\"\nhost = \"db\"\nport = 3307\ndatabase = \"shop\"\n\
+                       user = \"me\"\nssl_mode = \"require\"\npassword = \"prompt\"",
+        );
+        assert_eq!(full.database.as_deref(), Some("shop"));
+        assert_eq!(full.port, 3307);
+        assert_eq!(full.ssl_mode, SslMode::Require);
+        assert_eq!(full.password, PasswordSource::Prompt);
+        let err = parse("engine = \"mysql\"").unwrap_err();
+        assert!(err.contains("`user` is required for mysql"), "{err}");
+        let err = parse("engine = \"mysql\"\nuser = \"u\"\ndefault_schema = \"x\"").unwrap_err();
+        assert!(err.contains("default_schema"), "{err}");
+        // An empty database means none.
+        let blank = my("engine = \"mysql\"\nuser = \"u\"\ndatabase = \" \"");
+        assert_eq!(blank.database, None);
+    }
+
+    #[test]
+    fn mysql_round_trips_and_its_default_is_the_database() {
+        let text = "# shop\nengine = \"mysql\"\nuser = \"u\"\npassword = { env = \"P\" }\n";
+        let config = parse(text).unwrap();
+        assert_eq!(parse(&to_toml(&config)).unwrap(), config);
+        let set = set_default_schema(text, Some("sales")).unwrap();
+        assert!(set.starts_with("# shop\n"), "{set}");
+        assert_eq!(my(&set).database.as_deref(), Some("sales"));
+        assert!(!set.contains("default_schema"), "{set}");
+        let cleared = set_default_schema(&set, None).unwrap();
+        assert_eq!(my(&cleared).database, None);
+        // The dialog removes a cleared database, and keys of other engines.
+        let mut config = parse(&set).unwrap();
+        if let Engine::Mysql(my) = &mut config.engine {
+            my.database = None;
+        }
+        let saved = update_toml(
+            "path = \"x\"\ndefault_schema = \"s\"\ndatabase = \"d\"\n",
+            &config,
+        );
+        assert!(!saved.contains("database"), "{saved}");
+        assert!(!saved.contains("path"), "{saved}");
+        assert!(!saved.contains("default_schema"), "{saved}");
+        assert_eq!(config.engine.name(), "mysql");
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["engine"]["engine"], "mysql");
+        assert_eq!(json["engine"]["database"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn password_sources_of_engines() {
+        let mut config = parse("engine = \"mysql\"\nuser = \"u\"\npassword = \"none\"").unwrap();
+        assert_eq!(config.engine.password(), Some(&PasswordSource::None));
+        *config.engine.password_mut().unwrap() = PasswordSource::Prompt;
+        assert_eq!(config.engine.password(), Some(&PasswordSource::Prompt));
+        let mut pg = parse("engine = \"postgres\"\nuser = \"u\"").unwrap();
+        assert_eq!(pg.engine.password(), Some(&PasswordSource::Keyring));
+        assert!(pg.engine.password_mut().is_some());
+        let mut lite = parse("engine = \"sqlite\"\npath = \"a\"").unwrap();
+        assert_eq!(lite.engine.password(), None);
+        assert!(lite.engine.password_mut().is_none());
     }
 
     #[test]

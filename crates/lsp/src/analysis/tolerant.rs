@@ -165,7 +165,7 @@ struct Statement {
 impl Statement {
     fn new(text: &str, offset: usize, dialect: Dialect) -> Self {
         let (base, sql) = statement_at(text, offset, dialect);
-        let mut tokens = tokenize(sql, dialect == Dialect::Sqlite);
+        let mut tokens = tokenize(sql, dialect);
         for t in &mut tokens {
             t.range = t.range.start + base..t.range.end + base;
         }

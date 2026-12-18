@@ -1,13 +1,15 @@
 //! A forgiving SQL tokenizer: never fails, unterminated strings and comments run to
 //! the end. Comments and whitespace are dropped.
 
+use querymoon_db::split::Dialect;
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// A bare word: keyword or identifier.
     Word,
-    /// A quoted identifier (`"x"`, and in SQLite `` `x` `` / `[x]`).
+    /// A quoted identifier (`"x"`; in SQLite also `` `x` `` / `[x]`; in MySQL
+    /// only `` `x` ``).
     Quoted,
     /// A string or number literal, or a parameter.
     Literal,
@@ -46,9 +48,55 @@ fn ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Tokenizes `sql`. `brackets_quote`: `[x]` and backticks are identifiers (SQLite).
+/// The end (char index) and name of a quoted identifier opening at `i`;
+/// doubled quotes escape, except in `[...]`.
+fn quoted_name(chars: &[(usize, char)], i: usize) -> (usize, String) {
+    let close = if chars[i].1 == '[' { ']' } else { chars[i].1 };
+    let mut j = i + 1;
+    let mut name = String::new();
+    while j < chars.len() {
+        if chars[j].1 == close {
+            if close != ']' && chars.get(j + 1).map(|p| p.1) == Some(close) {
+                name.push(close);
+                j += 2;
+                continue;
+            }
+            return (j + 1, name);
+        }
+        name.push(chars[j].1);
+        j += 1;
+    }
+    (j, name)
+}
+
+/// The end (char index) of a string opening at `i`: doubled quotes escape, and
+/// with `backslash` (MySQL) a backslash escapes the next character.
+fn string_end(chars: &[(usize, char)], i: usize, backslash: bool) -> usize {
+    let quote = chars[i].1;
+    let mut j = i + 1;
+    while j < chars.len() {
+        if backslash && chars[j].1 == '\\' {
+            j += 2;
+        } else if chars[j].1 == quote {
+            if chars.get(j + 1).map(|p| p.1) != Some(quote) {
+                return j + 1;
+            }
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
+    chars.len()
+}
+
+/// Tokenizes `sql` with the quoting and comment rules of `dialect`: SQLite
+/// quotes names with `[x]` and backticks too; MySQL quotes them with backticks
+/// only, `"..."` is a string there, strings take backslash escapes, and `#`
+/// starts a comment.
 #[must_use]
-pub fn tokenize(sql: &str, brackets_quote: bool) -> Vec<Token> {
+pub fn tokenize(sql: &str, dialect: Dialect) -> Vec<Token> {
+    let mysql = dialect == Dialect::Mysql;
+    let brackets_quote = dialect == Dialect::Sqlite;
     let mut tokens = Vec::new();
     let chars: Vec<(usize, char)> = sql.char_indices().collect();
     let end_of = |i: usize| chars.get(i).map_or(sql.len(), |&(at, _)| at);
@@ -65,7 +113,11 @@ pub fn tokenize(sql: &str, brackets_quote: bool) -> Vec<Token> {
         };
         if c.is_whitespace() {
             i += 1;
-        } else if c == '-' && next == Some('-') {
+        } else if (c == '-'
+            && next == Some('-')
+            && (!mysql || chars.get(i + 2).is_none_or(|p| p.1.is_whitespace())))
+            || (mysql && c == '#')
+        {
             while i < chars.len() && chars[i].1 != '\n' {
                 i += 1;
             }
@@ -77,38 +129,15 @@ pub fn tokenize(sql: &str, brackets_quote: bool) -> Vec<Token> {
                 i += 1;
             }
             i = (i + 2).min(chars.len());
-        } else if c == '"' || (brackets_quote && (c == '`' || c == '[')) {
-            let close = if c == '[' { ']' } else { c };
-            let mut j = i + 1;
-            let mut name = String::new();
-            while j < chars.len() {
-                if chars[j].1 == close {
-                    if close != ']' && chars.get(j + 1).map(|p| p.1) == Some(close) {
-                        name.push(close);
-                        j += 2;
-                        continue;
-                    }
-                    j += 1;
-                    break;
-                }
-                name.push(chars[j].1);
-                j += 1;
-            }
+        } else if (c == '"' && !mysql)
+            || (c == '`' && dialect != Dialect::Postgres)
+            || (brackets_quote && c == '[')
+        {
+            let (j, name) = quoted_name(&chars, i);
             push(&mut tokens, Kind::Quoted, j, name);
             i = j;
-        } else if c == '\'' {
-            let mut j = i + 1;
-            while j < chars.len() {
-                if chars[j].1 == '\'' {
-                    if chars.get(j + 1).map(|p| p.1) == Some('\'') {
-                        j += 2;
-                        continue;
-                    }
-                    j += 1;
-                    break;
-                }
-                j += 1;
-            }
+        } else if c == '\'' || c == '"' {
+            let j = string_end(&chars, i, mysql);
             push(
                 &mut tokens,
                 Kind::Literal,
@@ -156,7 +185,7 @@ mod tests {
     use super::*;
 
     fn kinds(sql: &str) -> Vec<(Kind, String)> {
-        tokenize(sql, true)
+        tokenize(sql, Dialect::Sqlite)
             .into_iter()
             .map(|t| (t.kind, t.text))
             .collect()
@@ -184,7 +213,7 @@ mod tests {
 
     #[test]
     fn records_byte_ranges_and_tolerates_unterminated_input() {
-        let tokens = tokenize("ä.b 'open", false);
+        let tokens = tokenize("ä.b 'open", Dialect::Postgres);
         assert_eq!(tokens[0].range, 0..2);
         assert_eq!(tokens[1].kind, Kind::Dot);
         assert_eq!(tokens[2].range, 3..4);
@@ -196,9 +225,43 @@ mod tests {
         );
         assert_eq!(kinds("/* open"), []);
         // Brackets are not quotes in PostgreSQL.
-        assert_eq!(tokenize("[a]", false)[0].kind, Kind::Symbol);
-        assert!(tokenize("x", false)[0].is("X"));
-        assert!(tokenize("\"x\"", false)[0].is_name());
-        assert!(!tokenize("\"select\"", false)[0].is("select"));
+        assert_eq!(tokenize("[a]", Dialect::Postgres)[0].kind, Kind::Symbol);
+        assert!(tokenize("x", Dialect::Postgres)[0].is("X"));
+        assert!(tokenize("\"x\"", Dialect::Postgres)[0].is_name());
+        assert!(!tokenize("\"select\"", Dialect::Postgres)[0].is("select"));
+    }
+
+    #[test]
+    fn mysql_quotes_comments_and_escapes() {
+        let tokens: Vec<(Kind, String)> = tokenize(
+            "select `a``b`, \"it\\\"s\", 'x\\'y', 1--1 # note\n-- dash\n[c]",
+            Dialect::Mysql,
+        )
+        .into_iter()
+        .map(|t| (t.kind, t.text))
+        .collect();
+        assert_eq!(
+            tokens,
+            [
+                (Kind::Word, "select".into()),
+                (Kind::Quoted, "a`b".into()),
+                (Kind::Comma, ",".into()),
+                (Kind::Literal, "\"it\\\"s\"".into()),
+                (Kind::Comma, ",".into()),
+                (Kind::Literal, "'x\\'y'".into()),
+                (Kind::Comma, ",".into()),
+                (Kind::Literal, "1".into()),
+                (Kind::Symbol, "-".into()),
+                (Kind::Symbol, "-".into()),
+                (Kind::Literal, "1".into()),
+                (Kind::Symbol, "[".into()),
+                (Kind::Word, "c".into()),
+                (Kind::Symbol, "]".into()),
+            ]
+        );
+        // A trailing backslash does not run past the end.
+        assert_eq!(tokenize("'a\\", Dialect::Mysql)[0].range, 0..3);
+        // Backticks are no quotes in PostgreSQL.
+        assert_eq!(tokenize("`a`", Dialect::Postgres)[0].kind, Kind::Symbol);
     }
 }

@@ -5,9 +5,11 @@ import {
   formFromDetails,
   idError,
   passwordChange,
+  takesPassword,
   testPassword,
   toConfig,
   validate,
+  withEngine,
 } from "./form";
 
 const pg = (patch: Partial<ConnectionForm> = {}): ConnectionForm => ({
@@ -38,6 +40,45 @@ describe("connection form", () => {
     expect(validate({ ...emptyForm(), id: "f", engine: "sqlite", path: "" })).toEqual({
       path: "required",
     });
+  });
+
+  it("builds MySQL configs with an optional default database", () => {
+    const my = pg({ engine: "mysql", port: "3306" });
+    expect(toConfig(my)).toEqual({
+      name: null,
+      engine: {
+        engine: "mysql",
+        host: "localhost",
+        port: 3306,
+        database: null,
+        user: "me",
+        sslMode: "prefer",
+        password: { kind: "keyring" },
+      },
+    });
+    expect(toConfig({ ...my, database: " shop " }).engine).toMatchObject({ database: "shop" });
+    const details = {
+      id: "my",
+      hasStoredPassword: false,
+      config: { name: null, engine: toConfig(my).engine },
+    };
+    expect(formFromDetails(details)).toMatchObject({ engine: "mysql", database: "", port: "3306" });
+    expect(takesPassword(my)).toBe(true);
+    expect(passwordChange({ ...my, password: "pw" }, false)).toEqual({
+      action: "set",
+      value: "pw",
+    });
+    expect(passwordChange({ ...my, passwordKind: "prompt", password: "pw" }, false)).toEqual({
+      action: "remember",
+      value: "pw",
+    });
+  });
+
+  it("switches default ports with the engine", () => {
+    expect(withEngine(pg(), "mysql")).toMatchObject({ engine: "mysql", port: "3306" });
+    expect(withEngine(pg({ engine: "mysql", port: "3306" }), "postgres").port).toBe("5432");
+    expect(withEngine(pg({ port: "6000" }), "mysql").port).toBe("6000");
+    expect(withEngine(pg(), "sqlite")).toMatchObject({ engine: "sqlite", port: "5432" });
   });
 
   it("builds configs", () => {

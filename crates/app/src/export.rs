@@ -61,6 +61,7 @@ fn partial(path: &Path) -> PathBuf {
 fn read_only_guard(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::Postgres => "set default_transaction_read_only = on",
+        Dialect::Mysql => "set session transaction read only",
         Dialect::Sqlite => "pragma query_only = on",
     }
 }

@@ -10,6 +10,8 @@ rust-version.workspace = true
 [dependencies]
 futures-util = "0.3.34"
 keyring-core = "1.1.0"
+# minimal-rust: pure-Rust compression (no system zlib); TLS like the PostgreSQL driver.
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
 native-tls = "0.2.18"
 postgres-native-tls = "0.5.3"
 rusqlite = { version = "0.44.0", features = ["bundled", "column_decltype"] }

@@ -223,6 +223,7 @@ impl Sessions for Connections {
             .map_err(|e| format!("connection {id}: {e}"))?;
         Ok(match config.engine {
             Engine::Postgres(_) => Dialect::Postgres,
+            Engine::Mysql(_) => Dialect::Mysql,
             Engine::Sqlite(_) => Dialect::Sqlite,
         })
     }

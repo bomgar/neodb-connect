@@ -11,12 +11,15 @@ import {
 import { describeError } from "../errorForwarding";
 import {
   type ConnectionForm,
+  type Engine,
   emptyForm,
   formFromDetails,
+  isServer,
   passwordChange,
   testPassword,
   toConfig,
   validate,
+  withEngine,
 } from "./form";
 import { Modal } from "./Modal";
 
@@ -174,7 +177,8 @@ export function ConnectionDialog({
       .finally(() => setSaving(false));
   };
 
-  const postgres = form.engine === "postgres";
+  const server = isServer(form);
+  const mysql = form.engine === "mysql";
   return (
     <Modal title={title} onClose={onClose}>
       <form className="form" onSubmit={submit} noValidate>
@@ -189,13 +193,17 @@ export function ConnectionDialog({
         <Field label="Engine">
           <select
             value={form.engine}
-            onChange={(e) => update({ engine: e.target.value as ConnectionForm["engine"] })}
+            onChange={(e) => {
+              setForm(withEngine(form, e.target.value as Engine));
+              setTest({ state: "idle" });
+            }}
           >
             <option value="postgres">PostgreSQL</option>
+            <option value="mysql">MySQL / MariaDB</option>
             <option value="sqlite">SQLite</option>
           </select>
         </Field>
-        {postgres ? (
+        {server ? (
           <>
             <div className="form-row">
               <Field label="Host" error={shown.host}>
@@ -206,10 +214,10 @@ export function ConnectionDialog({
               </Field>
             </div>
             <div className="form-row">
-              <Field label="Database">
+              <Field label={mysql ? "Default database" : "Database"}>
                 <input
                   {...text("database")}
-                  placeholder={form.user || "same as user"}
+                  placeholder={mysql ? "optional" : form.user || "same as user"}
                   spellCheck={false}
                 />
               </Field>
@@ -274,7 +282,11 @@ export function ConnectionDialog({
             )}
             {form.passwordKind === "env" && (
               <Field label="Environment variable" error={shown.envVar}>
-                <input {...text("envVar")} placeholder="PGPASSWORD" spellCheck={false} />
+                <input
+                  {...text("envVar")}
+                  placeholder={mysql ? "MYSQL_PWD" : "PGPASSWORD"}
+                  spellCheck={false}
+                />
               </Field>
             )}
           </>

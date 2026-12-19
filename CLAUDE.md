@@ -161,6 +161,11 @@ not on the allowlist in `about.toml`. Extending the allowlist is a reviewed chan
   first; record the agreed scope in the issue. Reference the issue in commits
   (`Closes #N` when done). New ideas or follow-ups that come up go into new issues,
   not into docs.
+- **Every issue goes through a reviewed PR.** When working on an issue, open a PR for
+  it. Then spawn a fresh subagent to review it: give it the PR number and none of
+  your own conclusions, so its review is unbiased. It posts its findings as inline
+  PR comments. Check each comment against the code. Fix the ones that are correct.
+  Reply to the ones that are wrong, explaining why, and reject them.
 - **Decision records:** a significant decision (architecture, product behaviour,
   dependencies, data formats, user-visible conventions) gets a record in
   `docs/decisions/` in the same change: copy `template.md` to the next number, add

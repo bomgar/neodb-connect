@@ -104,12 +104,19 @@ separate session.
 
 The tree loads children lazily, one level per expand (`Connections::children`):
 connection → (PostgreSQL: databases →) schemas (MySQL: its databases, ADR 0030) → Tables/Views groups →
-relations → Columns / Indexes folders → columns or indexes. Relation nodes carry `indexable` (tables and
+relations → Columns / Indexes / Constraints folders → columns, indexes or constraints. Relation nodes carry `indexable` (tables and
 PostgreSQL materialized views), which decides whether an Indexes folder exists
-without another query. Indexes come from `pg_index` (key columns via
+without another query, and their kind: only tables have a Constraints folder. Indexes come from `pg_index` (key columns via
 `pg_get_indexdef`, constraint-backed via `pg_constraint.conindid`), MySQL's
 `information_schema.statistics` (constraint-backed via `table_constraints`) and
-SQLite's `index_list` / `index_xinfo` pragmas. "Reveal in tree" (go to definition) expands
+SQLite's `index_list` / `index_xinfo` pragmas. Constraints (primary key, foreign
+keys, unique, check, PostgreSQL exclusion; NOT NULL stays on the columns) come
+from `pg_constraint` (`pg_get_constraintdef` for checks and exclusions), MySQL's
+`table_constraints` / `key_column_usage` / `referential_constraints` /
+`check_constraints`, and SQLite's `table_info` / `foreign_key_list` /
+`index_list` pragmas; SQLite reports no constraint names and no checks, so its
+checks (and their `CONSTRAINT` names) are found by a small tokenizer over the
+table's `CREATE TABLE` SQL. Columns carry `foreign_key` from the same sources. "Reveal in tree" (go to definition) expands
 down to the relation and selects it; its folders stay closed.
 
 **Switching the database** (PostgreSQL, ADR 0029): `Connections` keeps a switched

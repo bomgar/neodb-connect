@@ -50,10 +50,12 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL, MySQL / MariaD
   (`connections/<id>/connection.toml`); passwords in the OS keychain, an
   environment variable, or asked for when connecting and kept until the app quits
   (a rejected password is asked for again).
-- Tree: connection → (PostgreSQL: databases →) schemas (MySQL: databases) → tables/views → Columns / Indexes folders, next to
+- Tree: connection → (PostgreSQL: databases →) schemas (MySQL: databases) → tables/views → Columns / Indexes / Constraints folders, next to
   the connection's SQL files. Indexes show their columns or expressions and
-  markers (primary key, unique, method, partial `WHERE`); views have only Columns
-  (PostgreSQL materialized views also Indexes). Changes on disk appear immediately.
+  markers (primary key, unique, method, partial `WHERE`); constraints (primary
+  key, foreign keys with target and actions, unique, check, exclusion) their
+  columns, target or condition; columns mark primary and foreign keys. Views
+  have only Columns (PostgreSQL materialized views also Indexes). Changes on disk appear immediately.
 - Open SQL files from the tree; the tree follows the active buffer; new SQL files
   per connection.
 - Default schema per PostgreSQL connection, default database per MySQL connection,

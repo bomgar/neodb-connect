@@ -1,4 +1,12 @@
-import type { ConnectionSummary, IndexInfo, NodeRef, TreeNode } from "../backend";
+import type {
+  ConnectionSummary,
+  ConstraintInfo,
+  ConstraintKind,
+  FolderKind,
+  IndexInfo,
+  NodeRef,
+  TreeNode,
+} from "../backend";
 
 /** What a row shows: a connection or one of its descendants. */
 export type RowItem =
@@ -48,6 +56,8 @@ export function childKey(parentKey: string, node: TreeNode, index: number): stri
       return `${parentKey}/col:${node.name}`;
     case "index":
       return `${parentKey}/i:${node.name}`;
+    case "constraint":
+      return `${parentKey}/k:${node.constraintKind}:${node.name ?? index}`;
     case "message":
       return `${parentKey}/m:${index}`;
   }
@@ -78,6 +88,7 @@ export function refOf(node: TreeNode): NodeRef | null {
         connectionId: node.connectionId,
         schema: node.schema,
         relation: node.name,
+        relationKind: node.relationKind,
         indexable: node.indexable,
       };
     case "folder":
@@ -91,6 +102,7 @@ export function refOf(node: TreeNode): NodeRef | null {
     case "sqlFile":
     case "column":
     case "index":
+    case "constraint":
     case "message":
       return null;
   }
@@ -103,7 +115,7 @@ export function labelOf(node: TreeNode): string {
     case "group":
       return node.relationKind === "table" ? "Tables" : "Views";
     case "folder":
-      return node.folder === "columns" ? "Columns" : "Indexes";
+      return FOLDER_LABELS[node.folder];
     case "message":
       return node.text;
     case "sqlFile":
@@ -113,8 +125,24 @@ export function labelOf(node: TreeNode): string {
     case "column":
     case "index":
       return node.name;
+    case "constraint":
+      return node.name ?? CONSTRAINT_WORDS[node.constraintKind];
   }
 }
+
+const FOLDER_LABELS: Record<FolderKind, string> = {
+  columns: "Columns",
+  indexes: "Indexes",
+  constraints: "Constraints",
+};
+
+const CONSTRAINT_WORDS: Record<ConstraintKind, string> = {
+  primaryKey: "primary key",
+  foreignKey: "foreign key",
+  unique: "unique",
+  check: "check",
+  exclusion: "exclude",
+};
 
 export function detailOf(node: TreeNode): string | null {
   switch (node.kind) {
@@ -122,7 +150,7 @@ export function detailOf(node: TreeNode): string | null {
     case "group":
       return String(node.count);
     case "column":
-      return `${node.dataType}${node.nullable ? "" : " not null"}`;
+      return `${node.dataType}${node.nullable ? "" : " not null"}${node.foreignKey ? " · foreign key" : ""}`;
     case "database":
       return node.active ? "active" : null;
     case "schema":
@@ -130,6 +158,8 @@ export function detailOf(node: TreeNode): string | null {
 
     case "index":
       return indexDetail(node);
+    case "constraint":
+      return constraintDetail(node);
     default:
       return null;
   }
@@ -150,6 +180,45 @@ export function indexDetail(index: IndexInfo): string {
     parts.push(index.predicate === null ? "partial" : `where ${index.predicate}`);
   }
   return parts.filter((part) => part !== "").join(" · ");
+}
+
+/**
+ * A constraint's columns, target or condition, e.g. `a, b · unique`,
+ * `customer_id → shop.customers(id) · on delete cascade`, `check (price > 0)`.
+ * The kind is named only when the label is the constraint's name (otherwise
+ * the label is the kind); a foreign key's arrow speaks for itself.
+ */
+export function constraintDetail(constraint: ConstraintInfo): string {
+  const named = constraint.name !== null;
+  const word = CONSTRAINT_WORDS[constraint.constraintKind];
+  const columns = constraint.columns.join(", ");
+  switch (constraint.constraintKind) {
+    case "primaryKey":
+    case "unique":
+      return named ? `${columns} · ${word}` : columns;
+    case "foreignKey": {
+      const target = constraint.references;
+      if (target === null) {
+        return columns;
+      }
+      const table = target.schema === null ? target.table : `${target.schema}.${target.table}`;
+      const parts = [
+        `${columns} → ${table}${target.columns.length > 0 ? `(${target.columns.join(", ")})` : ""}`,
+      ];
+      if (target.onDelete !== null) {
+        parts.push(`on delete ${target.onDelete}`);
+      }
+      if (target.onUpdate !== null) {
+        parts.push(`on update ${target.onUpdate}`);
+      }
+      return parts.join(" · ");
+    }
+    case "check":
+    case "exclusion": {
+      const definition = constraint.definition ?? "";
+      return named ? `${word} ${definition}` : definition;
+    }
+  }
 }
 
 /** Is `key` the given ancestor or one of its descendants? */

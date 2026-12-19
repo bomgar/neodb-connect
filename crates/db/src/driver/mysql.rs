@@ -3,7 +3,10 @@
 
 use super::my_exec::MyExec;
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
-use super::{Column, ConnectError, DbError, Index, Relation, RelationKind, TransactionState};
+use super::{
+    Column, ConnectError, Constraint, ConstraintKind, DbError, ForeignKeyTarget, Index, Relation,
+    RelationKind, TransactionState, referential_action,
+};
 use crate::config::{MysqlConfig, SslMode};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, SslOpts, Value};
@@ -541,9 +544,13 @@ impl MySession {
     pub async fn columns(&self, schema: &str, relation: &str) -> Result<Vec<Column>, DbError> {
         Ok(self
             .rows(&format!(
-                "select column_name, column_type, is_nullable = 'YES', column_key = 'PRI' \
-                 from information_schema.columns \
-                 where table_schema = {} and table_name = {} order by ordinal_position",
+                "select c.column_name, c.column_type, c.is_nullable = 'YES', c.column_key = 'PRI', \
+                 exists (select 1 from information_schema.key_column_usage k \
+                         where k.table_schema = c.table_schema and k.table_name = c.table_name \
+                           and k.column_name = c.column_name \
+                           and k.referenced_table_name is not null) \
+                 from information_schema.columns c \
+                 where c.table_schema = {} and c.table_name = {} order by c.ordinal_position",
                 literal(schema),
                 literal(relation)
             ))
@@ -557,9 +564,56 @@ impl MySession {
                     data_type: next(),
                     nullable: next() == "1",
                     primary_key: next() == "1",
+                    foreign_key: next() == "1",
                 }
             })
             .collect())
+    }
+
+    pub async fn constraints(
+        &self,
+        schema: &str,
+        relation: &str,
+    ) -> Result<Vec<Constraint>, DbError> {
+        // MySQL's check names are unique per database, MariaDB's per table.
+        let check_table = if self.mariadb {
+            "and cc.table_name = tc.table_name"
+        } else {
+            ""
+        };
+        let rows = self
+            .rows(&format!(
+                "select tc.constraint_name, tc.constraint_type, k.column_name, \
+                 nullif(k.referenced_table_schema, tc.table_schema), k.referenced_table_name, \
+                 k.referenced_column_name, rc.delete_rule, rc.update_rule, cc.check_clause \
+                 from information_schema.table_constraints tc \
+                 left join information_schema.key_column_usage k \
+                   on k.constraint_schema = tc.constraint_schema \
+                  and k.table_name = tc.table_name and k.constraint_name = tc.constraint_name \
+                 left join information_schema.referential_constraints rc \
+                   on tc.constraint_type = 'FOREIGN KEY' \
+                  and rc.constraint_schema = tc.constraint_schema \
+                  and rc.table_name = tc.table_name and rc.constraint_name = tc.constraint_name \
+                 left join information_schema.check_constraints cc \
+                   on tc.constraint_type = 'CHECK' \
+                  and cc.constraint_schema = tc.constraint_schema \
+                  and cc.constraint_name = tc.constraint_name {check_table} \
+                 where tc.table_schema = {} and tc.table_name = {} \
+                 order by tc.constraint_name, tc.constraint_type, k.ordinal_position",
+                literal(schema),
+                literal(relation)
+            ))
+            .await?;
+        let mut constraints = constraints_from_rows(rows);
+        if self.mariadb {
+            // MariaDB prints the condition without the parentheses MySQL adds.
+            for c in &mut constraints {
+                if let Some(definition) = c.definition.as_mut() {
+                    *definition = format!("({definition})");
+                }
+            }
+        }
+        Ok(constraints)
     }
 
     pub async fn indexes(&self, schema: &str, relation: &str) -> Result<Vec<Index>, DbError> {
@@ -994,10 +1048,151 @@ const BUILT_IN_FUNCTIONS: &[&str] = &[
     "yearweek",
 ];
 
+/// A referential action; `RESTRICT` is the same as the default `NO ACTION` in
+/// `InnoDB` (and MariaDB reports it for foreign keys without one).
+fn action(rule: &str) -> Option<String> {
+    referential_action(rule).filter(|a| a != "restrict")
+}
+
+/// Constraints from one row per (constraint, column): name, type, column,
+/// referenced schema (null when the same), table and column, delete and update
+/// rule, check clause.
+fn constraints_from_rows(rows: Vec<Vec<Option<String>>>) -> Vec<Constraint> {
+    let mut constraints: Vec<Constraint> = Vec::new();
+    for row in rows {
+        let mut r = row.into_iter();
+        let mut next = || r.next().flatten();
+        let name = next().unwrap_or_default();
+        let kind = match next().as_deref() {
+            Some("PRIMARY KEY") => ConstraintKind::PrimaryKey,
+            Some("FOREIGN KEY") => ConstraintKind::ForeignKey,
+            Some("UNIQUE") => ConstraintKind::Unique,
+            Some("CHECK") => ConstraintKind::Check,
+            _ => continue,
+        };
+        let column = next();
+        let referenced_schema = next();
+        let referenced_table = next();
+        let referenced_column = next();
+        let on_delete = next();
+        let on_update = next();
+        let check = next();
+        let constraint = match constraints.last_mut() {
+            Some(c) if c.kind == kind && c.name.as_deref() == Some(name.as_str()) => c,
+            _ => {
+                constraints.push(Constraint {
+                    name: Some(name),
+                    kind,
+                    columns: Vec::new(),
+                    references: referenced_table.map(|table| ForeignKeyTarget {
+                        schema: referenced_schema,
+                        table,
+                        columns: Vec::new(),
+                        on_delete: on_delete.as_deref().and_then(action),
+                        on_update: on_update.as_deref().and_then(action),
+                    }),
+                    definition: check,
+                });
+                constraints.last_mut().expect("just pushed")
+            }
+        };
+        if let Some(column) = column {
+            constraint.columns.push(column);
+        }
+        if let (Some(target), Some(column)) = (constraint.references.as_mut(), referenced_column) {
+            target.columns.push(column);
+        }
+    }
+    constraints
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::PasswordSource;
+
+    fn row(cells: &[Option<&str>]) -> Vec<Option<String>> {
+        cells.iter().map(|c| c.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn groups_constraint_rows() {
+        let none = None;
+        let rows = vec![
+            row(&[
+                Some("PRIMARY"),
+                Some("PRIMARY KEY"),
+                Some("a"),
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+            ]),
+            row(&[
+                Some("PRIMARY"),
+                Some("PRIMARY KEY"),
+                Some("b"),
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+            ]),
+            row(&[
+                Some("fk"),
+                Some("FOREIGN KEY"),
+                Some("x"),
+                Some("other"),
+                Some("t"),
+                Some("id"),
+                Some("CASCADE"),
+                Some("RESTRICT"),
+                none,
+            ]),
+            row(&[
+                Some("price"),
+                Some("CHECK"),
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+                Some("(`price` > 0)"),
+            ]),
+            row(&[
+                Some("odd"),
+                Some("SOMETHING"),
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+            ]),
+        ];
+        let constraints = constraints_from_rows(rows);
+        assert_eq!(constraints.len(), 3);
+        assert_eq!(constraints[0].kind, ConstraintKind::PrimaryKey);
+        assert_eq!(constraints[0].columns, ["a", "b"]);
+        assert_eq!(
+            constraints[1].references,
+            Some(ForeignKeyTarget {
+                schema: Some("other".into()),
+                table: "t".into(),
+                columns: vec!["id".into()],
+                on_delete: Some("cascade".into()),
+                on_update: None,
+            })
+        );
+        assert_eq!(constraints[1].columns, ["x"]);
+        assert_eq!(constraints[2].definition.as_deref(), Some("(`price` > 0)"));
+        assert_eq!(constraints[2].columns, Vec::<String>::new());
+    }
 
     fn config() -> MysqlConfig {
         MysqlConfig {

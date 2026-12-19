@@ -6,9 +6,9 @@
 
 use querymoon_db::config::{MysqlConfig, PasswordSource, SslMode};
 use querymoon_db::driver::{
-    CellValues, Column, ColumnKind, ConnectTarget, Index, MAX_CELL_CHARS, MAX_MODIFYING_ROWS,
-    Outcome, Page, Relation, RelationKind, ResultColumn, Session, Severity, TransactionState,
-    test_connection,
+    CellValues, Column, ColumnKind, ConnectTarget, Constraint, ConstraintKind, ForeignKeyTarget,
+    Index, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, Outcome, Page, Relation, RelationKind, ResultColumn,
+    Session, Severity, TransactionState, test_connection,
 };
 use querymoon_db::split::Dialect;
 use std::time::{Duration, Instant};
@@ -178,19 +178,22 @@ async fn reads_metadata() {
                     name: "id".into(),
                     data_type: bigint.into(),
                     nullable: false,
-                    primary_key: true
+                    primary_key: true,
+                    foreign_key: false,
                 },
                 Column {
                     name: "name".into(),
                     data_type: "varchar(50)".into(),
                     nullable: false,
-                    primary_key: false
+                    primary_key: false,
+                    foreign_key: false,
                 },
                 Column {
                     name: "note".into(),
                     data_type: "text".into(),
                     nullable: true,
-                    primary_key: false
+                    primary_key: false,
+                    foreign_key: false,
                 },
             ]
         );
@@ -252,6 +255,103 @@ async fn reads_indexes() {
         ]);
         assert_eq!(session.indexes(&db, "users").await.unwrap(), expected);
         assert_eq!(session.indexes(&db, "active").await.unwrap(), vec![]);
+        server.drop_database(session, &db).await;
+    }
+}
+
+#[tokio::test]
+async fn reads_constraints() {
+    for server in servers() {
+        let (session, db) = server.with_database("qm_con").await;
+        let other = format!("{db}_other");
+        for sql in [
+            format!("drop database if exists {other}"),
+            format!("create database {other}"),
+            format!("create table {other}.customers (id int primary key)"),
+            "create table products (region int, sku varchar(20), primary key (region, sku))".into(),
+            format!(
+                "create table orders (id int primary key, customer_id int not null, \
+                 region int, sku varchar(20), price int, code varchar(10), \
+                 constraint orders_code_key unique (code), \
+                 constraint orders_price_check check (price > 0), \
+                 constraint orders_customer foreign key (customer_id) \
+                   references {other}.customers (id) on delete cascade, \
+                 constraint orders_product foreign key (region, sku) \
+                   references products (region, sku) on update set null)"
+            ),
+            "create view v as select 1 as x".into(),
+        ] {
+            session.execute(&sql, 10).await.unwrap();
+        }
+        let foreign: Vec<_> = session
+            .columns(&db, "orders")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.foreign_key)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(foreign, ["customer_id", "region", "sku"]);
+        let strings = |v: &[&str]| v.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        let constraint = |name: &str, kind, columns: &[&str]| Constraint {
+            name: Some(name.into()),
+            kind,
+            columns: strings(columns),
+            references: None,
+            definition: None,
+        };
+        let constraints = session.constraints(&db, "orders").await.unwrap();
+        let check = constraints
+            .iter()
+            .find(|c| c.kind == ConstraintKind::Check)
+            .and_then(|c| c.definition.clone())
+            .unwrap_or_default();
+        assert!(check.contains("`price` > 0"), "{check}");
+        assert_eq!(
+            constraints,
+            vec![
+                constraint("PRIMARY", ConstraintKind::PrimaryKey, &["id"]),
+                Constraint {
+                    references: Some(ForeignKeyTarget {
+                        schema: Some(other.clone()),
+                        table: "customers".into(),
+                        columns: strings(&["id"]),
+                        on_delete: Some("cascade".into()),
+                        on_update: None,
+                    }),
+                    ..constraint(
+                        "orders_customer",
+                        ConstraintKind::ForeignKey,
+                        &["customer_id"]
+                    )
+                },
+                Constraint {
+                    references: Some(ForeignKeyTarget {
+                        schema: None,
+                        table: "products".into(),
+                        columns: strings(&["region", "sku"]),
+                        on_delete: None,
+                        on_update: Some("set null".into()),
+                    }),
+                    ..constraint(
+                        "orders_product",
+                        ConstraintKind::ForeignKey,
+                        &["region", "sku"]
+                    )
+                },
+                constraint("orders_code_key", ConstraintKind::Unique, &["code"]),
+                Constraint {
+                    definition: Some(check),
+                    ..constraint("orders_price_check", ConstraintKind::Check, &[])
+                },
+            ]
+        );
+        assert_eq!(session.constraints(&db, "v").await.unwrap(), vec![]);
+        session.execute("drop table orders", 1).await.unwrap();
+        session
+            .execute(&format!("drop database {other}"), 1)
+            .await
+            .unwrap();
         server.drop_database(session, &db).await;
     }
 }

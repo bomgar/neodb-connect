@@ -116,6 +116,8 @@ pub struct Column {
     pub data_type: String,
     pub nullable: bool,
     pub primary_key: bool,
+    /// Part of a foreign key.
+    pub foreign_key: bool,
 }
 
 /// An index of a table (or materialized view).
@@ -138,6 +140,56 @@ pub struct Index {
     pub partial: bool,
     /// The `WHERE` condition of a partial index, when the engine reports it.
     pub predicate: Option<String>,
+}
+
+/// Kind of a table constraint, in the order the tree lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConstraintKind {
+    PrimaryKey,
+    ForeignKey,
+    Unique,
+    Check,
+    /// PostgreSQL `EXCLUDE`.
+    Exclusion,
+}
+
+/// A constraint of a table (NOT NULL is not one here: columns show it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Constraint {
+    /// `None` where the engine does not report one (SQLite, except named checks).
+    pub name: Option<String>,
+    /// Not `kind`: that is the tag of the tree node carrying it.
+    #[serde(rename = "constraintKind")]
+    pub kind: ConstraintKind,
+    /// Constrained columns in key order; empty for checks.
+    pub columns: Vec<String>,
+    /// What a foreign key references.
+    pub references: Option<ForeignKeyTarget>,
+    /// Check: the parenthesized condition; exclusion: `USING <method> (...)`.
+    /// As the engine prints it.
+    pub definition: Option<String>,
+}
+
+/// The referenced side of a foreign key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignKeyTarget {
+    /// `None` when it is the constrained table's own schema.
+    pub schema: Option<String>,
+    pub table: String,
+    /// Referenced columns; empty when implicit (SQLite: the primary key).
+    pub columns: Vec<String>,
+    /// Referential actions in lower case; `None` for the default (no action).
+    pub on_delete: Option<String>,
+    pub on_update: Option<String>,
+}
+
+/// A referential action as shown: lower case, `None` for the default.
+pub(crate) fn referential_action(action: &str) -> Option<String> {
+    let action = action.trim().to_ascii_lowercase();
+    (!action.is_empty() && action != "no action").then_some(action)
 }
 
 /// Whether a session's execution connection is inside a transaction, as the
@@ -269,6 +321,26 @@ impl Session {
             Self::Mysql(s) => s.indexes(schema, relation).await,
             Self::Sqlite(s) => s.indexes(schema, relation).await,
         }
+    }
+
+    /// Constraints of a table: by kind (primary key, foreign keys, unique,
+    /// checks, exclusions), then by name.
+    ///
+    /// # Errors
+    ///
+    /// The query failed.
+    pub async fn constraints(
+        &self,
+        schema: &str,
+        relation: &str,
+    ) -> Result<Vec<Constraint>, DbError> {
+        let mut constraints = match self {
+            Self::Postgres(s) => s.constraints(schema, relation).await,
+            Self::Mysql(s) => s.constraints(schema, relation).await,
+            Self::Sqlite(s) => s.constraints(schema, relation).await,
+        }?;
+        constraints.sort_by_key(|c| c.kind);
+        Ok(constraints)
     }
 
     /// The table columns that result columns come from, by name (on the
@@ -627,10 +699,12 @@ mod tests {
             data_type: "integer".into(),
             nullable: false,
             primary_key: true,
+            foreign_key: false,
         };
         let json = serde_json::to_value(&column).unwrap();
         assert_eq!(json["dataType"], "integer");
         assert_eq!(json["primaryKey"], true);
+        assert_eq!(json["foreignKey"], false);
         let relation = Relation {
             name: "v".into(),
             kind: RelationKind::View,
@@ -650,5 +724,29 @@ mod tests {
             predicate: None,
         };
         assert_eq!(serde_json::to_value(&index).unwrap()["primaryKey"], false);
+        let constraint = Constraint {
+            name: None,
+            kind: ConstraintKind::ForeignKey,
+            columns: vec!["a".into()],
+            references: Some(ForeignKeyTarget {
+                schema: None,
+                table: "t".into(),
+                columns: vec![],
+                on_delete: Some("cascade".into()),
+                on_update: None,
+            }),
+            definition: None,
+        };
+        let json = serde_json::to_value(&constraint).unwrap();
+        assert_eq!(json["constraintKind"], "foreignKey");
+        assert_eq!(json["references"]["onDelete"], "cascade");
+    }
+
+    #[test]
+    fn referential_actions_hide_the_default() {
+        assert_eq!(referential_action("NO ACTION"), None);
+        assert_eq!(referential_action(""), None);
+        assert_eq!(referential_action("CASCADE"), Some("cascade".into()));
+        assert_eq!(referential_action("SET NULL"), Some("set null".into()));
     }
 }

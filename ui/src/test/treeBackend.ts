@@ -45,13 +45,56 @@ export function defaultChildren(ref: NodeRef): TreeNode[] {
         ...(ref.indexable
           ? [{ kind: "folder" as const, ...folder, folder: "indexes" as const }]
           : []),
+        ...(ref.relationKind === "table"
+          ? [{ kind: "folder" as const, ...folder, folder: "constraints" as const }]
+          : []),
       ];
     }
     case "folder":
+      if (ref.folder === "constraints") {
+        return [
+          {
+            kind: "constraint",
+            name: "users_pkey",
+            constraintKind: "primaryKey",
+            columns: ["id"],
+            references: null,
+            definition: null,
+          },
+          {
+            kind: "constraint",
+            name: "users_team_fkey",
+            constraintKind: "foreignKey",
+            columns: ["team_id"],
+            references: {
+              schema: null,
+              table: "teams",
+              columns: ["id"],
+              onDelete: "cascade",
+              onUpdate: null,
+            },
+            definition: null,
+          },
+        ];
+      }
       return ref.folder === "columns"
         ? [
-            { kind: "column", name: "id", dataType: "integer", nullable: false, primaryKey: true },
-            { kind: "column", name: "name", dataType: "text", nullable: true, primaryKey: false },
+            {
+              kind: "column",
+              name: "id",
+              dataType: "integer",
+              nullable: false,
+              primaryKey: true,
+              foreignKey: false,
+            },
+            {
+              kind: "column",
+              name: "name",
+              dataType: "text",
+              nullable: true,
+              primaryKey: false,
+              foreignKey: false,
+            },
           ]
         : [
             {

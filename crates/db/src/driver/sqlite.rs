@@ -2,7 +2,10 @@
 
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
 use super::sqlite_exec::SqliteExec;
-use super::{Column, DbError, Index, Relation, RelationKind, TransactionState};
+use super::{
+    Column, Constraint, ConstraintKind, DbError, ForeignKeyTarget, Index, Relation, RelationKind,
+    TransactionState, referential_action,
+};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -248,7 +251,9 @@ impl SqliteSession {
             quote_ident(schema),
             quote_ident(relation)
         );
+        let fk_sql = foreign_key_list_sql(schema, relation);
         self.with_conn(move |c| {
+            let foreign = foreign_keys(c, &fk_sql)?;
             let mut stmt = c.prepare(&sql)?;
             stmt.query_map([], |r| {
                 let data_type: String = r.get(2)?;
@@ -261,9 +266,103 @@ impl SqliteSession {
                     },
                     nullable: r.get::<_, i64>(3)? == 0,
                     primary_key: r.get::<_, i64>(5)? > 0,
+                    foreign_key: false,
                 })
             })?
+            .map(|column| {
+                column.map(|mut column| {
+                    column.foreign_key = foreign
+                        .iter()
+                        .any(|fk| fk.from.iter().any(|f| f.eq_ignore_ascii_case(&column.name)));
+                    column
+                })
+            })
             .collect()
+        })
+        .await
+    }
+
+    /// Primary key and unique constraints come from `table_info` and
+    /// `index_list`, foreign keys from `foreign_key_list`: SQLite reports no
+    /// names for them. Checks (with their names) are parsed from the table's SQL.
+    pub async fn constraints(
+        &self,
+        schema: &str,
+        relation: &str,
+    ) -> Result<Vec<Constraint>, DbError> {
+        let quoted_schema = quote_ident(schema);
+        let table_info = format!(
+            "pragma {quoted_schema}.table_info({})",
+            quote_ident(relation)
+        );
+        let index_list = format!(
+            "pragma {quoted_schema}.index_list({})",
+            quote_ident(relation)
+        );
+        let fk_sql = foreign_key_list_sql(schema, relation);
+        let table_sql = format!(
+            "select sql from {quoted_schema}.sqlite_schema where type = 'table' and name = ?1"
+        );
+        let relation = relation.to_owned();
+        self.with_conn(move |c| {
+            let mut constraints = Vec::new();
+            // Primary key columns, ordered by their position in the key.
+            let mut key = c
+                .prepare(&table_info)?
+                .query_map([], |r| Ok((r.get::<_, i64>(5)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            key.retain(|(position, _)| *position > 0);
+            key.sort_by_key(|(position, _)| *position);
+            if !key.is_empty() {
+                constraints.push(unnamed(
+                    ConstraintKind::PrimaryKey,
+                    key.into_iter().map(|(_, name)| name).collect(),
+                ));
+            }
+            for fk in foreign_keys(c, &fk_sql)? {
+                constraints.push(Constraint {
+                    references: Some(ForeignKeyTarget {
+                        schema: None,
+                        table: fk.table,
+                        columns: fk.to,
+                        on_delete: referential_action(&fk.on_delete),
+                        on_update: referential_action(&fk.on_update),
+                    }),
+                    ..unnamed(ConstraintKind::ForeignKey, fk.from)
+                });
+            }
+            // UNIQUE constraints are the automatic indexes with origin `u`.
+            let unique = c
+                .prepare(&index_list)?
+                .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(3)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut unique: Vec<String> = unique
+                .into_iter()
+                .filter(|(_, origin)| origin == "u")
+                .map(|(name, _)| name)
+                .collect();
+            unique.sort();
+            for index in unique {
+                let info = format!("pragma {quoted_schema}.index_info({})", quote_ident(&index));
+                let columns = c
+                    .prepare(&info)?
+                    .query_map([], |r| r.get::<_, Option<String>>(2))?
+                    .map(|name| name.map(Option::unwrap_or_default))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                constraints.push(unnamed(ConstraintKind::Unique, columns));
+            }
+            let sql: Option<String> = c
+                .query_row(&table_sql, [&relation], |r| r.get(0))
+                .ok()
+                .flatten();
+            for (name, definition) in sql.as_deref().map_or_else(Vec::new, check_constraints) {
+                constraints.push(Constraint {
+                    name,
+                    definition: Some(definition),
+                    ..unnamed(ConstraintKind::Check, Vec::new())
+                });
+            }
+            Ok(constraints)
         })
         .await
     }
@@ -396,6 +495,207 @@ impl SqliteSession {
     }
 }
 
+fn unnamed(kind: ConstraintKind, columns: Vec<String>) -> Constraint {
+    Constraint {
+        name: None,
+        kind,
+        columns,
+        references: None,
+        definition: None,
+    }
+}
+
+/// A foreign key from `pragma foreign_key_list`.
+struct ForeignKey {
+    from: Vec<String>,
+    table: String,
+    /// Empty when it references the primary key implicitly.
+    to: Vec<String>,
+    on_update: String,
+    on_delete: String,
+}
+
+fn foreign_key_list_sql(schema: &str, relation: &str) -> String {
+    format!(
+        "pragma {}.foreign_key_list({})",
+        quote_ident(schema),
+        quote_ident(relation)
+    )
+}
+
+/// The foreign keys of a table in declaration order.
+fn foreign_keys(c: &Connection, sql: &str) -> rusqlite::Result<Vec<ForeignKey>> {
+    // id, seq, table, from, to, on_update, on_delete, match
+    let mut rows = c
+        .prepare(sql)?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // SQLite numbers the last declared foreign key 0.
+    rows.sort_by_key(|row| (std::cmp::Reverse(row.0), row.1));
+    let mut keys: Vec<(i64, ForeignKey)> = Vec::new();
+    for (id, _, table, from, to, on_update, on_delete) in rows {
+        if keys.last().is_none_or(|(last, _)| *last != id) {
+            keys.push((
+                id,
+                ForeignKey {
+                    from: Vec::new(),
+                    table,
+                    to: Vec::new(),
+                    on_update,
+                    on_delete,
+                },
+            ));
+        }
+        let (_, key) = keys.last_mut().expect("just pushed");
+        key.from.push(from);
+        key.to.extend(to);
+    }
+    Ok(keys.into_iter().map(|(_, key)| key).collect())
+}
+
+/// A token of a `CREATE TABLE` statement: its byte span, and for an identifier
+/// or keyword its name and whether it was quoted.
+#[derive(Debug)]
+enum Token {
+    Word { name: String, quoted: bool },
+    Open(usize),
+    Close(usize),
+    Other,
+}
+
+/// Tokens of SQL as far as finding `CHECK (...)` needs: words, quoted
+/// identifiers, parentheses; strings and comments are skipped over.
+fn tokens(sql: &str) -> Vec<Token> {
+    let bytes = sql.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    // The end of a quoted run starting at `i` with closing byte `close`,
+    // where a doubled closing byte is an escape.
+    let quoted_end = |i: usize, close: u8| {
+        let mut j = i + 1;
+        while j < bytes.len() {
+            if bytes[j] == close {
+                if close != b']' && bytes.get(j + 1) == Some(&close) {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j += 1;
+        }
+        bytes.len()
+    };
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'(' => {
+                tokens.push(Token::Open(i));
+                i += 1;
+            }
+            b')' => {
+                tokens.push(Token::Close(i));
+                i += 1;
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i = sql[i..].find('\n').map_or(bytes.len(), |n| i + n + 1);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = sql[i + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |n| i + 2 + n + 2);
+            }
+            b'\'' => {
+                i = quoted_end(i, b'\'');
+                tokens.push(Token::Other);
+            }
+            b'"' | b'`' | b'[' => {
+                let close = if b == b'[' { b']' } else { b };
+                let end = quoted_end(i, close);
+                let inner = &sql[i + 1..end.saturating_sub(1).max(i + 1)];
+                let doubled = char::from(close).to_string().repeat(2);
+                tokens.push(Token::Word {
+                    name: inner.replace(&doubled, &doubled[..1]),
+                    quoted: true,
+                });
+                i = end;
+            }
+            _ if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 => {
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] >= 0x80)
+                {
+                    i += 1;
+                }
+                tokens.push(Token::Word {
+                    name: sql[start..i].to_owned(),
+                    quoted: false,
+                });
+            }
+            _ if b.is_ascii_whitespace() => i += 1,
+            _ => {
+                tokens.push(Token::Other);
+                i += 1;
+            }
+        }
+    }
+    tokens
+}
+
+/// The `CHECK` constraints of a `CREATE TABLE` statement, column or table
+/// level: the name of a `CONSTRAINT <name> CHECK` and the parenthesized
+/// condition as written.
+fn check_constraints(sql: &str) -> Vec<(Option<String>, String)> {
+    let keyword = |token: &Token, word: &str| matches!(token, Token::Word { name, quoted: false } if name.eq_ignore_ascii_case(word));
+    let tokens = tokens(sql);
+    let mut checks = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let Some(Token::Open(start)) = tokens.get(i + 1) else {
+            continue;
+        };
+        if !keyword(token, "check") {
+            continue;
+        }
+        let mut depth = 0usize;
+        let end = tokens[i + 1..].iter().find_map(|t| match t {
+            Token::Open(_) => {
+                depth += 1;
+                None
+            }
+            Token::Close(at) => {
+                depth -= 1;
+                (depth == 0).then_some(*at)
+            }
+            _ => None,
+        });
+        let Some(end) = end else {
+            continue;
+        };
+        let name = match (
+            i.checked_sub(2).map(|j| &tokens[j]),
+            i.checked_sub(1).map(|j| &tokens[j]),
+        ) {
+            (Some(constraint), Some(Token::Word { name, .. }))
+                if keyword(constraint, "constraint") =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        };
+        checks.push((name, sql[*start..=end].to_owned()));
+    }
+    checks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,7 +709,16 @@ mod tests {
              create table \"odd \"\"name\" (x int);
              create view active_users as select id, name from users;
              create table tags (a text, b text, primary key (a, b), unique (b)) without rowid;
-             create index tags_lower on tags (lower(a), b desc) where a is not null;",
+             create index tags_lower on tags (lower(a), b desc) where a is not null;
+             create table orders (
+               id integer primary key,
+               user_id int references users on delete cascade,
+               tag_a text, tag_b text,
+               qty int check (qty > 0), -- a check (in a comment) is not one
+               note text default 'check (no)',
+               constraint \"pair ok\" check (tag_a <> tag_b or (tag_a is null)),
+               foreign key (tag_a, tag_b) references tags (a, b) on update set null
+             );",
         )
         .unwrap();
         path
@@ -450,6 +759,11 @@ mod tests {
                     indexable: true,
                 },
                 Relation {
+                    name: "orders".into(),
+                    kind: RelationKind::Table,
+                    indexable: true,
+                },
+                Relation {
                     name: "tags".into(),
                     kind: RelationKind::Table,
                     indexable: true,
@@ -461,27 +775,19 @@ mod tests {
                 },
             ]
         );
+        let column = |name: &str, data_type: &str, nullable, primary_key| Column {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable,
+            primary_key,
+            foreign_key: false,
+        };
         assert_eq!(
             session.columns("main", "users").await.unwrap(),
             vec![
-                Column {
-                    name: "id".into(),
-                    data_type: "integer".into(),
-                    nullable: true,
-                    primary_key: true
-                },
-                Column {
-                    name: "name".into(),
-                    data_type: "text".into(),
-                    nullable: false,
-                    primary_key: false
-                },
-                Column {
-                    name: "note".into(),
-                    data_type: "any".into(),
-                    nullable: true,
-                    primary_key: false
-                },
+                column("id", "integer", true, true),
+                column("name", "text", false, false),
+                column("note", "any", true, false),
             ]
         );
         assert_eq!(
@@ -521,6 +827,101 @@ mod tests {
             vec![]
         );
         session.close().await;
+    }
+
+    #[tokio::test]
+    async fn reads_constraints() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample_db(dir.path());
+        let session = Session::connect(&ConnectTarget::Sqlite { path })
+            .await
+            .unwrap();
+        let foreign: Vec<_> = session
+            .columns("main", "orders")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.foreign_key)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(foreign, ["user_id", "tag_a", "tag_b"]);
+        let target = |table: &str, columns: &[&str]| ForeignKeyTarget {
+            schema: None,
+            table: table.into(),
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            on_delete: None,
+            on_update: None,
+        };
+        let strings = |v: &[&str]| v.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            session.constraints("main", "orders").await.unwrap(),
+            vec![
+                unnamed(ConstraintKind::PrimaryKey, strings(&["id"])),
+                Constraint {
+                    references: Some(ForeignKeyTarget {
+                        on_delete: Some("cascade".into()),
+                        ..target("users", &[])
+                    }),
+                    ..unnamed(ConstraintKind::ForeignKey, strings(&["user_id"]))
+                },
+                Constraint {
+                    references: Some(ForeignKeyTarget {
+                        on_update: Some("set null".into()),
+                        ..target("tags", &["a", "b"])
+                    }),
+                    ..unnamed(ConstraintKind::ForeignKey, strings(&["tag_a", "tag_b"]))
+                },
+                Constraint {
+                    definition: Some("(qty > 0)".into()),
+                    ..unnamed(ConstraintKind::Check, vec![])
+                },
+                Constraint {
+                    name: Some("pair ok".into()),
+                    definition: Some("(tag_a <> tag_b or (tag_a is null))".into()),
+                    ..unnamed(ConstraintKind::Check, vec![])
+                },
+            ]
+        );
+        session.close().await;
+    }
+
+    #[tokio::test]
+    async fn reads_composite_and_unique_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample_db(dir.path());
+        let session = Session::connect(&ConnectTarget::Sqlite { path })
+            .await
+            .unwrap();
+        assert_eq!(
+            session.constraints("main", "tags").await.unwrap(),
+            vec![
+                unnamed(ConstraintKind::PrimaryKey, vec!["a".into(), "b".into()]),
+                unnamed(ConstraintKind::Unique, vec!["b".into()]),
+            ]
+        );
+        assert_eq!(
+            session.constraints("main", "active_users").await.unwrap(),
+            vec![]
+        );
+        session.close().await;
+    }
+
+    #[test]
+    fn finds_check_constraints() {
+        assert_eq!(
+            check_constraints(
+                "create table t (a int check(a>0), [b] text constraint `b ``x` check (b <> ')'), \
+                 \"check\" int, /* check (c) */ constraint [n] check ((a + 1) * 2 > 0))"
+            ),
+            vec![
+                (None, "(a>0)".to_owned()),
+                (Some("b `x".to_owned()), "(b <> ')')".to_owned()),
+                (Some("n".to_owned()), "((a + 1) * 2 > 0)".to_owned()),
+            ]
+        );
+        // Unbalanced or without a condition: ignored.
+        assert_eq!(check_constraints("create table t (a check (a > 0"), vec![]);
+        assert_eq!(check_constraints("create table t (a int check)"), vec![]);
     }
 
     #[tokio::test]

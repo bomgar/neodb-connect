@@ -3,7 +3,7 @@
 
 use crate::passwords::{NO_PASSWORD, PasswordRequest, Passwords, Purpose};
 use querymoon_db::config::{ConnectionConfig, ConnectionId, Engine, PasswordSource};
-use querymoon_db::driver::{ConnectTarget, Index, RelationKind, Session};
+use querymoon_db::driver::{ConnectTarget, Constraint, Index, RelationKind, Session};
 use querymoon_db::secrets::{self, SecretStore};
 use querymoon_db::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,8 @@ pub enum NodeRef {
         connection_id: String,
         schema: String,
         relation: String,
+        /// Tables get a Constraints folder (from [`TreeNode::Relation`]).
+        relation_kind: RelationKind,
         /// Whether to offer an Indexes folder (from [`TreeNode::Relation`]).
         #[serde(default)]
         indexable: bool,
@@ -86,6 +88,7 @@ pub enum NodeRef {
 pub enum FolderKind {
     Columns,
     Indexes,
+    Constraints,
 }
 
 /// A child node in the tree.
@@ -134,7 +137,7 @@ pub enum TreeNode {
         /// Tables and materialized views: shows an Indexes folder.
         indexable: bool,
     },
-    /// Columns or Indexes of a relation, loaded when expanded.
+    /// Columns, Indexes or Constraints of a relation, loaded when expanded.
     #[serde(rename_all = "camelCase")]
     Folder {
         connection_id: String,
@@ -148,8 +151,10 @@ pub enum TreeNode {
         data_type: String,
         nullable: bool,
         primary_key: bool,
+        foreign_key: bool,
     },
     Index(Index),
+    Constraint(Constraint),
     /// Informational leaf, e.g. "no tables" or a connection error.
     Message {
         text: String,
@@ -898,8 +903,9 @@ impl Connections {
                 connection_id: id,
                 schema: s,
                 relation: r,
+                relation_kind,
                 indexable,
-            } => Ok(relation_folders(id, s, r, *indexable)),
+            } => Ok(relation_folders(id, s, r, *relation_kind, *indexable)),
             NodeRef::Folder {
                 connection_id: id,
                 schema: s,
@@ -1164,21 +1170,24 @@ fn same_server(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
     }
 }
 
-/// The folders under a relation: Columns, and Indexes if it can have any.
+/// The folders under a relation: Columns, Indexes if it can have any, and
+/// Constraints for tables.
 fn relation_folders(
     connection_id: &str,
     schema: &str,
     relation: &str,
+    relation_kind: RelationKind,
     indexable: bool,
 ) -> Vec<TreeNode> {
-    let folders: &[FolderKind] = if indexable {
-        &[FolderKind::Columns, FolderKind::Indexes]
-    } else {
-        &[FolderKind::Columns]
-    };
+    let folders = [
+        Some(FolderKind::Columns),
+        indexable.then_some(FolderKind::Indexes),
+        (relation_kind == RelationKind::Table).then_some(FolderKind::Constraints),
+    ];
     folders
-        .iter()
-        .map(|&folder| TreeNode::Folder {
+        .into_iter()
+        .flatten()
+        .map(|folder| TreeNode::Folder {
             connection_id: connection_id.to_owned(),
             schema: schema.to_owned(),
             relation: relation.to_owned(),
@@ -1187,7 +1196,7 @@ fn relation_folders(
         .collect()
 }
 
-/// The columns or indexes of a relation.
+/// The columns, indexes or constraints of a relation.
 async fn folder_children(
     session: &Session,
     schema: &str,
@@ -1204,6 +1213,7 @@ async fn folder_children(
                     data_type: c.data_type,
                     nullable: c.nullable,
                     primary_key: c.primary_key,
+                    foreign_key: c.foreign_key,
                 })
                 .collect())
         }
@@ -1213,6 +1223,17 @@ async fn folder_children(
                 vec![message("no indexes")]
             } else {
                 indexes.into_iter().map(TreeNode::Index).collect()
+            })
+        }
+        FolderKind::Constraints => {
+            let constraints = session
+                .constraints(schema, relation)
+                .await
+                .map_err(|e| e.0)?;
+            Ok(if constraints.is_empty() {
+                vec![message("no constraints")]
+            } else {
+                constraints.into_iter().map(TreeNode::Constraint).collect()
             })
         }
     }
@@ -1235,6 +1256,7 @@ pub fn uses_keychain(config: &ConnectionConfig) -> bool {
 mod tests {
     use super::*;
     use querymoon_db::config::{MysqlConfig, PostgresConfig, SqliteConfig, SslMode};
+    use querymoon_db::driver::ConstraintKind;
     use querymoon_db::secrets::MemorySecrets;
 
     struct Fixture {
@@ -1550,7 +1572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relations_have_column_and_index_folders() {
+    async fn relations_have_column_index_and_constraint_folders() {
         let f = fixture();
         add_sqlite(&f, "local");
         let tables = f
@@ -1576,25 +1598,27 @@ mod tests {
             relation: relation.into(),
             folder,
         };
-        let relation = |relation: &str, indexable| NodeRef::Relation {
+        let relation = |relation: &str, relation_kind, indexable| NodeRef::Relation {
             connection_id: "local".into(),
             schema: "main".into(),
             relation: relation.into(),
+            relation_kind,
             indexable,
         };
         assert_eq!(
             f.connections
-                .children(&relation("users", true))
+                .children(&relation("users", RelationKind::Table, true))
                 .await
                 .unwrap(),
             vec![
                 folder("users", FolderKind::Columns),
-                folder("users", FolderKind::Indexes)
+                folder("users", FolderKind::Indexes),
+                folder("users", FolderKind::Constraints)
             ]
         );
         assert_eq!(
             f.connections
-                .children(&relation("names", false))
+                .children(&relation("names", RelationKind::View, false))
                 .await
                 .unwrap(),
             vec![folder("names", FolderKind::Columns)]
@@ -1634,8 +1658,75 @@ mod tests {
                 name: "id".into(),
                 data_type: "integer".into(),
                 nullable: true,
-                primary_key: true
+                primary_key: true,
+                foreign_key: false,
             }
+        );
+
+        let constraints = f
+            .connections
+            .children(&folder_ref("users", FolderKind::Constraints))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&constraints[..], [TreeNode::Constraint(c)] if c.kind == ConstraintKind::PrimaryKey && c.columns == ["id"]),
+            "{constraints:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn foreign_keys_show_on_columns_and_as_constraints() {
+        let f = fixture();
+        add_sqlite(&f, "local");
+        let path = f
+            .connections
+            .store
+            .dir(&ConnectionId::new("local").unwrap())
+            .join("db.sqlite");
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch("create table posts (id integer, author int references users (id));")
+            .unwrap();
+        let folder_ref = |folder| NodeRef::Folder {
+            connection_id: "local".into(),
+            schema: "main".into(),
+            relation: "posts".into(),
+            folder,
+        };
+        let columns = f
+            .connections
+            .children(&folder_ref(FolderKind::Columns))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&columns[..], [
+                TreeNode::Column { foreign_key: false, .. },
+                TreeNode::Column { foreign_key: true, name, .. },
+            ] if name == "author"),
+            "{columns:?}"
+        );
+        let constraints = f
+            .connections
+            .children(&folder_ref(FolderKind::Constraints))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&constraints[..], [TreeNode::Constraint(c)]
+                if c.kind == ConstraintKind::ForeignKey
+                    && c.references.as_ref().is_some_and(|r| r.table == "users")),
+            "{constraints:?}"
+        );
+        assert_eq!(
+            f.connections
+                .children(&NodeRef::Folder {
+                    connection_id: "local".into(),
+                    schema: "main".into(),
+                    relation: "names".into(),
+                    folder: FolderKind::Constraints,
+                })
+                .await
+                .unwrap(),
+            vec![message("no constraints")]
         );
     }
 
@@ -1989,12 +2080,13 @@ mod tests {
             }
         );
         let node: NodeRef = serde_json::from_str(
-            r#"{"kind":"relation","connectionId":"a","schema":"s","relation":"t"}"#,
+            r#"{"kind":"relation","connectionId":"a","schema":"s","relation":"t","relationKind":"table"}"#,
         )
         .unwrap();
         assert!(matches!(
             node,
             NodeRef::Relation {
+                relation_kind: RelationKind::Table,
                 indexable: false,
                 ..
             }
@@ -2024,6 +2116,16 @@ mod tests {
         assert_eq!(json["kind"], "index");
         assert_eq!(json["primaryKey"], false);
         assert_eq!(json["method"], "gin");
+        let json = serde_json::to_value(TreeNode::Constraint(Constraint {
+            name: Some("c".into()),
+            kind: ConstraintKind::Check,
+            columns: vec![],
+            references: None,
+            definition: Some("(x > 0)".into()),
+        }))
+        .unwrap();
+        assert_eq!(json["kind"], "constraint");
+        assert_eq!(json["constraintKind"], "check");
         let json = serde_json::to_value(TreeNode::SqlFolder {
             connection_id: "a".into(),
             count: 2,

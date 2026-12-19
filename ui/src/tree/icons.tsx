@@ -1,3 +1,4 @@
+import type { ConstraintKind } from "../backend";
 import type { RowItem } from "./model";
 
 const PATHS: Record<string, string> = {
@@ -11,7 +12,18 @@ const PATHS: Record<string, string> = {
   column: "M5 2h6v12H5z",
   index: "M3 3h10M3 6.5h7M3 10h4M12 6v7m-2-2 2 2 2-2",
   key: "M6 9a3 3 0 1 1 2.8-4H14v2h-1.5v2H11V7H8.8A3 3 0 0 1 6 9z",
+  link: "M7 9.5a2.5 2.5 0 0 0 3.5 0l2.5-2.5a2.5 2.5 0 0 0-3.5-3.5L8.5 4.5M9 6.5a2.5 2.5 0 0 0-3.5 0L3 9a2.5 2.5 0 0 0 3.5 3.5l1-1",
+  unique: "M3 3h10v10H3zM7 6l1.5-1v6",
+  check: "M3 3h10v10H3zM5.5 8l2 2 3-4",
   info: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 7v4M8 5v.5",
+};
+
+const CONSTRAINT_ICONS: Record<ConstraintKind, string> = {
+  primaryKey: "key",
+  foreignKey: "link",
+  unique: "unique",
+  check: "check",
+  exclusion: "unique",
 };
 
 function iconName(item: RowItem): string {
@@ -35,9 +47,12 @@ function iconName(item: RowItem): string {
     case "folder":
       return "folder";
     case "column":
-      return node.primaryKey ? "key" : "column";
+      // A column in both keys shows the key; its detail names the foreign key.
+      return node.primaryKey ? "key" : node.foreignKey ? "link" : "column";
     case "index":
       return node.primaryKey ? "key" : "index";
+    case "constraint":
+      return CONSTRAINT_ICONS[node.constraintKind];
     case "message":
       return "info";
   }

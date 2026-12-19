@@ -800,6 +800,39 @@ describe("ResultsPane", () => {
       await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(texts()).toEqual(["1", "a", "2", "b"]);
       expect(screen.getByText("Editable")).toBeInTheDocument();
+      expect(fake.aborts).toEqual([]);
+      // Cancel also works while the changes are shown in the editor (and drops them there).
+      fireEvent.keyDown(grid, { key: "l" });
+      fireEvent.keyDown(grid, { key: "x" });
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(screen.getByText("Review the changes in the editor")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(fake.aborts).toEqual([{ runId: 1, index: 0 }]);
+      expect(texts()).toEqual(["1", "a", "2", "b"]);
+      expect(screen.getByText("Editable")).toBeInTheDocument();
+    });
+
+    it("leaves an emptied NULL cell NULL", async () => {
+      const { fake, grid } = await editable();
+      fake.push(
+        rows(0, [
+          ["1", "a"],
+          ["2", null],
+        ]),
+      );
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "$" });
+      fireEvent.keyDown(grid, { key: "i" });
+      expect(screen.getByRole("textbox")).toHaveValue("");
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      expect(screen.queryByText(/changed cell/)).not.toBeInTheDocument();
+      expect(screen.getByText("NULL")).not.toHaveClass("cell--edited");
+      // Typing something is a change.
+      fireEvent.keyDown(grid, { key: "i" });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "c" } });
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      expect(screen.getByText("1 changed cell")).toBeInTheDocument();
     });
 
     it("edits on double-click and from the context menu; key cells only open the row", async () => {

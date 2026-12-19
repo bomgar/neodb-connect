@@ -2432,6 +2432,32 @@ mod tests {
             f.execution.apply_edits(first.id).await,
             Err(NOTHING_PENDING.into())
         );
+        // Cancel in the panel: only the result's own edits.
+        assert!(!f.execution.abort_edits_of(run, 1));
+        assert!(f.execution.abort_edits_of(run, 0));
+        assert!(!f.execution.abort_edits_of(run, 0));
+        assert_eq!(
+            f.execution.apply_edits(second.id).await,
+            Err(NOTHING_PENDING.into())
+        );
+        // Neovim went away: whatever waits is dropped and the panel told.
+        let third = f.execution.preview_edits(run, 0, &edits).await.unwrap();
+        f.events.lock().unwrap().clear();
+        f.execution.abort_all_edits();
+        assert_eq!(
+            *f.events.lock().unwrap(),
+            [QueryEvent::EditsAborted {
+                run_id: run,
+                index: 0
+            }]
+        );
+        f.execution.abort_all_edits();
+        assert_eq!(f.events.lock().unwrap().len(), 1);
+        assert_eq!(
+            f.execution.abort_edits(third.id),
+            Err(NOTHING_PENDING.into())
+        );
+        let second = f.execution.preview_edits(run, 0, &edits).await.unwrap();
         f.execution.abort_edits(second.id).unwrap();
         assert_eq!(
             f.execution.abort_edits(second.id),

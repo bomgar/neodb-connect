@@ -405,7 +405,7 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
       return updateEdit(state, event.runId, event.index, (edit) => ({
         ...edit,
         previewing: false,
-        message: "Not applied; the changes are still here",
+        message: changedCells(edit) > 0 ? "Not applied; the changes are still here" : null,
       }));
     case "runRejected": {
       const key = bufferKey(event.path);
@@ -486,9 +486,13 @@ export function resultsReducer(state: ResultsState, action: Action): ResultsStat
           : { ...edit, changes: withValue(edit.changes, action.row, action.column, undefined) },
       );
     case "discardEdits":
-      return updateEdit(state, action.runId, action.index, (edit) =>
-        edit.previewing ? edit : { ...edit, changes: {}, failedRow: null, message: null },
-      );
+      return updateEdit(state, action.runId, action.index, (edit) => ({
+        ...edit,
+        changes: {},
+        previewing: false,
+        failedRow: null,
+        message: null,
+      }));
     case "previewStarted":
       return updateEdit(state, action.runId, action.index, (edit) => ({
         ...edit,

@@ -264,6 +264,19 @@ pub async fn preview_edits(
     .map_err(|e| e.to_string())
 }
 
+/// Closes the preview of edited result cells, if one is open, without
+/// answering (the app dropped the edits).
+///
+/// # Errors
+///
+/// The RPC call fails or the plugin is not loaded.
+pub async fn close_edit_preview(nvim: &Nvim) -> Result<(), String> {
+    nvim.exec_lua("require('querymoon')._close_preview()", vec![])
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// How long saving and quitting may take before the app gives up on Neovim.
 pub const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 

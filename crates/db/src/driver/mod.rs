@@ -350,23 +350,38 @@ impl Session {
         }
     }
 
+    /// Which execution connection is open: changes whenever a new one is
+    /// opened (e.g. after the old one was lost), so a transaction begun on one
+    /// can tell it is gone. Constant for SQLite (its connection stays).
+    #[must_use]
+    pub fn exec_generation(&self) -> u64 {
+        match self {
+            Self::Postgres(s) => s.exec_generation(),
+            Self::Mysql(s) => s.exec_generation(),
+            Self::Sqlite(_) => 0,
+        }
+    }
+
     /// Runs an `UPDATE` on the execution connection (closing the open result)
     /// and returns how many rows it matched, also those it left unchanged (MySQL
-    /// counts only changed rows as affected).
+    /// counts only changed rows as affected). Runs only on the connection of
+    /// [`exec_generation`](Self::exec_generation) `generation`: never reconnects.
     ///
     /// # Errors
     ///
-    /// The statement failed, or it was no `UPDATE` (it returned rows).
-    pub async fn execute_update(&self, sql: &str) -> Result<u64, ExecError> {
-        if let Self::Mysql(s) = self {
-            return s.update(sql).await;
-        }
-        match self.execute(sql, 1).await? {
-            Outcome::Done {
-                rows_affected: Some(n),
-                ..
-            } => Ok(n),
-            _ => Err(ExecError::new("not an UPDATE statement")),
+    /// The statement failed, the connection was lost or replaced, or it was no
+    /// `UPDATE` (it returned rows).
+    pub async fn execute_update(&self, sql: &str, generation: u64) -> Result<u64, ExecError> {
+        match self {
+            Self::Postgres(s) => s.update(sql, generation).await,
+            Self::Mysql(s) => s.update(sql, generation).await,
+            Self::Sqlite(_) => match self.execute(sql, 1).await? {
+                Outcome::Done {
+                    rows_affected: Some(n),
+                    ..
+                } => Ok(n),
+                _ => Err(ExecError::new("not an UPDATE statement")),
+            },
         }
     }
 

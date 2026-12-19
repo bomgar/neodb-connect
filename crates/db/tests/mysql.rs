@@ -890,11 +890,18 @@ async fn columns_know_their_table_column() {
             ("update items set name = 'c'", 2),
             ("update items set name = 'x' where id = 3", 0),
         ] {
-            assert_eq!(session.execute_update(sql).await.unwrap(), matched, "{sql}");
+            assert_eq!(
+                session
+                    .execute_update(sql, session.exec_generation())
+                    .await
+                    .unwrap(),
+                matched,
+                "{sql}"
+            );
         }
         assert!(
             session
-                .execute_update("update nope set a = 1")
+                .execute_update("update nope set a = 1", session.exec_generation())
                 .await
                 .is_err()
         );

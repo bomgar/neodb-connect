@@ -41,6 +41,7 @@ export function fakeResultsSource() {
   const editabilityAsked: { runId: number; index: number }[] = [];
   const previews: { runId: number; index: number; edits: RowEdit[] }[] = [];
   let previewError: Error | null = null;
+  const aborts: { runId: number; index: number }[] = [];
   const source: ResultsSource = {
     subscribe: (h) => {
       handler = h;
@@ -100,6 +101,10 @@ export function fakeResultsSource() {
       previews.push({ runId, index, edits });
       return previewError ? Promise.reject(previewError) : Promise.resolve();
     },
+    abortEdits: (runId, index) => {
+      aborts.push({ runId, index });
+      return Promise.resolve();
+    },
   };
   return {
     source,
@@ -133,6 +138,7 @@ export function fakeResultsSource() {
     },
     editabilityAsked,
     previews,
+    aborts,
     /** Makes previews fail (`null`: succeed). */
     failPreviews: (error: Error | null) => {
       previewError = error;

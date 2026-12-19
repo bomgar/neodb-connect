@@ -17,6 +17,9 @@ pub const NOT_EDITABLE_MODIFYING: &str =
 /// Answer to applying or aborting edits that are no longer waiting.
 pub const NOTHING_PENDING: &str = "These changes are no longer waiting (applied or aborted)";
 
+/// Why edits fail when their connection was lost meanwhile.
+const LOST: &str = "the connection to the server was lost; its transaction is gone";
+
 /// Savepoint that lets edits inside an open transaction fail on their own.
 const SAVEPOINT: &str = "querymoon_edits";
 
@@ -89,6 +92,11 @@ impl Execution {
             Err(NOT_EDITABLE_MODIFYING.to_owned())
         } else if statement.columns.is_empty() {
             Err("This statement has no result set".to_owned())
+        } else if let Err(reason) = editing::reads_rows_once(
+            &statement.sql,
+            self.sessions.dialect(&statement.connection)?,
+        ) {
+            Err(reason)
         } else {
             let session = self.sessions.session(&statement.connection).await?;
             find_target(&session, &statement.columns)
@@ -187,6 +195,42 @@ impl Execution {
             index: pending.index,
         });
         Ok("Changes not applied; they are still in the grid".to_owned())
+    }
+
+    /// Drops the waiting edits of a statement's result, if there are any (the
+    /// panel's Cancel while they are shown); returns whether there were.
+    pub fn abort_edits_of(&self, run_id: u64, index: usize) -> bool {
+        let pending = {
+            let mut pending = lock(&self.pending_edits);
+            if pending
+                .as_ref()
+                .is_some_and(|p| p.run_id == run_id && p.index == index)
+            {
+                pending.take()
+            } else {
+                None
+            }
+        };
+        let Some(pending) = pending else {
+            return false;
+        };
+        self.emit(QueryEvent::EditsAborted {
+            run_id: pending.run_id,
+            index: pending.index,
+        });
+        true
+    }
+
+    /// Drops whatever edits are waiting: their preview is gone with Neovim
+    /// (restarted, exited or crashed), so no answer will come.
+    pub fn abort_all_edits(&self) {
+        let pending = lock(&self.pending_edits).take();
+        if let Some(pending) = pending {
+            self.emit(QueryEvent::EditsAborted {
+                run_id: pending.run_id,
+                index: pending.index,
+            });
+        }
     }
 
     /// Applies the waiting edits with this id in the connection's session: in a
@@ -289,13 +333,11 @@ async fn find_target(
     };
     let table_columns = session.columns(&table.0, &table.1).await?;
     let kinds: Vec<_> = columns.iter().map(|c| c.kind).collect();
-    Ok(editing::target(
-        session.dialect(),
-        table,
-        &sources,
-        &kinds,
-        &table_columns,
-    ))
+    let types = columns.iter().map(|c| c.data_type.clone()).collect();
+    Ok(
+        editing::target(session.dialect(), table, &sources, &kinds, &table_columns)
+            .map(|target| target.with_types(types)),
+    )
 }
 
 /// Runs the updates; returns whether they ran in a transaction of their own
@@ -314,6 +356,16 @@ async fn apply_in_session(
     if state == TransactionState::Idle {
         session.begin().await.map_err(db)?;
     }
+    // The transaction lives on this connection; statements on a new one (the
+    // session reconnects quietly) would commit on their own.
+    let generation = session.exec_generation();
+    let same_connection = || {
+        if session.exec_generation() == generation {
+            Ok(())
+        } else {
+            Err(Failure::new(LOST))
+        }
+    };
     let statement = |sql: String| async move {
         session
             .execute(&sql, 1)
@@ -323,12 +375,25 @@ async fn apply_in_session(
     };
     if !own {
         statement(format!("savepoint {SAVEPOINT}")).await?;
+        same_connection()?;
     }
-    let result = run_updates(session, updates).await;
+    let result = run_updates(session, updates, generation).await;
     let ended = match (&result, own) {
-        (Ok(()), true) => session.commit().await.map_err(db),
-        (Ok(()), false) => statement(format!("release savepoint {SAVEPOINT}")).await,
+        (Ok(()), true) => match same_connection() {
+            // A transaction no longer open was lost with its connection:
+            // committing would do nothing and look like success.
+            Ok(()) => match session.transaction_state().await.map_err(db)? {
+                TransactionState::Active => session.commit().await.map_err(db),
+                _ => Err(Failure::new(LOST)),
+            },
+            Err(lost) => Err(lost),
+        },
+        (Ok(()), false) => match same_connection() {
+            Ok(()) => statement(format!("release savepoint {SAVEPOINT}")).await,
+            Err(lost) => Err(lost),
+        },
         (Err(_), true) => session.rollback().await.map_err(db),
+        (Err(_), false) if same_connection().is_err() => Ok(()),
         (Err(_), false) => match statement(format!("rollback to savepoint {SAVEPOINT}")).await {
             Ok(()) => statement(format!("release savepoint {SAVEPOINT}")).await,
             Err(err) => Err(err),
@@ -341,14 +406,18 @@ async fn apply_in_session(
 
 /// Runs each update; stops at the first that fails or does not match exactly
 /// one row.
-async fn run_updates(session: &Session, updates: &[RowUpdate]) -> Result<(), Failure> {
+async fn run_updates(
+    session: &Session,
+    updates: &[RowUpdate],
+    generation: u64,
+) -> Result<(), Failure> {
     for update in updates {
         let row = update.row + 1;
         let failure = |message: String| Failure {
             row: Some(update.row),
             message,
         };
-        match session.execute_update(&update.sql).await {
+        match session.execute_update(&update.sql, generation).await {
             Ok(1) => {}
             Ok(0) => {
                 return Err(failure(format!(
@@ -610,11 +679,12 @@ mod tests {
             format!("create schema {schema}"),
             format!(
                 "create table {schema}.\"T\" (id int primary key, ts timestamptz, doc json, \
-                 f real, b boolean, n numeric(10, 2), t text, a int[])"
+                 f real, b boolean, n numeric(10, 2), t text, a int[], c char(5))"
             ),
+            // Loaded values with a backslash compare as escape strings.
             format!(
                 "insert into {schema}.\"T\" values (1, '2026-01-02 03:04:05+00', '{{\"a\": 1}}', \
-                 1.1, true, 1.50, 'x', '{{1,2}}')"
+                 1.1, true, 1.50, 'a\\b', '{{1,2}}', 'ab')"
             ),
         ] {
             run(&f, &sql).await;
@@ -637,6 +707,7 @@ mod tests {
                 "2.25",
                 "it's \\ ok",
                 "{3}",
+                "cd",
             ],
             &[
                 "2026-02-03 00:00:00+00",
@@ -646,6 +717,8 @@ mod tests {
                 "2.25",
                 "it's \\ ok",
                 "{3}",
+                // char(5) keeps its padding (and compares with it).
+                "cd   ",
             ],
         )
         .await;
@@ -670,7 +743,7 @@ mod tests {
                 ),
                 format!(
                     "insert into {database}.t values (1, '2026-01-02 03:04:05.250', '{{\"a\": 1}}', \
-                     1.1, 0.1, 1.50, 'x', 'a')"
+                     1.1, 0.1, 1.50, 'a\\\\b', 'a')"
                 ),
             ] {
                 run(&f, &sql).await;

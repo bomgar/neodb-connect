@@ -585,6 +585,28 @@ pub async fn result_preview_edits(
     Ok(())
 }
 
+/// Drops the edits of a result that wait in Neovim's preview and closes it
+/// (Cancel in the panel while the changes are shown); nothing if none wait.
+///
+/// # Errors
+///
+/// None: closing a preview that is gone already is no failure (Tauri commands
+/// return a `Result`).
+#[tauri::command]
+pub async fn result_abort_edits(
+    execution: tauri::State<'_, Arc<Execution>>,
+    editor: tauri::State<'_, Arc<Editor>>,
+    run_id: u64,
+    index: usize,
+) -> Result<(), String> {
+    if execution.abort_edits_of(run_id, index)
+        && let Err(err) = editor.close_edit_preview().await
+    {
+        tracing::debug!("closing the edit preview: {err}");
+    }
+    Ok(())
+}
+
 /// The copy/export settings (config defaults + remembered choices).
 #[tauri::command]
 #[must_use]

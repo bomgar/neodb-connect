@@ -544,6 +544,11 @@ export function previewEdits(runId: number, index: number, edits: RowEdit[]): Pr
   return invoke<void>("result_preview_edits", { runId, index, edits });
 }
 
+/** Drops the edits of a result waiting in Neovim's preview and closes it. */
+export function abortEdits(runId: number, index: number): Promise<void> {
+  return invoke<void>("result_abort_edits", { runId, index });
+}
+
 /** Mirrors `export::Format`. */
 export type ExportFormat = "csv" | "tsv" | "json";
 

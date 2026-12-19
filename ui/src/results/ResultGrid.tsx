@@ -74,8 +74,11 @@ export type GridEditing = {
   failedRow: number | null;
 };
 
-/** The cell being edited: row, display position and the text so far. */
-type InlineEdit = { row: number; col: number; text: string };
+/**
+ * The cell being edited: row, display position and the text so far; `fromNull`
+ * when it was NULL (an empty text then keeps it NULL, `x` is for setting it).
+ */
+type InlineEdit = { row: number; col: number; text: string; fromNull: boolean };
 
 /** Key of the row-number column in the resized widths. */
 const NUMBER_COLUMN = -1;
@@ -207,7 +210,8 @@ export function ResultGrid({
     setCursorCol(col);
     onSelect?.(row);
     inlineEnded.current = false;
-    setInline({ row, col, text: valueAt(row, column) ?? "" });
+    const value = valueAt(row, column);
+    setInline({ row, col, text: value ?? "", fromNull: value === null });
   };
 
   /** Ends inline editing, keeping the text unless cancelled; `move` steps the cursor. */
@@ -217,7 +221,8 @@ export function ResultGrid({
     }
     inlineEnded.current = true;
     const column = shown[inline.col] ?? 0;
-    if (keep) {
+    // Opening a NULL cell and leaving it empty is no change to ''.
+    if (keep && !(inline.fromNull && inline.text === "")) {
       editing?.onEdit(inline.row, column, inline.text);
     }
     setInline(null);

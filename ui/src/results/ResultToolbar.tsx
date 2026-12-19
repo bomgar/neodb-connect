@@ -83,8 +83,9 @@ function EditControls({
       <button
         type="button"
         className="result-toolbar-button"
-        disabled={previewing}
-        title="Undo all changes"
+        title={
+          previewing ? "Undo all changes and close their preview in the editor" : "Undo all changes"
+        }
         onClick={() => results.discardEdits(run.runId, index)}
       >
         Cancel

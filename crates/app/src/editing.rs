@@ -30,6 +30,8 @@ pub struct EditTarget {
     pub columns: Vec<String>,
     /// Per result column: how its values are shown (numbers are written unquoted).
     pub kinds: Vec<ColumnKind>,
+    /// Per result column: the database's type name, if known (`bpchar`, ...).
+    pub types: Vec<String>,
     /// The result columns that identify a row, in key order.
     pub key: Vec<usize>,
     /// Per result column: why it cannot be edited (`None`: it can).
@@ -201,9 +203,39 @@ pub fn target(
         table,
         columns,
         kinds: kinds.to_vec(),
+        types: Vec::new(),
         key,
         locked,
     })
+}
+
+/// Why rows of a statement's result cannot be told apart, if they cannot: it
+/// combines queries, or reads a table more than once (a self-join, or the
+/// table again in a subquery), so a column's origin does not say which of the
+/// table's rows a value came from. Checked on the statement's words; when in
+/// doubt the result stays read-only.
+///
+/// # Errors
+///
+/// The reason, for users.
+pub fn reads_rows_once(sql: &str, dialect: Dialect) -> Result<(), String> {
+    let reads = querymoon_lsp::analysis::tolerant::reads(sql, dialect);
+    if reads.compound {
+        return Err("Results combined with UNION, INTERSECT or EXCEPT are not edited".to_owned());
+    }
+    for (i, table) in reads.tables.iter().enumerate() {
+        if reads.tables[..i]
+            .iter()
+            .any(|t| t.name.eq_ignore_ascii_case(&table.name))
+        {
+            return Err(format!(
+                "{} is read more than once in this statement (a self-join, or again in a \
+                 subquery), so its rows cannot be told apart; the result is not edited",
+                table.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a value was cut for the grid (see [`MAX_CELL_CHARS`]).
@@ -272,15 +304,17 @@ pub fn string_literal(text: &str, dialect: Dialect) -> String {
             format!("E'{}'", doubled.replace('\\', "\\\\"))
         }
         // MySQL treats backslashes as escapes unless NO_BACKSLASH_ESCAPES is set:
-        // hex is the same in both.
+        // hex is the same in both. With an introducer it is coercible like a
+        // quoted string, so it takes the collation of what it is compared with
+        // (`convert(... using utf8mb4)` would clash with the connection's).
         Dialect::Mysql if text.contains(['\\', '\0']) => {
             use std::fmt::Write as _;
-            let mut hex = String::with_capacity(text.len() * 2 + 24);
-            hex.push_str("convert(X'");
+            let mut hex = String::with_capacity(text.len() * 2 + 12);
+            hex.push_str("_utf8mb4 X'");
             for b in text.bytes() {
                 let _ = write!(hex, "{b:02x}");
             }
-            hex.push_str("' using utf8mb4)");
+            hex.push('\'');
             hex
         }
         _ => format!("'{doubled}'"),
@@ -297,6 +331,13 @@ fn value(cell: &Cell, kind: ColumnKind, dialect: Dialect) -> String {
 }
 
 impl EditTarget {
+    /// The same with the result columns' type names.
+    #[must_use]
+    pub fn with_types(mut self, types: Vec<String>) -> Self {
+        self.types = types;
+        self
+    }
+
     /// The table as written in statements (SQLite's `main` left out).
     #[must_use]
     pub fn qualified_name(&self) -> String {
@@ -325,6 +366,11 @@ impl EditTarget {
             return format!("{column} is null");
         };
         match self.dialect {
+            // `char(n)` as text loses its padding, which the grid shows; its own
+            // equality ignores the padding.
+            Dialect::Postgres if self.types.get(index).is_some_and(|t| t == "bpchar") => {
+                format!("{column} = {}", string_literal(text, self.dialect))
+            }
             Dialect::Postgres => {
                 format!("{column}::text = {}", string_literal(text, self.dialect))
             }
@@ -615,7 +661,7 @@ mod tests {
         let my = users(Dialect::Mysql).update(&change).unwrap().unwrap();
         assert_eq!(
             my.sql,
-            "update public.users\nset Note = 1.5e3, name = convert(X'615c62' using utf8mb4)\n\
+            "update public.users\nset Note = 1.5e3, name = _utf8mb4 X'615c62'\n\
              where id = 5 and cast(name as char) = 'O''Brien' and Note is null"
         );
         let lite = users(Dialect::Sqlite).update(&change).unwrap().unwrap();
@@ -726,10 +772,7 @@ mod tests {
         assert_eq!(identifier("1a", Dialect::Sqlite), "\"1a\"");
         assert_eq!(identifier("", Dialect::Sqlite), "\"\"");
         assert_eq!(string_literal("it's", Dialect::Postgres), "'it''s'");
-        assert_eq!(
-            string_literal("a\0", Dialect::Mysql),
-            "convert(X'6100' using utf8mb4)"
-        );
+        assert_eq!(string_literal("a\0", Dialect::Mysql), "_utf8mb4 X'6100'");
         for number in ["0", "-12", "1.5", "2e10", "1.5E-3", "3e+2"] {
             assert!(is_number(number), "{number}");
         }
@@ -738,6 +781,57 @@ mod tests {
         ] {
             assert!(!is_number(text), "{text}");
         }
+    }
+
+    #[test]
+    fn char_columns_compare_with_their_padding() {
+        let t = users(Dialect::Postgres).with_types(vec![
+            "int4".into(),
+            "bpchar".into(),
+            "int4".into(),
+            "bytea".into(),
+        ]);
+        let sql = t
+            .update(&edit(
+                0,
+                &[Some("5"), Some("ab   "), None, None],
+                &[(1, Some("cd"))],
+            ))
+            .unwrap()
+            .unwrap()
+            .sql;
+        assert!(sql.ends_with("where id = 5 and name = 'ab   '"), "{sql}");
+    }
+
+    #[test]
+    fn rows_must_be_read_once() {
+        assert_eq!(
+            reads_rows_once("select id, name, name from t", Dialect::Postgres),
+            Ok(())
+        );
+        let err = reads_rows_once(
+            "select e.id, m.name from emp e join emp m on m.id = e.boss",
+            Dialect::Postgres,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("emp is read more than once"), "{err}");
+        assert!(
+            reads_rows_once(
+                "select * from T where id in (select id from t)",
+                Dialect::Sqlite
+            )
+            .is_err()
+        );
+        let err = reads_rows_once(
+            "select id from a union all select id from b",
+            Dialect::Sqlite,
+        )
+        .unwrap_err();
+        assert!(err.contains("UNION"), "{err}");
+        assert_eq!(
+            reads_rows_once("select t.* from t join u on u.t_id = t.id", Dialect::Mysql),
+            Ok(())
+        );
     }
 
     #[test]

@@ -257,6 +257,12 @@ local function finish_edits(command)
   answer_edits(command, preview)
 end
 
+--- Closes the preview window without answering: the app dropped its edits
+--- (Cancel in the result panel).
+function M._close_preview()
+  close_preview()
+end
+
 --- Applies the changes shown in the preview window.
 function M.apply_edits()
   finish_edits("querymoon.applyEdits")

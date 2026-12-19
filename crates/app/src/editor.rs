@@ -500,6 +500,16 @@ impl Editor {
         .await
     }
 
+    /// Closes the preview of edited result cells in Neovim, if one is open.
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_RUNNING`] without a session, or the RPC error.
+    pub async fn close_edit_preview(&self) -> Result<(), String> {
+        let nvim = self.nvim().await?;
+        querymoon_nvim::session::close_edit_preview(&nvim).await
+    }
+
     fn publish(&self, status: EditorStatus) {
         let status = self.set_status(status);
         let publisher = lock(&self.publisher).clone();
@@ -1841,6 +1851,19 @@ mod tests {
             Some(true),
             "a replaced preview is not answered"
         );
+        // Cancel in the panel closes the preview without an answer.
+        editor.preview_edits(&preview(6)).await.unwrap();
+        wait_for_lua(&nvim, shown).await;
+        editor.close_edit_preview().await.unwrap();
+        wait_for_lua(&nvim, "return require('querymoon')._state().preview == nil").await;
+        let answered = nvim
+            .exec_lua(
+                "return vim.fn.execute('messages'):find('aborted 6', 1, true) ~= nil",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(answered.as_bool(), Some(false));
         // Nothing waiting.
         nvim.command("QuerymoonAbortEdits").await.unwrap();
         wait_for_lua(&nvim, &messages("no changes are waiting")).await;

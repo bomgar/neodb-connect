@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  abortEdits,
   answerPassword,
   attachEditor,
   cancelQuery,
@@ -248,9 +249,11 @@ describe("backend", () => {
     await expect(resultEditability(3, 1)).resolves.toEqual({ type: "readOnly", reason: "no" });
     const edits = [{ row: 0, original: ["1", "a"], changes: [{ column: 1, value: null }] }];
     await previewEdits(3, 1, edits);
+    await abortEdits(3, 1);
     expect(calls).toEqual([
       { cmd: "result_editability", payload: { runId: 3, index: 1 } },
       { cmd: "result_preview_edits", payload: { runId: 3, index: 1, edits } },
+      { cmd: "result_abort_edits", payload: { runId: 3, index: 1 } },
     ]);
   });
 

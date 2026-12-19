@@ -540,14 +540,23 @@ describe("editing cells", () => {
     expect(editBlocker(run(previewing).statements[0] as StatementState, 0, 1)).toMatch(
       /apply or abort/,
     );
-    // Locked: no new values, reverts or discards.
-    const locked = act(
-      previewing,
-      cell(1, 1, "z"),
-      { type: "revertCell", runId: 1, index: 0, row: 0, column: 1 },
-      { type: "discardEdits", runId: 1, index: 0 },
-    );
+    // Locked: no new values or reverts; discarding ends the preview too.
+    const locked = act(previewing, cell(1, 1, "z"), {
+      type: "revertCell",
+      runId: 1,
+      index: 0,
+      row: 0,
+      column: 1,
+    });
     expect(edit(locked).changes).toEqual({ 0: { 1: "b" } });
+    const discarded = act(previewing, { type: "discardEdits", runId: 1, index: 0 });
+    expect(edit(discarded)).toMatchObject({ previewing: false, changes: {} });
+    // The abort that follows says nothing about changes that are gone.
+    const quiet = act(discarded, {
+      type: "event",
+      event: { type: "editsAborted", runId: 1, index: 0 },
+    });
+    expect(edit(quiet).message).toBeNull();
     const aborted = act(previewing, {
       type: "event",
       event: { type: "editsAborted", runId: 1, index: 0 },

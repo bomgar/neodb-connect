@@ -524,6 +524,15 @@ async fn columns_know_their_table_column() {
             .unwrap(),
     );
     assert_eq!(columns[0].origin, named("numbers", "rowid"));
+    // A compound select reports the origins of its first part only (rows of
+    // the others are not from that table: editing refuses compounds).
+    let (columns, _) = rows(
+        session
+            .execute("select id from items union all select n from numbers", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(columns[0].origin, named("items", "id"));
     // Subqueries keep the origin (sorting wraps the statement in one).
     let (columns, _) = rows(
         session
@@ -549,18 +558,27 @@ async fn updates_report_matched_rows() {
     let session = session(&dir).await;
     assert_eq!(
         session
-            .execute_update("update items set name = name where id = 1")
+            .execute_update(
+                "update items set name = name where id = 1",
+                session.exec_generation()
+            )
             .await
             .unwrap(),
         1
     );
     assert_eq!(
         session
-            .execute_update("update items set name = 'x' where id = 9")
+            .execute_update(
+                "update items set name = 'x' where id = 9",
+                session.exec_generation()
+            )
             .await
             .unwrap(),
         0
     );
-    let err = session.execute_update("select 1").await.unwrap_err();
+    let err = session
+        .execute_update("select 1", session.exec_generation())
+        .await
+        .unwrap_err();
     assert_eq!(err.message, "not an UPDATE statement");
 }

@@ -376,7 +376,8 @@ Running anywhere else (a buffer without a file, a file outside a connection's
   if someone changed it meanwhile, nothing is saved and the row is marked. With
   auto-commit on the changes commit together; with a transaction open they become
   part of it. After saving, the statement runs again. Key and binary columns,
-  and values cut for the grid, are not edited.
+  and values cut for the grid, are not edited; neither are results that read
+  their table more than once (self-joins) or combine queries (`UNION`, …).
 - **Copy:** select a cell (click), rows (click row numbers; Shift extends, Ctrl
   toggles; `Shift-J`/`Shift-K` from the cursor) or columns (Ctrl-click headers),
   then `y`, `Ctrl+C` or the toolbar's Copy. Rows and columns are copied in the

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
+  abortEdits,
   type Cell,
   cancelExport,
   cancelQuery,
@@ -58,6 +59,7 @@ export type ResultsSource = {
   cancelExport: (exportId: number) => Promise<void>;
   editability: (runId: number, index: number) => Promise<Editability>;
   previewEdits: (runId: number, index: number, edits: RowEdit[]) => Promise<void>;
+  abortEdits: (runId: number, index: number) => Promise<void>;
 };
 
 const backendSource: ResultsSource = {
@@ -73,6 +75,7 @@ const backendSource: ResultsSource = {
   cancelExport,
   editability: resultEditability,
   previewEdits,
+  abortEdits,
 };
 
 /** Defaults until the backend's settings arrive. */
@@ -124,7 +127,7 @@ export type QueryResults = {
   editCell: (runId: number, index: number, row: number, column: number, value: Cell) => void;
   /** Undoes the change of a cell. */
   revertCell: (runId: number, index: number, row: number, column: number) => void;
-  /** Undoes every change of a statement's result. */
+  /** Undoes every change of a statement's result (also while shown in Neovim). */
   discardEdits: (runId: number, index: number) => void;
   /**
    * Shows the statements that save the changes in Neovim (focused), to apply or
@@ -337,8 +340,14 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
   );
 
   const discardEdits = useCallback(
-    (runId: number, index: number) => dispatch({ type: "discardEdits", runId, index }),
-    [],
+    (runId: number, index: number) => {
+      // Shown in Neovim: drop them there too (also when no answer would come).
+      if (findStatement(current.current, runId, index)?.edit.previewing) {
+        source.abortEdits(runId, index).catch(() => {});
+      }
+      dispatch({ type: "discardEdits", runId, index });
+    },
+    [source],
   );
 
   const saveEdits = useCallback(

@@ -26,6 +26,8 @@ pub struct PgSession {
     /// The default changed: set it on the execution connection before it runs
     /// the next statement (until then a `SET search_path` of the user's stays).
     exec_path_stale: std::sync::atomic::AtomicBool,
+    /// Counts execution connections opened: a transaction lives on one.
+    exec_generation: std::sync::atomic::AtomicU64,
 }
 
 /// The statement that makes `schema` the default (`None`: the server default).
@@ -172,6 +174,7 @@ impl PgSession {
             cancel: Arc::new(Mutex::new(None)),
             default_schema: Mutex::new(config.default_schema.clone()),
             exec_path_stale: std::sync::atomic::AtomicBool::new(false),
+            exec_generation: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -222,6 +225,8 @@ impl PgSession {
             self.exec_path_stale
                 .store(false, std::sync::atomic::Ordering::SeqCst);
             let fresh = PgExec::new(client, connection);
+            self.exec_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(fresh.cancel_token());
             *exec = Some(fresh);
@@ -231,6 +236,40 @@ impl PgSession {
 
     pub async fn prepare_execution(&self) -> Result<(), DbError> {
         self.ensure_exec(&mut *self.exec.lock().await).await
+    }
+
+    /// Which execution connection is open (changes when it is replaced).
+    pub fn exec_generation(&self) -> u64 {
+        self.exec_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs an `UPDATE` on execution connection `generation` only: never on a
+    /// new one opened meanwhile (a transaction begun on the old one is gone).
+    pub async fn update(&self, sql: &str, generation: u64) -> Result<u64, ExecError> {
+        let mut exec = self.exec.lock().await;
+        let lost = || ExecError::new("the connection to the server was lost");
+        if self.exec_generation() != generation {
+            return Err(lost());
+        }
+        let Some(exec) = exec.as_mut().filter(|e| !e.is_closed()) else {
+            return Err(lost());
+        };
+        if self
+            .exec_path_stale
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            exec.batch(&search_path_sql(self.schema().as_deref()))
+                .await
+                .map_err(ExecError::from)?;
+        }
+        match exec.execute(sql, 1, CellValues::Clipped).await? {
+            Outcome::Done {
+                rows_affected: Some(n),
+                ..
+            } => Ok(n),
+            _ => Err(ExecError::new("not an UPDATE statement")),
+        }
     }
 
     pub async fn execute(

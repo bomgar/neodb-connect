@@ -600,7 +600,10 @@ impl PgSession {
         schema: &str,
         relation: &str,
     ) -> Result<Vec<Constraint>, DbError> {
-        // Not-null constraints (`n`, PostgreSQL 18) show on the columns.
+        // Not-null constraints (`n`, PostgreSQL 18) show on the columns. A
+        // foreign key to a partitioned table has a child row per referenced
+        // partition on the same table: only its root is shown (a partition's
+        // keys inherited from its parent table are kept).
         let rows = self
             .strings(
                 "select con.conname::text, con.contype::text, \
@@ -619,6 +622,8 @@ impl PgSession {
                  left join pg_catalog.pg_class fc on fc.oid = con.confrelid \
                  left join pg_catalog.pg_namespace fn on fn.oid = fc.relnamespace \
                  where n.nspname = $1 and c.relname = $2 and con.contype in ('p', 'f', 'u', 'c', 'x') \
+                 and not exists (select 1 from pg_catalog.pg_constraint p \
+                                 where p.oid = con.conparentid and p.conrelid = con.conrelid) \
                  order by con.conname",
                 &[&schema, &relation],
             )

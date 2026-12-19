@@ -357,6 +357,44 @@ async fn reads_constraints() {
 }
 
 #[tokio::test]
+async fn unique_and_foreign_key_may_share_a_name() {
+    for server in servers() {
+        let (session, db) = server.with_database("qm_shared").await;
+        for sql in [
+            "create table p (id int primary key)",
+            "create table c (pid int, constraint k unique (pid), \
+             constraint k foreign key (pid) references p (id))",
+        ] {
+            session.execute(sql, 10).await.unwrap();
+        }
+        let constraints = session.constraints(&db, "c").await.unwrap();
+        let summary: Vec<_> = constraints
+            .iter()
+            .map(|c| {
+                (
+                    c.kind,
+                    c.columns.clone(),
+                    c.references.as_ref().map(|r| r.table.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    ConstraintKind::ForeignKey,
+                    vec!["pid".to_owned()],
+                    Some("p".to_owned())
+                ),
+                (ConstraintKind::Unique, vec!["pid".to_owned()], None),
+            ]
+        );
+        session.execute("drop table c", 1).await.unwrap();
+        server.drop_database(session, &db).await;
+    }
+}
+
+#[tokio::test]
 async fn passwords_and_databases_when_connecting() {
     for server in servers() {
         let version = test_connection(&server.target()).await.unwrap();

@@ -335,6 +335,52 @@ async fn reads_exclusion_constraints() {
 }
 
 #[tokio::test]
+async fn foreign_keys_to_partitioned_tables_show_once() {
+    let (config, password) = require_postgres!();
+    let target = ConnectTarget::Postgres { config, password };
+    let schema = format!("querymoon_test_part_{}", std::process::id());
+    let session = Session::connect(&target).await.unwrap();
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.ev (id int, r int, primary key (id, r)) partition by list (r)"
+        ),
+        format!("create table {schema}.ev1 partition of {schema}.ev for values in (1)"),
+        format!("create table {schema}.ev2 partition of {schema}.ev for values in (2)"),
+        format!(
+            "create table {schema}.po (eid int, er int, foreign key (eid, er) references {schema}.ev) \
+             partition by list (er)"
+        ),
+        format!("create table {schema}.po1 partition of {schema}.po for values in (1)"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    let names = |constraints: Vec<Constraint>| -> Vec<Option<String>> {
+        constraints
+            .into_iter()
+            .filter(|c| c.kind == ConstraintKind::ForeignKey)
+            .map(|c| c.name)
+            .collect()
+    };
+    let key = [Some("po_eid_er_fkey".to_owned())];
+    // One per declared key, not one per referenced partition; the partition
+    // shows the key it inherits.
+    for table in ["po", "po1"] {
+        assert_eq!(
+            names(session.constraints(&schema, table).await.unwrap()),
+            key,
+            "{table}"
+        );
+    }
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
+        .await
+        .unwrap();
+    session.close().await;
+}
+
+#[tokio::test]
 async fn wrong_password_is_explained() {
     let (config, _) = require_postgres!();
     let target = ConnectTarget::Postgres {

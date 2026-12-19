@@ -575,7 +575,9 @@ impl MySession {
         schema: &str,
         relation: &str,
     ) -> Result<Vec<Constraint>, DbError> {
-        // MySQL's check names are unique per database, MariaDB's per table.
+        // MySQL's check names are unique per database, MariaDB's per table. A
+        // unique key and a foreign key may share a name: key columns are
+        // matched by whether they reference a table.
         let check_table = if self.mariadb {
             "and cc.table_name = tc.table_name"
         } else {
@@ -590,6 +592,8 @@ impl MySession {
                  left join information_schema.key_column_usage k \
                    on k.constraint_schema = tc.constraint_schema \
                   and k.table_name = tc.table_name and k.constraint_name = tc.constraint_name \
+                  and tc.constraint_type <> 'CHECK' \
+                  and (k.referenced_table_name is not null) = (tc.constraint_type = 'FOREIGN KEY') \
                  left join information_schema.referential_constraints rc \
                    on tc.constraint_type = 'FOREIGN KEY' \
                   and rc.constraint_schema = tc.constraint_schema \

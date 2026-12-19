@@ -2,7 +2,10 @@
 
 use super::pg_exec::PgExec;
 use super::result::{CellValues, ExecError, Outcome, Page, Problem, Severity};
-use super::{Column, ConnectError, DbError, Index, Relation, RelationKind, TransactionState};
+use super::{
+    Column, ConnectError, Constraint, ConstraintKind, DbError, ForeignKeyTarget, Index, Relation,
+    RelationKind, TransactionState,
+};
 use crate::config::{PostgresConfig, SslMode};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -569,7 +572,9 @@ impl PgSession {
                 "select a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), \
                  not a.attnotnull, \
                  exists (select 1 from pg_catalog.pg_index i \
-                         where i.indrelid = c.oid and i.indisprimary and a.attnum = any(i.indkey)) \
+                         where i.indrelid = c.oid and i.indisprimary and a.attnum = any(i.indkey)), \
+                 exists (select 1 from pg_catalog.pg_constraint f \
+                         where f.conrelid = c.oid and f.contype = 'f' and a.attnum = any(f.conkey)) \
                  from pg_catalog.pg_attribute a \
                  join pg_catalog.pg_class c on c.oid = a.attrelid \
                  join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
@@ -585,6 +590,80 @@ impl PgSession {
                 data_type: r.get(1),
                 nullable: r.get(2),
                 primary_key: r.get(3),
+                foreign_key: r.get(4),
+            })
+            .collect())
+    }
+
+    pub async fn constraints(
+        &self,
+        schema: &str,
+        relation: &str,
+    ) -> Result<Vec<Constraint>, DbError> {
+        // Not-null constraints (`n`, PostgreSQL 18) show on the columns. A
+        // foreign key to a partitioned table has a child row per referenced
+        // partition on the same table: only its root is shown (a partition's
+        // keys inherited from its parent table are kept).
+        let rows = self
+            .strings(
+                "select con.conname::text, con.contype::text, \
+                 array(select a.attname::text from unnest(con.conkey) with ordinality k(num, ord) \
+                       join pg_catalog.pg_attribute a \
+                         on a.attrelid = con.conrelid and a.attnum = k.num order by k.ord), \
+                 nullif(fn.nspname::text, n.nspname::text), fc.relname::text, \
+                 array(select a.attname::text from unnest(con.confkey) with ordinality k(num, ord) \
+                       join pg_catalog.pg_attribute a \
+                         on a.attrelid = con.confrelid and a.attnum = k.num order by k.ord), \
+                 con.confdeltype::text, con.confupdtype::text, \
+                 pg_catalog.pg_get_constraintdef(con.oid, true) \
+                 from pg_catalog.pg_constraint con \
+                 join pg_catalog.pg_class c on c.oid = con.conrelid \
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
+                 left join pg_catalog.pg_class fc on fc.oid = con.confrelid \
+                 left join pg_catalog.pg_namespace fn on fn.oid = fc.relnamespace \
+                 where n.nspname = $1 and c.relname = $2 and con.contype in ('p', 'f', 'u', 'c', 'x') \
+                 and not exists (select 1 from pg_catalog.pg_constraint p \
+                                 where p.oid = con.conparentid and p.conrelid = con.conrelid) \
+                 order by con.conname",
+                &[&schema, &relation],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let kind = match r.get::<_, String>(1).as_str() {
+                    "p" => ConstraintKind::PrimaryKey,
+                    "f" => ConstraintKind::ForeignKey,
+                    "u" => ConstraintKind::Unique,
+                    "c" => ConstraintKind::Check,
+                    "x" => ConstraintKind::Exclusion,
+                    _ => return None,
+                };
+                let table: Option<String> = r.get(4);
+                let references = table.map(|table| ForeignKeyTarget {
+                    schema: r.get(3),
+                    table,
+                    columns: r.get(5),
+                    on_delete: action(&r.get::<_, String>(6)),
+                    on_update: action(&r.get::<_, String>(7)),
+                });
+                let definition: String = r.get(8);
+                let definition = match kind {
+                    ConstraintKind::Check => definition.strip_prefix("CHECK "),
+                    ConstraintKind::Exclusion => definition.strip_prefix("EXCLUDE "),
+                    _ => None,
+                };
+                Some(Constraint {
+                    name: Some(r.get(0)),
+                    kind,
+                    columns: if kind == ConstraintKind::Check {
+                        Vec::new()
+                    } else {
+                        r.get(2)
+                    },
+                    references,
+                    definition: definition.map(str::to_owned),
+                })
             })
             .collect())
     }
@@ -636,10 +715,31 @@ impl PgSession {
     }
 }
 
+/// A referential action from `pg_constraint` (`a` = no action, the default).
+fn action(code: &str) -> Option<String> {
+    let action = match code {
+        "r" => "restrict",
+        "c" => "cascade",
+        "n" => "set null",
+        "d" => "set default",
+        _ => return None,
+    };
+    Some(action.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::PasswordSource;
+
+    #[test]
+    fn maps_referential_actions() {
+        assert_eq!(action("a"), None);
+        assert_eq!(action("r").as_deref(), Some("restrict"));
+        assert_eq!(action("c").as_deref(), Some("cascade"));
+        assert_eq!(action("n").as_deref(), Some("set null"));
+        assert_eq!(action("d").as_deref(), Some("set default"));
+    }
 
     #[test]
     fn config_carries_settings_and_password() {

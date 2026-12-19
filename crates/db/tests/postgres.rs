@@ -6,9 +6,9 @@
 
 use querymoon_db::config::{PasswordSource, PostgresConfig, SslMode};
 use querymoon_db::driver::{
-    CellValues, Column, ColumnKind, ConnectTarget, FAILED_TRANSACTION, Index, MAX_CELL_CHARS,
-    MAX_MODIFYING_ROWS, Outcome, Page, Relation, RelationKind, ResultColumn, Session,
-    TransactionState, test_connection,
+    CellValues, Column, ColumnKind, ConnectTarget, Constraint, ConstraintKind, FAILED_TRANSACTION,
+    ForeignKeyTarget, Index, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, Outcome, Page, Relation,
+    RelationKind, ResultColumn, Session, TransactionState, test_connection,
 };
 use std::str::FromStr;
 use std::time::Duration;
@@ -103,19 +103,22 @@ async fn reads_metadata() {
                 name: "id".into(),
                 data_type: "bigint".into(),
                 nullable: false,
-                primary_key: true
+                primary_key: true,
+                foreign_key: false,
             },
             Column {
                 name: "name".into(),
                 data_type: "text".into(),
                 nullable: false,
-                primary_key: false
+                primary_key: false,
+                foreign_key: false,
             },
             Column {
                 name: "note".into(),
                 data_type: "character varying(20)".into(),
                 nullable: true,
-                primary_key: false
+                primary_key: false,
+                foreign_key: false,
             },
         ]
     );
@@ -201,6 +204,175 @@ async fn reads_indexes() {
         vec![index("snapshot_id", &["id"])]
     );
     assert_eq!(session.indexes(&schema, "active").await.unwrap(), vec![]);
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
+        .await
+        .unwrap();
+    session.close().await;
+}
+
+#[tokio::test]
+async fn reads_constraints() {
+    let (config, password) = require_postgres!();
+    let target = ConnectTarget::Postgres { config, password };
+    let schema = format!("querymoon_test_con_{}", std::process::id());
+    let other = format!("{schema}_other");
+    let session = Session::connect(&target).await.unwrap();
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("drop schema if exists {other} cascade"),
+        format!("create schema {schema}"),
+        format!("create schema {other}"),
+        format!("create table {other}.customers (id int primary key)"),
+        format!("create table {schema}.products (sku text, region int, primary key (region, sku))"),
+        format!(
+            "create table {schema}.orders (id int primary key, \
+             customer_id int not null references {other}.customers on delete cascade, \
+             sku text, region int, price numeric check (price > 0), \
+             code text constraint orders_code_key unique, \
+             foreign key (region, sku) references {schema}.products on update set null)"
+        ),
+        format!("create view {schema}.v as select 1 as x"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    let foreign: Vec<_> = session
+        .columns(&schema, "orders")
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.foreign_key)
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(foreign, ["customer_id", "sku", "region"]);
+    let strings = |v: &[&str]| v.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+    let constraint = |name: &str, kind, columns: &[&str]| Constraint {
+        name: Some(name.into()),
+        kind,
+        columns: strings(columns),
+        references: None,
+        definition: None,
+    };
+    assert_eq!(
+        session.constraints(&schema, "orders").await.unwrap(),
+        vec![
+            constraint("orders_pkey", ConstraintKind::PrimaryKey, &["id"]),
+            Constraint {
+                references: Some(ForeignKeyTarget {
+                    schema: Some(other.clone()),
+                    table: "customers".into(),
+                    columns: strings(&["id"]),
+                    on_delete: Some("cascade".into()),
+                    on_update: None,
+                }),
+                ..constraint(
+                    "orders_customer_id_fkey",
+                    ConstraintKind::ForeignKey,
+                    &["customer_id"]
+                )
+            },
+            Constraint {
+                references: Some(ForeignKeyTarget {
+                    schema: None,
+                    table: "products".into(),
+                    columns: strings(&["region", "sku"]),
+                    on_delete: None,
+                    on_update: Some("set null".into()),
+                }),
+                ..constraint(
+                    "orders_region_sku_fkey",
+                    ConstraintKind::ForeignKey,
+                    &["region", "sku"]
+                )
+            },
+            constraint("orders_code_key", ConstraintKind::Unique, &["code"]),
+            Constraint {
+                definition: Some("(price > 0::numeric)".into()),
+                ..constraint("orders_price_check", ConstraintKind::Check, &[])
+            },
+        ]
+    );
+    assert_eq!(session.constraints(&schema, "v").await.unwrap(), vec![]);
+    for drop in [&schema, &other] {
+        session
+            .execute(&format!("drop schema {drop} cascade"), 10)
+            .await
+            .unwrap();
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+async fn reads_exclusion_constraints() {
+    let (config, password) = require_postgres!();
+    let target = ConnectTarget::Postgres { config, password };
+    let schema = format!("querymoon_test_excl_{}", std::process::id());
+    let session = Session::connect(&target).await.unwrap();
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.rooms (during tsrange, exclude using gist (during with &&))"
+        ),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    assert_eq!(
+        session.constraints(&schema, "rooms").await.unwrap(),
+        vec![Constraint {
+            name: Some("rooms_during_excl".into()),
+            kind: ConstraintKind::Exclusion,
+            columns: vec!["during".into()],
+            references: None,
+            definition: Some("USING gist (during WITH &&)".into()),
+        }]
+    );
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
+        .await
+        .unwrap();
+    session.close().await;
+}
+
+#[tokio::test]
+async fn foreign_keys_to_partitioned_tables_show_once() {
+    let (config, password) = require_postgres!();
+    let target = ConnectTarget::Postgres { config, password };
+    let schema = format!("querymoon_test_part_{}", std::process::id());
+    let session = Session::connect(&target).await.unwrap();
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.ev (id int, r int, primary key (id, r)) partition by list (r)"
+        ),
+        format!("create table {schema}.ev1 partition of {schema}.ev for values in (1)"),
+        format!("create table {schema}.ev2 partition of {schema}.ev for values in (2)"),
+        format!(
+            "create table {schema}.po (eid int, er int, foreign key (eid, er) references {schema}.ev) \
+             partition by list (er)"
+        ),
+        format!("create table {schema}.po1 partition of {schema}.po for values in (1)"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    let names = |constraints: Vec<Constraint>| -> Vec<Option<String>> {
+        constraints
+            .into_iter()
+            .filter(|c| c.kind == ConstraintKind::ForeignKey)
+            .map(|c| c.name)
+            .collect()
+    };
+    let key = [Some("po_eid_er_fkey".to_owned())];
+    // One per declared key, not one per referenced partition; the partition
+    // shows the key it inherits.
+    for table in ["po", "po1"] {
+        assert_eq!(
+            names(session.constraints(&schema, table).await.unwrap()),
+            key,
+            "{table}"
+        );
+    }
     session
         .execute(&format!("drop schema {schema} cascade"), 10)
         .await

@@ -343,6 +343,22 @@ describe("ConnectionTree", () => {
     });
   });
 
+  it("shows a table's constraints in a folder", async () => {
+    const fake = fakeTreeBackend([summary("local")]);
+    render(<Harness backend={fake.backend} actions={actions()} />);
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /local/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /main/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /Tables/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^users/ }));
+    fireEvent.doubleClick(await screen.findByRole("treeitem", { name: /^Constraints/ }));
+    const primary = await screen.findByRole("treeitem", { name: /users_pkey/ });
+    expect(primary).toHaveTextContent("id · primary key");
+    expect(primary.querySelector(".tree-icon--key")).not.toBeNull();
+    const foreign = screen.getByRole("treeitem", { name: /users_team_fkey/ });
+    expect(foreign).toHaveTextContent("team_id → teams(id) · on delete cascade");
+    expect(foreign.querySelector(".tree-icon--link")).not.toBeNull();
+  });
+
   it("offers new SQL files on connections and SQL folders", async () => {
     const acts = actions();
     const fake = fakeTreeBackend([summary("local")]);

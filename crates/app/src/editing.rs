@@ -510,6 +510,7 @@ mod tests {
             data_type: String::new(),
             nullable: true,
             primary_key,
+            foreign_key: false,
         }
     }
 

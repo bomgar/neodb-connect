@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { IndexInfo, TreeNode } from "../backend";
+import type { ConstraintInfo, IndexInfo, TreeNode } from "../backend";
 import { defaultChildren, summary } from "../test/treeBackend";
 import {
   type ChildState,
   childKey,
   connectionKey,
+  constraintDetail,
   detailOf,
   flatten,
   indexDetail,
@@ -28,10 +29,37 @@ const nodes: TreeNode[] = [
   },
   { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "columns" },
   { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "indexes" },
-  { kind: "column", name: "id", dataType: "int", nullable: false, primaryKey: true },
+  {
+    kind: "folder",
+    connectionId: "a",
+    schema: "public",
+    relation: "users",
+    folder: "constraints",
+  },
+  {
+    kind: "column",
+    name: "id",
+    dataType: "int",
+    nullable: false,
+    primaryKey: true,
+    foreignKey: false,
+  },
   { kind: "index", ...index() },
+  { kind: "constraint", ...constraint() },
+  { kind: "constraint", ...constraint({ name: null, constraintKind: "check", columns: [] }) },
   { kind: "message", text: "nothing here", error: false },
 ];
+
+function constraint(overrides: Partial<ConstraintInfo> = {}): ConstraintInfo {
+  return {
+    name: "users_pkey",
+    constraintKind: "primaryKey",
+    columns: ["id"],
+    references: null,
+    definition: null,
+    ...overrides,
+  };
+}
 
 function index(overrides: Partial<IndexInfo> = {}): IndexInfo {
   return {
@@ -58,9 +86,12 @@ describe("tree model", () => {
       "c:a/r:users",
       "c:a/d:columns",
       "c:a/d:indexes",
+      "c:a/d:constraints",
       "c:a/col:id",
       "c:a/i:users_pkey",
-      "c:a/m:9",
+      "c:a/k:primaryKey:users_pkey",
+      "c:a/k:check:11",
+      "c:a/m:12",
     ]);
     expect(connectionKey("a")).toBe("c:a");
   });
@@ -71,9 +102,25 @@ describe("tree model", () => {
       null,
       { kind: "schema", connectionId: "a", schema: "public" },
       { kind: "group", connectionId: "a", schema: "public", relationKind: "view" },
-      { kind: "relation", connectionId: "a", schema: "public", relation: "users", indexable: true },
+      {
+        kind: "relation",
+        connectionId: "a",
+        schema: "public",
+        relation: "users",
+        relationKind: "table",
+        indexable: true,
+      },
       { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "columns" },
       { kind: "folder", connectionId: "a", schema: "public", relation: "users", folder: "indexes" },
+      {
+        kind: "folder",
+        connectionId: "a",
+        schema: "public",
+        relation: "users",
+        folder: "constraints",
+      },
+      null,
+      null,
       null,
       null,
       null,
@@ -89,8 +136,11 @@ describe("tree model", () => {
       "users",
       "Columns",
       "Indexes",
+      "Constraints",
       "id",
       "users_pkey",
+      "users_pkey",
+      "check",
       "nothing here",
     ]);
     expect(
@@ -104,13 +154,23 @@ describe("tree model", () => {
       null,
       null,
       null,
+      null,
       "int not null",
       "id · primary key",
+      "id · primary key",
+      "",
       null,
     ]);
-    expect(
-      detailOf({ kind: "column", name: "x", dataType: "text", nullable: true, primaryKey: false }),
-    ).toBe("text");
+    const column = {
+      kind: "column",
+      name: "x",
+      dataType: "text",
+      nullable: true,
+      primaryKey: false,
+      foreignKey: false,
+    } as const;
+    expect(detailOf(column)).toBe("text");
+    expect(detailOf({ ...column, foreignKey: true })).toBe("text · foreign key");
   });
 
   it("marks the active database, the only one that expands", () => {
@@ -138,6 +198,41 @@ describe("tree model", () => {
     expect(indexDetail(index({ ...plain, method: null, partial: true, columns: [] }))).toBe(
       "partial",
     );
+  });
+
+  it("describes constraints by columns, target or condition", () => {
+    expect(constraintDetail(constraint({ columns: ["a", "b"] }))).toBe("a, b · primary key");
+    expect(constraintDetail(constraint({ name: null, columns: ["a", "b"] }))).toBe("a, b");
+    expect(constraintDetail(constraint({ name: "u", constraintKind: "unique" }))).toBe(
+      "id · unique",
+    );
+    const target = { schema: null, table: "t", columns: [], onDelete: null, onUpdate: null };
+    const fk = (references: ConstraintInfo["references"]) =>
+      constraintDetail(constraint({ constraintKind: "foreignKey", columns: ["x"], references }));
+    expect(fk(target)).toBe("x → t");
+    expect(
+      fk({ schema: "shop", table: "t", columns: ["a"], onDelete: "cascade", onUpdate: "set null" }),
+    ).toBe("x → shop.t(a) · on delete cascade · on update set null");
+    expect(fk(null)).toBe("x");
+    expect(
+      constraintDetail(
+        constraint({ name: "c", constraintKind: "check", columns: [], definition: "(x > 0)" }),
+      ),
+    ).toBe("check (x > 0)");
+    expect(
+      constraintDetail(
+        constraint({ name: null, constraintKind: "check", columns: [], definition: "(x > 0)" }),
+      ),
+    ).toBe("(x > 0)");
+    expect(
+      constraintDetail(
+        constraint({
+          name: "e",
+          constraintKind: "exclusion",
+          definition: "USING gist (r WITH &&)",
+        }),
+      ),
+    ).toBe("exclude USING gist (r WITH &&)");
   });
 
   it("checks key ancestry", () => {

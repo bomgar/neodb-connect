@@ -210,12 +210,41 @@ export type NodeRef =
       connectionId: string;
       schema: string;
       relation: string;
+      /** Tables get a Constraints folder. */
+      relationKind: RelationKind;
       indexable: boolean;
     }
   | { kind: "folder"; connectionId: string; schema: string; relation: string; folder: FolderKind };
 
 /** Mirrors `connections::FolderKind`: a folder under a relation. */
-export type FolderKind = "columns" | "indexes";
+export type FolderKind = "columns" | "indexes" | "constraints";
+
+/** Mirrors `driver::ConstraintKind`. */
+export type ConstraintKind = "primaryKey" | "foreignKey" | "unique" | "check" | "exclusion";
+
+/** Mirrors `driver::Constraint` (NOT NULL is shown on columns, not here). */
+export type ConstraintInfo = {
+  /** Null where the engine reports none (SQLite, except named checks). */
+  name: string | null;
+  constraintKind: ConstraintKind;
+  /** Constrained columns; empty for checks. */
+  columns: string[];
+  references: ForeignKeyTarget | null;
+  /** Check: the parenthesized condition; exclusion: `USING <method> (...)`. */
+  definition: string | null;
+};
+
+/** Mirrors `driver::ForeignKeyTarget`. */
+export type ForeignKeyTarget = {
+  /** Null when it is the constrained table's own schema. */
+  schema: string | null;
+  table: string;
+  /** Empty when implicit (SQLite: the primary key). */
+  columns: string[];
+  /** Lower case; null for the default (no action). */
+  onDelete: string | null;
+  onUpdate: string | null;
+};
 
 /** Mirrors `driver::Index`. */
 export type IndexInfo = {
@@ -256,8 +285,17 @@ export type TreeNode =
       indexable: boolean;
     }
   | { kind: "folder"; connectionId: string; schema: string; relation: string; folder: FolderKind }
-  | { kind: "column"; name: string; dataType: string; nullable: boolean; primaryKey: boolean }
+  | {
+      kind: "column";
+      name: string;
+      dataType: string;
+      nullable: boolean;
+      primaryKey: boolean;
+      /** Part of a foreign key. */
+      foreignKey: boolean;
+    }
   | ({ kind: "index" } & IndexInfo)
+  | ({ kind: "constraint" } & ConstraintInfo)
   | { kind: "message"; text: string; error: boolean };
 
 export type SslMode = "disable" | "prefer" | "require";

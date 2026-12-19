@@ -156,11 +156,17 @@ user still match the saved connection (MySQL: host, port and user); after changi
 one of them, type the password to test.
 
 The tree shows each connection's SQL files and, once connected, its schemas
-(MySQL: its databases, all those the user may access), tables and views. Each table has a **Columns** and an **Indexes** folder (views only
-Columns; PostgreSQL materialized views both). An index shows its columns or
+(MySQL: its databases, all those the user may access), tables and views. Each table has a **Columns**, an **Indexes** and a **Constraints** folder (views only
+Columns; PostgreSQL materialized views Columns and Indexes). An index shows its columns or
 expressions and whether it is the primary key, unique (or backs a unique
 constraint), its method when not `btree`, and the `WHERE` of a partial index
-(SQLite shows `partial`). Right-click (or Shift+F10) a connection to connect,
+(SQLite shows `partial`). A constraint shows its kind and columns: the primary
+key, foreign keys with the referenced table and columns and their `ON DELETE` /
+`ON UPDATE` actions, unique and check constraints (with their condition) and
+PostgreSQL exclusion constraints; NOT NULL shows on the column instead. Primary
+key columns have a key icon, foreign key columns a link icon and `foreign key`
+in their detail. SQLite does not name primary key, unique and foreign key
+constraints, so the tree shows their kind instead. Right-click (or Shift+F10) a connection to connect,
 disconnect, refresh, edit or delete it. Deleting keeps the SQL files.
 
 For PostgreSQL the tree lists the **databases** of the server above the schemas;

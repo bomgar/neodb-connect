@@ -78,7 +78,14 @@ export type GridEditing = {
  * The cell being edited: row, display position and the text so far; `fromNull`
  * when it was NULL (an empty text then keeps it NULL, `x` is for setting it).
  */
-type InlineEdit = { row: number; col: number; text: string; fromNull: boolean };
+type InlineEdit = {
+  row: number;
+  col: number;
+  text: string;
+  fromNull: boolean;
+  /** Started with the mouse: the text is selected, so typing replaces it. */
+  replace: boolean;
+};
 
 /** Key of the row-number column in the resized widths. */
 const NUMBER_COLUMN = -1;
@@ -197,7 +204,7 @@ export function ResultGrid({
   };
 
   /** Starts editing a cell (display position `col`), or says why it cannot be. */
-  const startEdit = (row: number, col: number) => {
+  const startEdit = (row: number, col: number, replace = false) => {
     if (!editing) {
       return;
     }
@@ -211,7 +218,7 @@ export function ResultGrid({
     onSelect?.(row);
     inlineEnded.current = false;
     const value = valueAt(row, column);
-    setInline({ row, col, text: value ?? "", fromNull: value === null });
+    setInline({ row, col, text: value ?? "", fromNull: value === null, replace });
   };
 
   /** Ends inline editing, keeping the text unless cancelled; `move` steps the cursor. */
@@ -362,7 +369,7 @@ export function ResultGrid({
   const cellMenu = (row: number, col: number): MenuItem[] => {
     const column = shown[col] ?? 0;
     const items: MenuItem[] = [
-      { label: "Edit cell (i)", onSelect: () => startEdit(row, col) },
+      { label: "Edit cell (i)", onSelect: () => startEdit(row, col, true) },
       { label: "Set NULL (x)", onSelect: () => setNull(row, col) },
     ];
     if (editing?.changes[row]?.[column] !== undefined) {
@@ -515,6 +522,15 @@ export function ResultGrid({
                           rows={1}
                           spellCheck={false}
                           value={inline.text}
+                          onFocus={(e) => {
+                            // Mouse: select all, typing replaces; `i`: cursor at the end.
+                            const input = e.currentTarget;
+                            if (inline.replace) {
+                              input.select();
+                            } else {
+                              input.setSelectionRange(input.value.length, input.value.length);
+                            }
+                          }}
                           onChange={(e) => setInline({ ...inline, text: e.target.value })}
                           onBlur={() => finishEdit(true)}
                           onKeyDown={(e) => {
@@ -549,7 +565,7 @@ export function ResultGrid({
                       onDoubleClick={(e) => {
                         if (editing && editing.blocker(rowIndex, index) === null) {
                           e.stopPropagation();
-                          startEdit(rowIndex, position);
+                          startEdit(rowIndex, position, true);
                         }
                       }}
                       onContextMenu={(e) => {

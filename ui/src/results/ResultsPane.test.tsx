@@ -835,6 +835,20 @@ describe("ResultsPane", () => {
       expect(screen.getByText("1 changed cell")).toBeInTheDocument();
     });
 
+    it("selects the text on double-click, so typing replaces it; i keeps it", async () => {
+      const { grid } = await editable();
+      fireEvent.doubleClick(screen.getByText("b"));
+      const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 1]);
+      await userEvent.keyboard("bee{Enter}");
+      expect(texts()).toEqual(["1", "a", "2", "bee"]);
+      fireEvent.keyDown(grid, { key: "i" });
+      const again = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect([again.selectionStart, again.selectionEnd]).toEqual([3, 3]);
+      await userEvent.keyboard("s{Enter}");
+      expect(texts()).toEqual(["1", "a", "2", "bees"]);
+    });
+
     it("edits on double-click and from the context menu; key cells only open the row", async () => {
       const { grid } = await editable();
       fireEvent.doubleClick(screen.getByText("b"));

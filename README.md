@@ -366,7 +366,8 @@ Running anywhere else (a buffer without a file, a file outside a connection's
   header to reorder columns, drag its right edge to resize.
 - **Editing cells:** results of a query on one table that include its primary
   key (SQLite: or its `rowid`) can be edited; the toolbar says "Editable", or
-  "Read-only" with the reason as tooltip. `i` or a double-click edits the cell
+  "Read-only" with the reason as tooltip. `i` edits the cell (cursor at the
+  end), a double-click too with the text selected so typing replaces it
   (`Enter` or `Tab` keeps the value, `Shift-Enter` adds a line, `Esc` cancels),
   `x` sets it to `NULL`, `u` undoes its change; the same from the right-click
   menu. Changed cells are highlighted. **Save** shows the `UPDATE` statements in

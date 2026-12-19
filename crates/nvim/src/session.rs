@@ -233,6 +233,37 @@ pub async fn open_file(nvim: &Nvim, path: &std::path::Path) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+/// Shows a preview of edited result cells (see the plugin's `preview_edits`);
+/// scheduled, like [`OPEN_LUA`], so a pending prompt does not block the request.
+pub const PREVIEW_EDITS_LUA: &str = "local querymoon = require('querymoon') \
+     local id, title, lines = ... \
+     vim.schedule(function() querymoon.preview_edits(id, title, lines) end)";
+
+/// Shows statements that save edited result cells in a floating window, with
+/// keys to apply or abort them (through the language server, by `id`).
+///
+/// # Errors
+///
+/// The RPC call fails or the plugin is not loaded.
+pub async fn preview_edits(
+    nvim: &Nvim,
+    id: u64,
+    title: &str,
+    lines: &[String],
+) -> Result<(), String> {
+    nvim.exec_lua(
+        PREVIEW_EDITS_LUA,
+        vec![
+            Value::from(id),
+            Value::from(title),
+            Value::Array(lines.iter().map(|l| Value::from(l.as_str())).collect()),
+        ],
+    )
+    .await
+    .map(drop)
+    .map_err(|e| e.to_string())
+}
+
 /// How long saving and quitting may take before the app gives up on Neovim.
 pub const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 

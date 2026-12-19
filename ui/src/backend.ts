@@ -473,7 +473,17 @@ export type QueryEvent =
     }
   | { type: "runFinished"; runId: number; status: RunStatus }
   | { type: "runRejected"; path: string | null; connectionId: string; message: string }
-  | { type: "resultClosed"; connectionId: string; resultId: number; message: string };
+  | { type: "resultClosed"; connectionId: string; resultId: number; message: string }
+  | { type: "editsApplied"; runId: number; index: number; message: string }
+  | {
+      type: "editsFailed";
+      runId: number;
+      index: number;
+      /** The loaded row that conflicted or failed, if one did. */
+      row: number | null;
+      message: string;
+    }
+  | { type: "editsAborted"; runId: number; index: number };
 
 export const QUERY_EVENT = "query-event";
 
@@ -500,6 +510,38 @@ export function sortResult(
   descending: boolean,
 ): Promise<SingleResult> {
   return invoke<SingleResult>("result_sort", { runId, index, column, descending });
+}
+
+/** Mirrors `editing::Editability`. */
+export type Editability =
+  | {
+      type: "editable";
+      /** The table rows are written back to, e.g. `public.users`. */
+      table: string;
+      /** Per column: why it cannot be edited (`null`: it can). */
+      locked: (string | null)[];
+    }
+  | { type: "readOnly"; reason: string };
+
+/** Mirrors `editing::RowEdit`: new values for cells of one loaded row. */
+export type RowEdit = {
+  row: number;
+  /** The row as loaded. */
+  original: Cell[];
+  changes: { column: number; value: Cell }[];
+};
+
+/** Whether the result of statement `index` of run `runId` can be edited. */
+export function resultEditability(runId: number, index: number): Promise<Editability> {
+  return invoke<Editability>("result_editability", { runId, index });
+}
+
+/**
+ * Shows the statements that save edited cells in Neovim, where they are applied
+ * or aborted; the outcome arrives as an `edits*` query event.
+ */
+export function previewEdits(runId: number, index: number, edits: RowEdit[]): Promise<void> {
+  return invoke<void>("result_preview_edits", { runId, index, edits });
 }
 
 /** Mirrors `export::Format`. */

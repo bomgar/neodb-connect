@@ -14,7 +14,7 @@ keyring-core = "1.1.0"
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
 native-tls = "0.2.18"
 postgres-native-tls = "0.5.3"
-rusqlite = { version = "0.44.0", features = ["bundled", "column_decltype"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "column_decltype", "column_metadata"] }
 serde = { version = "1.0.230", features = ["derive"] }
 # preserve_order: JSON columns keep their key order when exported compactly.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

@@ -300,6 +300,53 @@ impl PgSession {
             .map_err(|e| describe(&e))
     }
 
+    /// Names of the table columns with the given oids and numbers.
+    pub async fn source_columns(
+        &self,
+        origins: &[Option<super::ColumnOrigin>],
+    ) -> Result<Vec<Option<super::SourceColumn>>, DbError> {
+        use super::ColumnOrigin;
+        let mut tables: Vec<u32> = origins
+            .iter()
+            .filter_map(|o| match o {
+                Some(ColumnOrigin::Oid { table, .. }) => Some(*table),
+                _ => None,
+            })
+            .collect();
+        tables.sort_unstable();
+        tables.dedup();
+        let mut names = std::collections::HashMap::new();
+        if !tables.is_empty() {
+            let rows = self
+                .strings(
+                    "select c.oid, n.nspname::text, c.relname::text, a.attnum, a.attname::text \
+                     from pg_catalog.pg_attribute a \
+                     join pg_catalog.pg_class c on c.oid = a.attrelid \
+                     join pg_catalog.pg_namespace n on n.oid = c.relnamespace \
+                     where c.oid = any($1) and a.attnum > 0 and not a.attisdropped",
+                    &[&tables],
+                )
+                .await?;
+            for row in &rows {
+                names.insert(
+                    (row.get::<_, u32>(0), row.get::<_, i16>(3)),
+                    super::SourceColumn {
+                        schema: row.get(1),
+                        table: row.get(2),
+                        column: row.get(4),
+                    },
+                );
+            }
+        }
+        Ok(origins
+            .iter()
+            .map(|origin| match origin {
+                Some(ColumnOrigin::Oid { table, column }) => names.get(&(*table, *column)).cloned(),
+                _ => None,
+            })
+            .collect())
+    }
+
     pub async fn check(&self, sql: &str) -> Result<Option<Problem>, DbError> {
         match self.client.prepare(sql).await {
             Ok(_) => Ok(None),

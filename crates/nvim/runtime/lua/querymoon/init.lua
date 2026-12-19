@@ -19,10 +19,12 @@ local state = {
   channel = nil,
   -- Buffer-local mappings in SQL buffers, from the app's config.toml:
   -- action ("statement", "selection", "file", "cancel", "commit", "rollback",
-  -- "auto_commit") -> keys.
+  -- "auto_commit"; "apply_edits", "abort_edits" in the edit preview) -> keys.
   keymaps = {},
   -- Set on the first attach (start screen handling happens once).
   attached = false,
+  -- The open preview of edited result cells: { id, win, buf }.
+  preview = nil,
 }
 
 -- What each mapping action does: mode and <Plug> mapping.
@@ -219,6 +221,125 @@ function M.toggle_auto_commit()
   connection_command("querymoon.toggleAutoCommit")
 end
 
+-- Edited result cells (decision record 0032): the app shows the statements
+-- that save them in a floating window; applying or aborting goes through the
+-- language server, which owns the waiting edits.
+
+--- Closes the preview window (without answering the app); returns what it showed.
+local function close_preview()
+  local preview = state.preview
+  state.preview = nil
+  if preview and vim.api.nvim_win_is_valid(preview.win) then
+    pcall(vim.api.nvim_win_close, preview.win, true)
+  end
+  return preview
+end
+
+--- Tells the server to apply or abort the previewed edits.
+local function answer_edits(command, preview)
+  local client = vim.lsp.get_clients({ name = "querymoon" })[1]
+  if not client then
+    vim.notify(
+      "querymoon: the language server is not running, so the changes were not applied",
+      vim.log.levels.ERROR
+    )
+    return
+  end
+  client:request("workspace/executeCommand", { command = command, arguments = { { id = preview.id } } }, function() end)
+end
+
+local function finish_edits(command)
+  local preview = close_preview()
+  if not preview then
+    vim.notify("querymoon: no changes are waiting to be applied", vim.log.levels.WARN)
+    return
+  end
+  answer_edits(command, preview)
+end
+
+--- Applies the changes shown in the preview window.
+function M.apply_edits()
+  finish_edits("querymoon.applyEdits")
+end
+
+--- Closes the preview window without applying (the edits stay in the grid).
+function M.abort_edits()
+  finish_edits("querymoon.abortEdits")
+end
+
+--- The size of the preview window for `lines` (wrapped long lines included).
+function M._preview_size(lines, columns, rows)
+  local max_width = math.max(20, columns - 8)
+  local longest = 0
+  for _, line in ipairs(lines) do
+    longest = math.max(longest, vim.fn.strdisplaywidth(line))
+  end
+  local width = math.min(max_width, math.max(50, longest + 1))
+  local height = 0
+  for _, line in ipairs(lines) do
+    height = height + math.max(1, math.ceil(vim.fn.strdisplaywidth(line) / width))
+  end
+  return width, math.max(1, math.min(height, rows - 6))
+end
+
+--- Shows statements that save edited result cells, read-only, in a floating
+--- window with keys to apply (default <CR>) or abort (q, <Esc>). Called by the
+--- app; a preview still open is replaced (the app dropped its edits).
+function M.preview_edits(id, title, lines)
+  close_preview()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local bo = vim.bo[buf]
+  bo.buftype = "nofile"
+  bo.bufhidden = "wipe"
+  bo.swapfile = false
+  bo.modifiable = false
+  bo.filetype = "sql"
+  local keys = state.keymaps or {}
+  local apply, abort = keys.apply_edits, keys.abort_edits
+  local hints = {}
+  if apply then
+    vim.keymap.set("n", apply, M.apply_edits, { buffer = buf, nowait = true, desc = "Apply the changes" })
+    table.insert(hints, apply .. " apply")
+  end
+  for _, key in ipairs({ abort, "<Esc>" }) do
+    if key then
+      vim.keymap.set("n", key, M.abort_edits, { buffer = buf, nowait = true, desc = "Abort the changes" })
+    end
+  end
+  table.insert(hints, (abort and (abort .. " / ") or "") .. "<Esc> abort")
+  local width, height = M._preview_size(lines, vim.o.columns, vim.o.lines)
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
+    col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+    style = "minimal",
+    border = "rounded",
+    title = " Save " .. title .. "? ",
+    title_pos = "center",
+    footer = " " .. table.concat(hints, "  ·  ") .. " ",
+    footer_pos = "center",
+  })
+  -- Long statements wrap, in this window only.
+  vim.api.nvim_set_option_value("wrap", true, { win = win, scope = "local" })
+  vim.api.nvim_set_option_value("linebreak", true, { win = win, scope = "local" })
+  state.preview = { id = id, win = win, buf = buf }
+  -- Closed some other way (:q, <C-w>c): the changes are not applied.
+  vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      local preview = state.preview
+      if preview and preview.win == win then
+        state.preview = nil
+        answer_edits("querymoon.abortEdits", preview)
+      end
+    end,
+  })
+end
+
 --- Defines the <Plug> mappings and user commands (global, idempotent).
 local function define_commands()
   vim.keymap.set("n", actions.statement.plug, function()
@@ -252,6 +373,16 @@ local function define_commands()
     "QuerymoonRollback",
     M.rollback,
     { desc = "Roll back the connection's transaction" }
+  )
+  vim.api.nvim_create_user_command(
+    "QuerymoonApplyEdits",
+    M.apply_edits,
+    { desc = "Apply the edited result cells shown in the preview" }
+  )
+  vim.api.nvim_create_user_command(
+    "QuerymoonAbortEdits",
+    M.abort_edits,
+    { desc = "Close the preview of edited result cells without applying them" }
   )
   vim.api.nvim_create_user_command(
     "QuerymoonAutoCommit",
@@ -434,7 +565,10 @@ function M._attach(opts)
     group = group,
     pattern = "sql",
     callback = function(ev)
-      start_client(ev.buf)
+      -- Files only: not the preview of edited cells or other scratch buffers.
+      if vim.bo[ev.buf].buftype == "" then
+        start_client(ev.buf)
+      end
     end,
   })
   vim.api.nvim_create_autocmd("BufEnter", {

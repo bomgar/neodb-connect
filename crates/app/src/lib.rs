@@ -6,6 +6,7 @@ pub mod closing;
 pub mod commands;
 pub mod config;
 pub mod connections;
+pub mod editing;
 pub mod editor;
 pub mod execution;
 pub mod export;
@@ -221,6 +222,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::catalog_refresh,
         commands::theme_current,
         commands::result_sort,
+        commands::result_editability,
+        commands::result_preview_edits,
         commands::result_settings,
         commands::result_settings_set,
         commands::copy_rows,

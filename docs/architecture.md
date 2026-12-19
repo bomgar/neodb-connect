@@ -24,10 +24,10 @@ result panel").
 
 | Part | Responsibility |
 |---|---|
-| `crates/app` (`querymoon`) | Tauri app: startup glue, Tauri commands (thin wrappers), editor lifecycle, connection manager, execution (runs, paging, cancel), exports, theme, settings, file watcher |
+| `crates/app` (`querymoon`) | Tauri app: startup glue, Tauri commands (thin wrappers), editor lifecycle, connection manager, execution (runs, paging, cancel), editing result cells, exports, theme, settings, file watcher |
 | `crates/nvim` (`querymoon-nvim`) | Find and version-check Neovim, spawn it, UI session (nvim-rs), redraw parsing and grid model; the embedded Lua plugin in `runtime/` |
-| `crates/lsp` (`querymoon-lsp`) | In-process language server (tower-lsp-server): documents, connection binding, `querymoon.run`/`querymoon.cancel`/commit/rollback, diagnostics, SQL analysis, completion/hover/definition; the app implements its `Executor` trait |
-| `crates/db` (`querymoon-db`) | `connection.toml` schema, working-directory store, keychain secrets, drivers (PostgreSQL, MySQL / MariaDB, SQLite), statement splitter, paged execution, checks, schema catalog, CSV/TSV/JSON Lines writers |
+| `crates/lsp` (`querymoon-lsp`) | In-process language server (tower-lsp-server): documents, connection binding, `querymoon.run`/`querymoon.cancel`/commit/rollback/apply or abort edits, diagnostics, SQL analysis, completion/hover/definition; the app implements its `Executor` trait |
+| `crates/db` (`querymoon-db`) | `connection.toml` schema, working-directory store, keychain secrets, drivers (PostgreSQL, MySQL / MariaDB, SQLite), statement splitter, paged execution (result columns know their table column), checks, schema catalog, CSV/TSV/JSON Lines writers |
 | `ui/` | React frontend: editor canvas, connection tree and dialogs, result panel, theme as CSS variables. `ui/src/backend.ts` is the only place that calls Tauri commands |
 
 ## Startup
@@ -218,6 +218,18 @@ exported.
   `<file>.partial`, renamed when complete. The panel keeps exports by run and
   statement (`useQueryResults`), so progress, Cancel and the outcome survive
   switching statements or buffers.
+
+- **Editing cells** (ADR 0032): result columns carry their origin from the driver
+  (kept in the backend, not sent). When a result is shown the panel asks whether
+  it can be edited (`result_editability`: one table, its primary key in the
+  result; `editing.rs` decides, `execution/edits.rs` asks the database once per
+  result). Save sends the loaded and new values per row (`result_preview_edits`);
+  the backend writes the `UPDATE`s, keeps them under an id and has the Lua plugin
+  show them in a floating window. Its keys send `querymoon.applyEdits` /
+  `querymoon.abortEdits` to the language server, which calls the `Executor`: the
+  app runs them in the connection's session (own transaction, or a savepoint in
+  an open one), requires one matched row each, and reports `edits*` query
+  events; after `editsApplied` the panel re-runs the statement.
 
 The webview runs under a strict content security policy (`tauri.conf.json`:
 only the app's own scripts, styles, images and fonts, `connect-src` only Tauri

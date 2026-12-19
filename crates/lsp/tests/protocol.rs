@@ -163,6 +163,8 @@ struct FakeExecutor {
     created: std::sync::atomic::AtomicBool,
     /// Transaction actions: (connection, action).
     transactions: Mutex<Vec<(String, TransactionAction)>>,
+    /// Edits applied or aborted: (what, id).
+    edits: Mutex<Vec<(&'static str, u64)>>,
 }
 
 fn test_catalog() -> querymoon_db::driver::catalog::Catalog {
@@ -243,6 +245,23 @@ impl Executor for FakeExecutor {
                 other => Ok(format!("{other:?} done")),
             }
         })
+    }
+
+    /// Edits 1 apply; others are not waiting.
+    fn apply_edits(&self, id: u64) -> BoxFuture<'_, Result<String, String>> {
+        self.edits.lock().unwrap().push(("apply", id));
+        Box::pin(async move {
+            if id == 1 {
+                Ok("saved 1 row".to_owned())
+            } else {
+                Err("not waiting".to_owned())
+            }
+        })
+    }
+
+    fn abort_edits(&self, id: u64) -> BoxFuture<'_, Result<String, String>> {
+        self.edits.lock().unwrap().push(("abort", id));
+        Box::pin(async { Ok("not applied".to_owned()) })
     }
 
     fn catalog(
@@ -389,7 +408,9 @@ async fn initialize_reports_capabilities() {
             "querymoon.cancel",
             "querymoon.commit",
             "querymoon.rollback",
-            "querymoon.toggleAutoCommit"
+            "querymoon.toggleAutoCommit",
+            "querymoon.applyEdits",
+            "querymoon.abortEdits"
         ])
     );
     assert_eq!(client.request("shutdown", Value::Null).await, Value::Null);
@@ -834,6 +855,32 @@ async fn transaction_commands_act_on_the_connection_and_report() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn edit_commands_apply_or_abort_and_answer() {
+    let mut f = fixture("pg", SQL).await;
+    for (command, id, kind, ok, text) in [
+        ("querymoon.applyEdits", 1, 3, true, "saved 1 row"),
+        ("querymoon.applyEdits", 2, 1, false, "not waiting"),
+        ("querymoon.abortEdits", 3, 3, true, "not applied"),
+    ] {
+        let answer = f
+            .client
+            .request(
+                "workspace/executeCommand",
+                json!({"command": command, "arguments": [{"id": id}]}),
+            )
+            .await;
+        assert_eq!(answer, json!({"ok": ok, "message": text}));
+        let message = f.client.expect("window/showMessage").await;
+        assert_eq!(message["type"], kind, "{message}");
+        assert_eq!(message["message"], text);
+    }
+    assert_eq!(
+        *f.executor.edits.lock().unwrap(),
+        [("apply", 1), ("apply", 2), ("abort", 3)]
+    );
 }
 
 #[tokio::test]

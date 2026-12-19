@@ -48,7 +48,7 @@ pub enum TransactionEnd {
 /// The per-session settings and state kept by the app.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Flags {
-    auto_commit: bool,
+    pub(super) auto_commit: bool,
     transaction: TransactionState,
 }
 
@@ -62,7 +62,7 @@ impl Default for Flags {
 }
 
 impl Execution {
-    fn flags(&self, connection: &ConnectionId) -> Flags {
+    pub(super) fn flags(&self, connection: &ConnectionId) -> Flags {
         lock(&self.transactions)
             .get(connection)
             .copied()

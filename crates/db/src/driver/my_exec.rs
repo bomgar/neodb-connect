@@ -15,8 +15,8 @@
 
 use super::mysql::{Killer, describe, exec_error, is_lost};
 use super::result::{
-    Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
-    command_of, counts_rows,
+    Cell, CellValues, ColumnKind, ColumnOrigin, ExecError, MAX_MODIFYING_ROWS, Outcome, Page,
+    ResultColumn, command_of, counts_rows,
 };
 use super::{DbError, TransactionState};
 use crate::split::{Dialect, modifies_data};
@@ -143,6 +143,11 @@ enum Command {
         sql: String,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    /// Runs an `UPDATE` and answers with the rows it matched.
+    Update {
+        sql: String,
+        reply: oneshot::Sender<Result<u64, ExecError>>,
+    },
     State {
         reply: oneshot::Sender<Result<TransactionState, DbError>>,
     },
@@ -226,6 +231,16 @@ impl MyExec {
         self.ask(|reply| Command::Batch { sql, reply })
             .await
             .unwrap_or_else(|| Err(gone()))
+    }
+
+    /// Runs an `UPDATE` (closing the open result) and returns the rows it
+    /// matched: also those whose values did not change, which MySQL's affected
+    /// rows leave out.
+    pub async fn update(&self, sql: &str) -> Result<u64, ExecError> {
+        let sql = sql.to_owned();
+        self.ask(|reply| Command::Update { sql, reply })
+            .await
+            .unwrap_or_else(|| Err(gone().into()))
     }
 
     /// The transaction state: asked on the server, or as it was when the open
@@ -329,6 +344,7 @@ async fn first_columns(
                             name: c.name_str().into_owned(),
                             data_type,
                             kind,
+                            origin: origin_of(c),
                         }
                     })
                     .collect(),
@@ -339,6 +355,44 @@ async fn first_columns(
         }
         result.next().await?;
     }
+}
+
+/// The table column a result column comes from (none for expressions).
+fn origin_of(column: &Column) -> Option<ColumnOrigin> {
+    let table = column.org_table_str();
+    let name = column.org_name_str();
+    let schema = column.schema_str();
+    if table.is_empty() || name.is_empty() || schema.is_empty() {
+        return None;
+    }
+    Some(ColumnOrigin::Named {
+        schema: schema.into_owned(),
+        table: table.into_owned(),
+        column: name.into_owned(),
+    })
+}
+
+/// The rows an `UPDATE` matched, from the server's info (`Rows matched: 1
+/// Changed: 0  Warnings: 0`); `affected` when it says nothing about them.
+fn matched_rows(info: &str, affected: u64) -> u64 {
+    info.split("Rows matched:")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(affected)
+}
+
+async fn update(conn: &mut Conn, sql: &str) -> Result<u64, ExecError> {
+    let result = conn
+        .query_iter(sql)
+        .await
+        .map_err(|e| exec_error(&e, sql))?;
+    let matched = matched_rows(&result.info(), result.affected_rows());
+    result
+        .drop_result()
+        .await
+        .map_err(|e| exec_error(&e, sql))?;
+    Ok(matched)
 }
 
 /// Reads what is left of a result (further result sets of a `CALL` included).
@@ -378,6 +432,9 @@ impl Worker {
                 Command::Batch { sql, reply } => {
                     let result = self.conn.query_drop(sql).await.map_err(|e| describe(&e));
                     let _ = reply.send(result);
+                }
+                Command::Update { sql, reply } => {
+                    let _ = reply.send(update(&mut self.conn, &sql).await);
                 }
                 Command::State { reply } => {
                     let _ = reply.send(probe(&mut self.conn).await);
@@ -520,6 +577,17 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_matched_from_the_info() {
+        assert_eq!(
+            matched_rows("Rows matched: 1  Changed: 0  Warnings: 0", 0),
+            1
+        );
+        assert_eq!(matched_rows("Rows matched: 12  Changed: 3", 3), 12);
+        assert_eq!(matched_rows("", 2), 2);
+        assert_eq!(matched_rows("Rows matched: x", 4), 4);
+    }
 
     #[test]
     fn values_as_text_and_hex() {

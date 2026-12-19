@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { QueryEvent } from "../backend";
-import { NUMBER_COLUMN, numberRows } from "../test/resultsSource";
+import type { Editability, QueryEvent } from "../backend";
+import { NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
 import {
   type BufferResults,
+  changedCells,
+  changedValue,
   EMPTY_RESULTS,
+  editBlocker,
   formatDuration,
+  isClipped,
+  MAX_CELL_CHARS,
+  NO_EDITS,
   nextSort,
   type ResultsState,
   type RunState,
   resultsReducer,
+  rowEdits,
   type StatementState,
   summarize,
   tabLabel,
@@ -403,6 +410,7 @@ function statement(overrides: Partial<StatementState>): StatementState {
     rowsAffected: null,
     sort: null,
     sorting: false,
+    edit: NO_EDITS,
     ...overrides,
   };
 }
@@ -439,5 +447,137 @@ describe("formatting", () => {
     expect(tabLabel("select a_very_long_column_name, another_one from t", 2)).toBe(
       "3: select a_very_long_column_n…",
     );
+  });
+});
+
+describe("editing cells", () => {
+  const editable: Editability = {
+    type: "editable",
+    table: "public.t",
+    locked: ["Identifies the row (primary key); not edited", null],
+  };
+  const columns = [NUMBER_COLUMN, TEXT_COLUMN];
+  const loaded = apply(started, {
+    type: "statementFinished",
+    runId: 1,
+    index: 0,
+    elapsedMs: 1,
+    result: {
+      type: "ok",
+      outcome: {
+        type: "rows",
+        columns,
+        page: {
+          rows: [
+            ["1", "a"],
+            ["2", null],
+            ["3", `${"x".repeat(MAX_CELL_CHARS)}…`],
+          ],
+          more: false,
+        },
+      },
+      resultId: null,
+    },
+  });
+  const act = (state: ResultsState, ...actions: Parameters<typeof resultsReducer>[1][]) =>
+    actions.reduce(resultsReducer, state);
+  const edit = (state: ResultsState) => (run(state).statements[0] as StatementState).edit;
+  const withEditability = act(loaded, {
+    type: "editability",
+    runId: 1,
+    index: 0,
+    editability: editable,
+  });
+  const cell = (row: number, column: number, value: string | null) =>
+    ({ type: "editCell", runId: 1, index: 0, row, column, value }) as const;
+
+  it("starts without changes and learns whether cells can be edited", () => {
+    expect(edit(loaded)).toEqual(NO_EDITS);
+    expect(edit(withEditability).editability).toEqual(editable);
+  });
+
+  it("keeps new values, and forgets them when the loaded value comes back", () => {
+    const changed = act(withEditability, cell(0, 1, "b"), cell(1, 1, "c"), cell(1, 1, null));
+    expect(edit(changed).changes).toEqual({ 0: { 1: "b" } });
+    expect(changedCells(edit(changed))).toBe(1);
+    expect(changedValue(edit(changed), 0, 1)).toBe("b");
+    expect(changedValue(edit(changed), 1, 1)).toBeUndefined();
+    const statement = run(changed).statements[0] as StatementState;
+    expect(rowEdits(statement)).toEqual([
+      { row: 0, original: ["1", "a"], changes: [{ column: 1, value: "b" }] },
+    ]);
+    const reverted = act(changed, { type: "revertCell", runId: 1, index: 0, row: 0, column: 1 });
+    expect(edit(reverted).changes).toEqual({});
+    const two = act(withEditability, cell(1, 1, "x"), cell(0, 1, "y"));
+    expect(rowEdits(run(two).statements[0] as StatementState).map((e) => e.row)).toEqual([0, 1]);
+    expect(edit(act(two, { type: "discardEdits", runId: 1, index: 0 })).changes).toEqual({});
+  });
+
+  it("refuses edits that the result does not allow", () => {
+    const statement = (state: ResultsState) => run(state).statements[0] as StatementState;
+    expect(editBlocker(statement(loaded), 0, 1)).toMatch(/Checking/);
+    expect(editBlocker(statement(withEditability), 0, 0)).toMatch(/primary key/);
+    expect(editBlocker(statement(withEditability), 2, 1)).toMatch(/cut for the grid/);
+    expect(editBlocker(statement(withEditability), 9, 1)).toBe("No such cell");
+    expect(editBlocker(statement(withEditability), 0, 1)).toBeNull();
+    const readOnly = act(loaded, {
+      type: "editability",
+      runId: 1,
+      index: 0,
+      editability: { type: "readOnly", reason: "no key" },
+    });
+    expect(editBlocker(statement(readOnly), 0, 1)).toBe("no key");
+    expect(edit(act(readOnly, cell(0, 1, "b"))).changes).toEqual({});
+    expect(edit(act(withEditability, cell(0, 0, "9"))).changes).toEqual({});
+    expect(isClipped("x")).toBe(false);
+    expect(isClipped(null)).toBe(false);
+  });
+
+  it("locks the changes while they are previewed and follows the outcome", () => {
+    const changed = act(withEditability, cell(0, 1, "b"));
+    const previewing = act(changed, { type: "previewStarted", runId: 1, index: 0 });
+    expect(edit(previewing).previewing).toBe(true);
+    expect(editBlocker(run(previewing).statements[0] as StatementState, 0, 1)).toMatch(
+      /apply or abort/,
+    );
+    // Locked: no new values, reverts or discards.
+    const locked = act(
+      previewing,
+      cell(1, 1, "z"),
+      { type: "revertCell", runId: 1, index: 0, row: 0, column: 1 },
+      { type: "discardEdits", runId: 1, index: 0 },
+    );
+    expect(edit(locked).changes).toEqual({ 0: { 1: "b" } });
+    const aborted = act(previewing, {
+      type: "event",
+      event: { type: "editsAborted", runId: 1, index: 0 },
+    });
+    expect(edit(aborted)).toMatchObject({ previewing: false, changes: { 0: { 1: "b" } } });
+    expect(edit(aborted).message).toMatch(/Not applied/);
+    const failed = act(previewing, {
+      type: "event",
+      event: { type: "editsFailed", runId: 1, index: 0, row: 0, message: "conflict" },
+    });
+    expect(edit(failed)).toMatchObject({
+      previewing: false,
+      failedRow: 0,
+      message: "conflict",
+      changes: { 0: { 1: "b" } },
+    });
+    // Editing again clears the message; a new preview clears the failed row.
+    expect(edit(act(failed, cell(1, 1, "q"))).message).toBeNull();
+    expect(edit(act(failed, { type: "previewStarted", runId: 1, index: 0 })).failedRow).toBeNull();
+    const applied = act(previewing, {
+      type: "event",
+      event: { type: "editsApplied", runId: 1, index: 0, message: "saved" },
+    });
+    expect(edit(applied)).toMatchObject({ previewing: false, changes: {}, message: "saved" });
+    const notShown = act(previewing, {
+      type: "previewFailed",
+      runId: 1,
+      index: 0,
+      message: "no editor",
+    });
+    expect(edit(notShown)).toMatchObject({ previewing: false, message: "no editor" });
   });
 });

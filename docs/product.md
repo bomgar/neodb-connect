@@ -93,6 +93,10 @@ into the app. It runs on Linux and macOS and talks to PostgreSQL, MySQL / MariaD
 - Sorting re-runs the statement with `ORDER BY` (correct for the whole result);
   only read-only statements are run again (sort, export).
 - Vim-like keys inside the grid; cell, row and column selection.
+- Editing cells of results from one table with its primary key (SQLite: rowid):
+  inline in the grid, `NULL` included; Save shows the `UPDATE` statements in a
+  Neovim floating window to apply or abort. Rows match by key and their loaded
+  values (a row changed meanwhile saves nothing); the statement runs again after.
 - Copy as TSV (default), CSV or JSON Lines (values as the grid shows them, long
   ones cut); export of the full result to a file, streamed, values in full, in
   the current sort order.

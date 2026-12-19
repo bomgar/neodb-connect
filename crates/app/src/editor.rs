@@ -142,6 +142,20 @@ pub fn colors_from_event(event: &PluginEvent) -> Option<crate::theme::NvimColors
     })
 }
 
+/// The lines of the edit preview: each statement's lines, a blank line between
+/// statements.
+#[must_use]
+pub fn preview_lines(statements: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, statement) in statements.iter().enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        lines.extend(statement.lines().map(str::to_owned));
+    }
+    lines
+}
+
 /// Finds, version-checks and starts Neovim with `handler` receiving its redraws.
 /// Never fails: problems become [`EditorStatus::Failed`]. On success the running
 /// session is returned too.
@@ -464,6 +478,26 @@ impl Editor {
         // Not under the session lock: input, restart and exit handling need it.
         let nvim = self.nvim().await?;
         querymoon_nvim::session::open_file(&nvim, path).await
+    }
+
+    /// Shows the statements that save edited result cells in a floating window
+    /// in Neovim (applied or aborted from there, through the language server).
+    ///
+    /// # Errors
+    ///
+    /// [`NOT_RUNNING`] without a session, or the RPC error.
+    pub async fn preview_edits(
+        &self,
+        preview: &crate::execution::EditPreview,
+    ) -> Result<(), String> {
+        let nvim = self.nvim().await?;
+        querymoon_nvim::session::preview_edits(
+            &nvim,
+            preview.id,
+            &preview.title,
+            &preview_lines(&preview.statements),
+        )
+        .await
     }
 
     fn publish(&self, status: EditorStatus) {
@@ -1554,6 +1588,27 @@ mod tests {
 
         fn reveal(&self, _: &querymoon_db::config::ConnectionId, _: &str, _: &str) {}
 
+        /// Edits 1 apply; others conflict.
+        fn apply_edits(
+            &self,
+            id: u64,
+        ) -> querymoon_lsp::execute::BoxFuture<'_, Result<String, String>> {
+            Box::pin(async move {
+                if id == 1 {
+                    Ok(format!("applied {id}"))
+                } else {
+                    Err(format!("conflict {id}"))
+                }
+            })
+        }
+
+        fn abort_edits(
+            &self,
+            id: u64,
+        ) -> querymoon_lsp::execute::BoxFuture<'_, Result<String, String>> {
+            Box::pin(async move { Ok(format!("aborted {id}")) })
+        }
+
         fn check(
             &self,
             _: &querymoon_db::config::ConnectionId,
@@ -1650,6 +1705,170 @@ mod tests {
         }
         drop(session);
         editor.set_session(None).await;
+    }
+
+    /// Evaluates Lua until it returns true (or fails after a while).
+    async fn wait_for_lua(nvim: &querymoon_nvim::session::Nvim, code: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let value = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                nvim.exec_lua(code, vec![]),
+            )
+            .await
+            .expect("neovim answers")
+            .unwrap();
+            if value.as_bool() == Some(true) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "never true: {code}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One scenario; splitting it restarts Neovim per step.
+    async fn edit_previews_apply_or_abort_through_the_language_server() {
+        let home = tempfile::tempdir().unwrap();
+        let wd = home.path().join("work");
+        let sql_dir = wd.join("connections/local/sql");
+        std::fs::create_dir_all(&sql_dir).unwrap();
+        let file = sql_dir.join("edit.sql");
+        std::fs::write(&file, "select 1;").unwrap();
+        let runtime = crate::runtime_dir::RuntimeDir::create_in(home.path()).unwrap();
+        let documents = querymoon_lsp::Documents::new(&wd);
+        let _socket =
+            querymoon_lsp::socket::LspSocket::bind(&runtime.socket(), test_context(&documents))
+                .unwrap();
+        let editor = Arc::new(Editor::default());
+        let mut launch_input = input(&wd, home.path());
+        launch_input.plugin = Some(PluginSetup {
+            runtime: runtime.runtime(),
+            socket: runtime.socket(),
+            keymaps: crate::config::Keymaps::default().enabled(),
+        });
+        editor.configure(launch_input, Arc::new(|_| {}));
+        editor.start().await.unwrap();
+        editor.open_file(&file).await.unwrap();
+        let nvim = editor.nvim().await.unwrap();
+        wait_for_lua(
+            &nvim,
+            "return #vim.lsp.get_clients({ name = 'querymoon' }) > 0",
+        )
+        .await;
+
+        let preview = |id: u64| crate::execution::EditPreview {
+            id,
+            title: "1 row of t on local".into(),
+            statements: vec![
+                "update t\nset a = 1\nwhere id = 1;".into(),
+                format!("update t\nset b = '{}'\nwhere id = 2;", "x".repeat(300)),
+            ],
+        };
+        let shown = "return require('querymoon')._state().preview ~= nil";
+        let messages = |text: &str| {
+            format!("return vim.fn.execute('messages'):find('{text}', 1, true) ~= nil")
+        };
+
+        // <CR> applies. The user's nowrap stays everywhere else.
+        nvim.command("set nowrap").await.unwrap();
+        editor.preview_edits(&preview(1)).await.unwrap();
+        wait_for_lua(&nvim, shown).await;
+        let checks = nvim
+            .exec_lua(
+                "local p = require('querymoon')._state().preview \
+                 local first = vim.fn.win_getid(1) \
+                 return { vim.api.nvim_get_current_win() == p.win, vim.bo[p.buf].filetype, \
+                   vim.bo[p.buf].modifiable, vim.wo[p.win].wrap, vim.wo[first].wrap, \
+                   #vim.lsp.get_clients({ bufnr = p.buf }), \
+                   vim.api.nvim_buf_get_lines(p.buf, 0, -1, false)[4], \
+                   vim.api.nvim_win_get_config(p.win).footer[1][1] }",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let checks = checks.as_array().unwrap();
+        assert_eq!(checks[0].as_bool(), Some(true), "the preview has focus");
+        assert_eq!(checks[1].as_str(), Some("sql"));
+        assert_eq!(checks[2].as_bool(), Some(false), "read-only");
+        assert_eq!(checks[3].as_bool(), Some(true), "wraps");
+        assert_eq!(
+            checks[4].as_bool(),
+            Some(false),
+            "other windows keep nowrap"
+        );
+        assert_eq!(checks[5].as_u64(), Some(0), "no language server attached");
+        assert_eq!(
+            checks[6].as_str(),
+            Some(""),
+            "a blank line between statements"
+        );
+        assert_eq!(checks[7].as_str(), Some(" <CR> apply  ·  q / <Esc> abort "));
+        nvim.input("<CR>").await.unwrap();
+        wait_for_lua(&nvim, &messages("applied 1")).await;
+        wait_for_lua(&nvim, "return require('querymoon')._state().preview == nil").await;
+
+        // q aborts; a failed apply is reported.
+        editor.preview_edits(&preview(2)).await.unwrap();
+        wait_for_lua(&nvim, shown).await;
+        nvim.input("q").await.unwrap();
+        wait_for_lua(&nvim, &messages("aborted 2")).await;
+        editor.preview_edits(&preview(4)).await.unwrap();
+        wait_for_lua(&nvim, shown).await;
+        nvim.command("QuerymoonApplyEdits").await.unwrap();
+        wait_for_lua(&nvim, &messages("conflict 4")).await;
+
+        // Closing the window some other way aborts; a new preview replaces one.
+        editor.preview_edits(&preview(5)).await.unwrap();
+        wait_for_lua(&nvim, shown).await;
+        editor.preview_edits(&preview(3)).await.unwrap();
+        wait_for_lua(
+            &nvim,
+            "local p = require('querymoon')._state().preview return p ~= nil and p.id == 3",
+        )
+        .await;
+        nvim.command("close").await.unwrap();
+        wait_for_lua(&nvim, &messages("aborted 3")).await;
+        let replaced = nvim
+            .exec_lua(
+                "return vim.fn.execute('messages'):find('aborted 5', 1, true) == nil",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replaced.as_bool(),
+            Some(true),
+            "a replaced preview is not answered"
+        );
+        // Nothing waiting.
+        nvim.command("QuerymoonAbortEdits").await.unwrap();
+        wait_for_lua(&nvim, &messages("no changes are waiting")).await;
+        drop(nvim);
+        editor.set_session(None).await;
+    }
+
+    #[test]
+    fn preview_lines_separate_statements() {
+        assert_eq!(
+            preview_lines(&["a\nb;".into(), "c;".into()]),
+            ["a", "b;", "", "c;"]
+        );
+        assert_eq!(preview_lines(&[]), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn previews_need_a_running_editor() {
+        let editor = Editor::default();
+        let preview = crate::execution::EditPreview {
+            id: 1,
+            title: String::new(),
+            statements: Vec::new(),
+        };
+        assert_eq!(
+            editor.preview_edits(&preview).await,
+            Err(NOT_RUNNING.to_owned())
+        );
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 import type { ExportFormat } from "../backend";
-import type { RunState, StatementState } from "./model";
+import { changedCells, type RunState, type StatementState } from "./model";
 import { type CopyPayload, copyPayload, describeSelection, type Selection } from "./selection";
 import { exportKey, type QueryResults } from "./useQueryResults";
 
@@ -29,7 +29,71 @@ export type ResultToolbarProps = {
   onCopy: (payload: CopyPayload) => void;
 };
 
-/** Actions above a result set: copy (format, header), export, cancel. */
+/** Key help for editable results. */
+export const EDIT_HELP =
+  "i or double-click edits a cell (Enter or Tab keeps it, Esc cancels), x sets NULL, u reverts";
+
+/** Saving or discarding changed cells, or whether the result can be edited. */
+function EditControls({
+  run,
+  statement,
+  index,
+  results,
+}: {
+  run: RunState;
+  statement: StatementState;
+  index: number;
+  results: QueryResults;
+}) {
+  const { editability, previewing } = statement.edit;
+  if (editability === null) {
+    return null;
+  }
+  if (editability.type === "readOnly") {
+    return (
+      <span className="result-edit-state" title={editability.reason}>
+        Read-only
+      </span>
+    );
+  }
+  const changed = changedCells(statement.edit);
+  if (changed === 0 && !previewing) {
+    return (
+      <span className="result-edit-state" title={`${editability.table}: ${EDIT_HELP}`}>
+        Editable
+      </span>
+    );
+  }
+  return (
+    <>
+      <span className="result-edit-state result-edit-state--changed">
+        {previewing
+          ? "Review the changes in the editor"
+          : `${changed} changed cell${changed === 1 ? "" : "s"}`}
+      </span>
+      <button
+        type="button"
+        className="result-toolbar-button"
+        disabled={previewing}
+        title={`Show the statements that save the changes to ${editability.table} in the editor, to apply or abort them there`}
+        onClick={() => results.saveEdits(run.runId, index)}
+      >
+        Save
+      </button>
+      <button
+        type="button"
+        className="result-toolbar-button"
+        disabled={previewing}
+        title="Undo all changes"
+        onClick={() => results.discardEdits(run.runId, index)}
+      >
+        Cancel
+      </button>
+    </>
+  );
+}
+
+/** Actions above a result set: copy (format, header), export, cancel, editing. */
 export function ResultToolbar({
   run,
   statement,
@@ -53,7 +117,9 @@ export function ResultToolbar({
     results.exportStatement({ runId: run.runId, index, format, name });
   };
   const info =
-    notice ?? (exported?.status === "finished" ? exported.message : describeSelection(selection));
+    notice ??
+    statement.edit.message ??
+    (exported?.status === "finished" ? exported.message : describeSelection(selection));
 
   return (
     <div className="result-toolbar" role="toolbar" aria-label="Result actions">
@@ -118,6 +184,8 @@ export function ResultToolbar({
           </button>
         </>
       )}
+      <span className="result-toolbar-separator" />
+      <EditControls run={run} statement={statement} index={index} results={results} />
       {run.status === "running" && (
         <button
           type="button"

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Cell, ResultColumn } from "../backend";
+import { ContextMenu, type MenuItem } from "../tree/ContextMenu";
 import {
   type Cursor,
   cellClass,
@@ -51,7 +52,30 @@ export type ResultGridProps = {
   /** Display order (column indices left to right), if the parent keeps it. */
   order?: number[];
   onOrder?: (order: number[]) => void;
+  /** Cell editing; without it the grid is read-only. */
+  editing?: GridEditing;
 };
+
+/** How the grid edits cells (column = index in `columns`). */
+export type GridEditing = {
+  /** The result can be edited at all (else keys only say why not). */
+  editable: boolean;
+  /** New values by row, then column (shown instead of the loaded ones). */
+  changes: Record<number, Record<number, Cell>>;
+  /** Why a cell cannot be edited now (`null`: it can). */
+  blocker: (row: number, column: number) => string | null;
+  /** A cell gets a new value. */
+  onEdit: (row: number, column: number, value: Cell) => void;
+  /** A cell's change is undone. */
+  onRevert: (row: number, column: number) => void;
+  /** Editing a cell was refused, for this reason. */
+  onRefused: (reason: string) => void;
+  /** The row that failed when saving. */
+  failedRow: number | null;
+};
+
+/** The cell being edited: row, display position and the text so far. */
+type InlineEdit = { row: number; col: number; text: string };
 
 /** Key of the row-number column in the resized widths. */
 const NUMBER_COLUMN = -1;
@@ -80,6 +104,7 @@ export function ResultGrid({
   onCopy,
   order: orderProp,
   onOrder,
+  editing,
 }: ResultGridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -96,6 +121,16 @@ export function ResultGrid({
   // Cursor column (display position); the row is `selected`.
   const [cursorCol, setCursorCol] = useState(0);
   const pendingG = useRef(false);
+  const [inline, setInline] = useState<InlineEdit | null>(null);
+  // Set once the inline editor ends: moving focus back to the grid blurs it,
+  // and that blur must not keep text that Escape threw away.
+  const inlineEnded = useRef(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; row: number; col: number } | null>(null);
+  /** A cell's value as shown: its new value if edited, else the loaded one. */
+  const valueAt = (row: number, column: number): Cell => {
+    const changed = editing?.changes[row]?.[column];
+    return changed !== undefined ? changed : (rows[row]?.[column] ?? null);
+  };
   const dragFrom = useRef<number | null>(null);
   const fitted = useMemo(() => columnWidths(columns, rows), [columns, rows]);
   const widths = fitted.map((w, i) => resized[i] ?? w);
@@ -158,7 +193,72 @@ export function ResultGrid({
     );
   };
 
+  /** Starts editing a cell (display position `col`), or says why it cannot be. */
+  const startEdit = (row: number, col: number) => {
+    if (!editing) {
+      return;
+    }
+    const column = shown[col] ?? 0;
+    const reason = editing.blocker(row, column);
+    if (reason !== null) {
+      editing.onRefused(reason);
+      return;
+    }
+    setCursorCol(col);
+    onSelect?.(row);
+    inlineEnded.current = false;
+    setInline({ row, col, text: valueAt(row, column) ?? "" });
+  };
+
+  /** Ends inline editing, keeping the text unless cancelled; `move` steps the cursor. */
+  const finishEdit = (keep: boolean, move = 0) => {
+    if (!inline || inlineEnded.current) {
+      return;
+    }
+    inlineEnded.current = true;
+    const column = shown[inline.col] ?? 0;
+    if (keep) {
+      editing?.onEdit(inline.row, column, inline.text);
+    }
+    setInline(null);
+    const col = Math.max(0, Math.min(shown.length - 1, inline.col + move));
+    setCursorCol(col);
+    onSelection?.({ type: "cell", row: inline.row, column: shown[col] ?? 0 });
+    scroller.current?.focus();
+  };
+
+  /** Sets a cell to NULL (display position `col`), or says why it cannot be. */
+  const setNull = (row: number, col: number) => {
+    const column = shown[col] ?? 0;
+    const reason = editing?.blocker(row, column) ?? null;
+    if (reason !== null) {
+      editing?.onRefused(reason);
+    } else {
+      editing?.onEdit(row, column, null);
+    }
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.target !== e.currentTarget) {
+      return; // Keys of the inline editor or a menu.
+    }
+    if (editing && selected !== null && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const column = shown[cursorCol] ?? 0;
+      switch (e.key) {
+        case "i":
+          e.preventDefault();
+          startEdit(selected, cursorCol);
+          return;
+        case "x":
+          e.preventDefault();
+          setNull(selected, cursorCol);
+          return;
+        case "u":
+          e.preventDefault();
+          editing.onRevert(selected, column);
+          return;
+      }
+    }
     if (e.key === "y" || ((e.ctrlKey || e.metaKey) && e.key === "c")) {
       const payload = copyPayload(selection, columns, rows, shown);
       if (payload) {
@@ -253,6 +353,22 @@ export function ResultGrid({
     />
   );
 
+  /** The context menu of a cell (display position `col`). */
+  const cellMenu = (row: number, col: number): MenuItem[] => {
+    const column = shown[col] ?? 0;
+    const items: MenuItem[] = [
+      { label: "Edit cell (i)", onSelect: () => startEdit(row, col) },
+      { label: "Set NULL (x)", onSelect: () => setNull(row, col) },
+    ];
+    if (editing?.changes[row]?.[column] !== undefined) {
+      items.push({ label: "Revert cell (u)", onSelect: () => editing.onRevert(row, column) });
+    }
+    if (onOpen) {
+      items.push({ label: "Show row (o)", onSelect: () => onOpen(row) });
+    }
+    return items;
+  };
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the grid takes vim-like keys to move the cursor.
     <div
@@ -334,6 +450,9 @@ export function ResultGrid({
             if (rowIndex % 2 === 1) {
               classes.push("grid-row--alt");
             }
+            if (editing?.failedRow === rowIndex) {
+              classes.push("grid-row--failed");
+            }
             const rowSelected = isRowSelected(selection, rowIndex);
             if (rowSelected || (selection.type === "none" && rowIndex === selected)) {
               classes.push("grid-row--selected");
@@ -373,18 +492,69 @@ export function ResultGrid({
                 </th>
                 {shown.map((index, position) => {
                   const column = columns[index];
-                  const cell = row[index] ?? null;
+                  const changed = editing?.changes[rowIndex]?.[index];
+                  const cell = changed !== undefined ? changed : (row[index] ?? null);
                   const text = display(cell);
                   const cursor = rowIndex === selected && position === cursorCol;
                   const extra = `${cursor ? " cell--cursor" : ""}${
                     isColumnSelected(selection, index) ? " cell--selected" : ""
-                  }`;
+                  }${changed !== undefined ? " cell--edited" : ""}`;
+                  if (inline && inline.row === rowIndex && inline.col === position) {
+                    return (
+                      <td key={index} className={`cell cell--editing${extra}`} data-col={position}>
+                        <textarea
+                          className="cell-editor"
+                          aria-label={`New value of ${column?.name ?? "the cell"}`}
+                          // biome-ignore lint/a11y/noAutofocus: editing starts in the cell.
+                          autoFocus
+                          rows={1}
+                          spellCheck={false}
+                          value={inline.text}
+                          onChange={(e) => setInline({ ...inline, text: e.target.value })}
+                          onBlur={() => finishEdit(true)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              finishEdit(false);
+                            } else if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              finishEdit(true);
+                            } else if (e.key === "Tab") {
+                              e.preventDefault();
+                              finishEdit(true, e.shiftKey ? -1 : 1);
+                            }
+                          }}
+                        />
+                      </td>
+                    );
+                  }
                   return (
                     <td
                       key={index}
                       className={`${cellClass(cell, column)}${extra}`}
-                      title={cell !== null && text.length > 40 ? cell : undefined}
+                      title={
+                        changed !== undefined
+                          ? `Changed (was ${display(row[index] ?? null)})`
+                          : cell !== null && text.length > 40
+                            ? cell
+                            : undefined
+                      }
                       data-col={position}
+                      onDoubleClick={(e) => {
+                        if (editing && editing.blocker(rowIndex, index) === null) {
+                          e.stopPropagation();
+                          startEdit(rowIndex, position);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        if (editing?.editable) {
+                          e.preventDefault();
+                          setCursorCol(position);
+                          onSelect?.(rowIndex);
+                          setMenu({ x: e.clientX, y: e.clientY, row: rowIndex, col: position });
+                        }
+                      }}
                     >
                       {text}
                     </td>
@@ -395,6 +565,14 @@ export function ResultGrid({
           })}
         </tbody>
       </table>
+      {menu && editing && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={cellMenu(menu.row, menu.col)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }

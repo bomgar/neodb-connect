@@ -22,6 +22,32 @@ pub struct ResultColumn {
     /// The database's type name (e.g. `int4`, `text`); empty when unknown.
     pub data_type: String,
     pub kind: ColumnKind,
+    /// Where its values come from, if the database says (a table's column; not
+    /// for expressions). Kept in the backend for editing, not sent to the UI.
+    #[serde(skip)]
+    pub origin: Option<ColumnOrigin>,
+}
+
+/// The table column a result column comes from, as the database reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ColumnOrigin {
+    /// PostgreSQL: the table's oid and the column's number (`attnum`).
+    Oid { table: u32, column: i16 },
+    /// MySQL / MariaDB and SQLite: names (SQLite's schema is the database name,
+    /// e.g. `main`; its `rowid` is the column `rowid`).
+    Named {
+        schema: String,
+        table: String,
+        column: String,
+    },
+}
+
+/// A table column by name (a [`ColumnOrigin`] resolved).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceColumn {
+    pub schema: String,
+    pub table: String,
+    pub column: String,
 }
 
 /// A cell as the database formats it; `None` is SQL `NULL`. Numbers are text so
@@ -274,6 +300,7 @@ mod tests {
                 name: "a".into(),
                 data_type: "int4".into(),
                 kind: ColumnKind::Number,
+                origin: None,
             }],
             page: Page::new(vec![vec![Some("1".into()), None]], true),
         };
@@ -286,6 +313,7 @@ mod tests {
         };
         assert_eq!(serde_json::to_value(&dropped).unwrap()["rowsDropped"], 3);
         assert_eq!(json["columns"][0]["dataType"], "int4");
+        assert!(json["columns"][0].get("origin").is_none());
         assert_eq!(json["page"]["rows"][0][1], serde_json::Value::Null);
     }
 

@@ -849,3 +849,55 @@ async fn closing_an_open_result_keeps_the_transaction() {
         server.drop_database(session, &db).await;
     }
 }
+
+#[tokio::test]
+async fn columns_know_their_table_column() {
+    use querymoon_db::driver::SourceColumn;
+    for server in servers() {
+        let (session, db) = server.with_database("qm_origin").await;
+        session
+            .execute("create table items (id int primary key, name text)", 1)
+            .await
+            .unwrap();
+        let source = |table: &str, column: &str| {
+            Some(SourceColumn {
+                schema: db.clone(),
+                table: table.into(),
+                column: column.into(),
+            })
+        };
+        let (columns, _) = rows(
+            session
+                .execute("select i.id, name as label, 1 as one from items i", 10)
+                .await
+                .unwrap(),
+        );
+        let origins: Vec<_> = columns.iter().map(|c| c.origin.clone()).collect();
+        assert_eq!(
+            session.source_columns(&origins).await.unwrap(),
+            [source("items", "id"), source("items", "name"), None],
+            "mariadb: {}",
+            server.mariadb
+        );
+        // Matched rows count, also when no value changed.
+        session
+            .execute("insert into items values (1, 'a'), (2, 'b')", 1)
+            .await
+            .unwrap();
+        for (sql, matched) in [
+            ("update items set name = 'a' where id = 1", 1),
+            ("update items set name = 'c' where id = 1", 1),
+            ("update items set name = 'c'", 2),
+            ("update items set name = 'x' where id = 3", 0),
+        ] {
+            assert_eq!(session.execute_update(sql).await.unwrap(), matched, "{sql}");
+        }
+        assert!(
+            session
+                .execute_update("update nope set a = 1")
+                .await
+                .is_err()
+        );
+        server.drop_database(session, &db).await;
+    }
+}

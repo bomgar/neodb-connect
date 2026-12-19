@@ -1,8 +1,10 @@
 import type {
   Cell,
+  Editability,
   Page,
   QueryEvent,
   ResultColumn,
+  RowEdit,
   RunStatus,
   SingleResult,
   StatementResult,
@@ -17,6 +19,87 @@ export function nextSort(current: SortOrder | null, column: number): SortOrder |
     return { column, descending: false };
   }
   return current.descending ? null : { column, descending: true };
+}
+
+/** Editing a result's cells (decision record 0032). */
+export type EditState = {
+  /** Whether cells can be edited; `null` until the backend has answered. */
+  editability: Editability | null;
+  /** New values by loaded row, then column. */
+  changes: Record<number, Record<number, Cell>>;
+  /** The changes are shown in Neovim for review; the grid is locked meanwhile. */
+  previewing: boolean;
+  /** The loaded row that conflicted or failed when saving. */
+  failedRow: number | null;
+  /** How saving went, or why it did not start. */
+  message: string | null;
+};
+
+export const NO_EDITS: EditState = {
+  editability: null,
+  changes: {},
+  previewing: false,
+  failedRow: null,
+  message: null,
+};
+
+/** Longest value the grid shows uncut (`MAX_CELL_CHARS` in the backend). */
+export const MAX_CELL_CHARS = 10_000;
+
+/** A value cut for the grid: it cannot be edited. */
+export function isClipped(cell: Cell): boolean {
+  return cell?.endsWith("…") === true && [...cell].length === MAX_CELL_CHARS + 1;
+}
+
+/** How many cells have unsaved new values. */
+export function changedCells(edit: EditState): number {
+  return Object.values(edit.changes).reduce((n, row) => n + Object.keys(row).length, 0);
+}
+
+/** The new value of a cell, if it was edited. */
+export function changedValue(edit: EditState, row: number, column: number): Cell | undefined {
+  return edit.changes[row]?.[column];
+}
+
+/** Why a cell cannot be edited now, or `null` if it can. */
+export function editBlocker(statement: StatementState, row: number, column: number): string | null {
+  const { editability, previewing } = statement.edit;
+  if (editability === null) {
+    return "Checking whether this result can be edited…";
+  }
+  if (editability.type === "readOnly") {
+    return editability.reason;
+  }
+  if (previewing) {
+    return "The changes are shown in the editor: apply or abort them there first";
+  }
+  const locked = editability.locked[column];
+  if (locked) {
+    return locked;
+  }
+  const cell = statement.rows[row]?.[column];
+  if (cell === undefined) {
+    return "No such cell";
+  }
+  if (isClipped(cell)) {
+    return "This value was cut for the grid (it is longer than 10 000 characters); it cannot be edited";
+  }
+  return null;
+}
+
+/** The changes as the backend takes them: per row, the loaded values and the new ones. */
+export function rowEdits(statement: StatementState): RowEdit[] {
+  return Object.entries(statement.edit.changes)
+    .map(([row, columns]) => ({
+      row: Number(row),
+      original: statement.rows[Number(row)] ?? [],
+      changes: Object.entries(columns).map(([column, value]) => ({
+        column: Number(column),
+        value,
+      })),
+    }))
+    .filter((edit) => edit.changes.length > 0)
+    .sort((a, b) => a.row - b.row);
 }
 
 /** One statement of a run, as the panel shows it. */
@@ -44,6 +127,8 @@ export type StatementState = {
   sort: SortOrder | null;
   /** A sorted re-run is in progress. */
   sorting: boolean;
+  /** Editing its cells. */
+  edit: EditState;
 };
 
 export type RunState = {
@@ -91,6 +176,7 @@ function pending(sql: string, readOnly: boolean): StatementState {
     rowsAffected: null,
     sort: null,
     sorting: false,
+    edit: NO_EDITS,
   };
 }
 
@@ -143,7 +229,20 @@ type Action =
       sort: SortOrder | null;
       result: SingleResult;
     }
-  | { type: "sortFailed"; runId: number; index: number; message: string };
+  | { type: "sortFailed"; runId: number; index: number; message: string }
+  | { type: "editability"; runId: number; index: number; editability: Editability }
+  | {
+      type: "editCell";
+      runId: number;
+      index: number;
+      row: number;
+      column: number;
+      value: Cell;
+    }
+  | { type: "revertCell"; runId: number; index: number; row: number; column: number }
+  | { type: "discardEdits"; runId: number; index: number }
+  | { type: "previewStarted"; runId: number; index: number }
+  | { type: "previewFailed"; runId: number; index: number; message: string };
 
 /** Applies `update` to a statement of a run, if that run is still shown. */
 function updateStatement(
@@ -226,6 +325,31 @@ function lastResultSet(statements: StatementState[]): number {
   return Math.max(0, statements.length - 1);
 }
 
+/** Applies `update` to the edit state of a statement. */
+function updateEdit(
+  state: ResultsState,
+  runId: number,
+  index: number,
+  update: (edit: EditState, statement: StatementState) => EditState,
+): ResultsState {
+  return updateStatement(state, runId, index, (statement) => ({
+    statement: { ...statement, edit: update(statement.edit, statement) },
+  }));
+}
+
+/** `changes` with a cell's new value set, or removed when it is the loaded one. */
+function withValue(
+  changes: EditState["changes"],
+  row: number,
+  column: number,
+  value: Cell | undefined,
+): EditState["changes"] {
+  const { [column]: _, ...others } = changes[row] ?? {};
+  const cells = value === undefined ? others : { ...others, [column]: value };
+  const { [row]: __, ...rows } = changes;
+  return Object.keys(cells).length > 0 ? { ...rows, [row]: cells } : rows;
+}
+
 function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
   switch (event.type) {
     case "runStarted": {
@@ -262,6 +386,27 @@ function applyEvent(state: ResultsState, event: QueryEvent): ResultsState {
       }));
     case "resultClosed":
       return closeResult(state, event.resultId, event.message);
+    case "editsApplied":
+      return updateEdit(state, event.runId, event.index, (edit) => ({
+        ...edit,
+        changes: {},
+        previewing: false,
+        failedRow: null,
+        message: event.message,
+      }));
+    case "editsFailed":
+      return updateEdit(state, event.runId, event.index, (edit) => ({
+        ...edit,
+        previewing: false,
+        failedRow: event.row,
+        message: event.message,
+      }));
+    case "editsAborted":
+      return updateEdit(state, event.runId, event.index, (edit) => ({
+        ...edit,
+        previewing: false,
+        message: "Not applied; the changes are still here",
+      }));
     case "runRejected": {
       const key = bufferKey(event.path);
       const shown = state.buffers[key];
@@ -316,6 +461,47 @@ export function resultsReducer(state: ResultsState, action: Action): ResultsStat
       }));
     case "event":
       return applyEvent(state, action.event);
+    case "editability":
+      return updateEdit(state, action.runId, action.index, (edit) => ({
+        ...edit,
+        editability: action.editability,
+      }));
+    case "editCell":
+      return updateEdit(state, action.runId, action.index, (edit, statement) => {
+        if (editBlocker(statement, action.row, action.column) !== null) {
+          return edit;
+        }
+        const loaded = statement.rows[action.row]?.[action.column];
+        const value = action.value === loaded ? undefined : action.value;
+        return {
+          ...edit,
+          changes: withValue(edit.changes, action.row, action.column, value),
+          message: null,
+        };
+      });
+    case "revertCell":
+      return updateEdit(state, action.runId, action.index, (edit) =>
+        edit.previewing
+          ? edit
+          : { ...edit, changes: withValue(edit.changes, action.row, action.column, undefined) },
+      );
+    case "discardEdits":
+      return updateEdit(state, action.runId, action.index, (edit) =>
+        edit.previewing ? edit : { ...edit, changes: {}, failedRow: null, message: null },
+      );
+    case "previewStarted":
+      return updateEdit(state, action.runId, action.index, (edit) => ({
+        ...edit,
+        previewing: true,
+        failedRow: null,
+        message: null,
+      }));
+    case "previewFailed":
+      return updateEdit(state, action.runId, action.index, (edit) => ({
+        ...edit,
+        previewing: false,
+        message: action.message,
+      }));
     case "select": {
       const key = bufferKey(action.path);
       const shown = state.buffers[key];

@@ -13,8 +13,8 @@
 
 use super::postgres::describe;
 use super::result::{
-    Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
-    command_of, counts_rows,
+    Cell, CellValues, ColumnKind, ColumnOrigin, ExecError, MAX_MODIFYING_ROWS, Outcome, Page,
+    ResultColumn, command_of, counts_rows,
 };
 use super::{DbError, TransactionState};
 use crate::split::{Dialect, modifies_data};
@@ -44,6 +44,17 @@ pub(super) fn kind_of(ty: &Type) -> ColumnKind {
         | Type::TIMESTAMPTZ
         | Type::INTERVAL => ColumnKind::Temporal,
         _ => ColumnKind::Text,
+    }
+}
+
+/// The table column a prepared statement's column comes from (none for
+/// expressions).
+fn origin_of(column: &tokio_postgres::Column) -> Option<ColumnOrigin> {
+    match (column.table_oid(), column.column_id()) {
+        (Some(table), Some(column)) if table != 0 && column > 0 => {
+            Some(ColumnOrigin::Oid { table, column })
+        }
+        _ => None,
     }
 }
 
@@ -205,14 +216,15 @@ impl PgExec {
         self.close_open().await;
         // Preparing gives the column types (the simple protocol only has names)
         // and reports syntax errors before anything runs.
-        let types: Vec<Type> = match self.client.prepare(sql).await {
-            Ok(statement) => statement
-                .columns()
-                .iter()
-                .map(|c| c.type_().clone())
-                .collect(),
-            Err(err) => return Err(exec_error(&err, sql)),
-        };
+        let (types, origins): (Vec<Type>, Vec<Option<ColumnOrigin>>) =
+            match self.client.prepare(sql).await {
+                Ok(statement) => statement
+                    .columns()
+                    .iter()
+                    .map(|c| (c.type_().clone(), origin_of(c)))
+                    .unzip(),
+                Err(err) => return Err(exec_error(&err, sql)),
+            };
         let modifies = modifies_data(sql, Dialect::Postgres);
         // A result that may stay open inside a transaction block gets a savepoint,
         // so closing it early does not fail the transaction.
@@ -228,7 +240,9 @@ impl PgExec {
             }
             self.open_state == TransactionState::Active
         };
-        let result = self.run(sql, &types, page_size, values, modifies).await;
+        let result = self
+            .run(sql, &types, &origins, page_size, values, modifies)
+            .await;
         // A statement that failed fails the transaction block, as in psql; one
         // that ended releases its savepoint at once.
         self.savepoint = guarded && result.is_ok();
@@ -243,6 +257,7 @@ impl PgExec {
         &mut self,
         sql: &str,
         types: &[Type],
+        origins: &[Option<ColumnOrigin>],
         page_size: usize,
         values: CellValues,
         modifies: bool,
@@ -265,6 +280,7 @@ impl PgExec {
                                 name: c.name().to_owned(),
                                 data_type: ty.map_or_else(String::new, |t| t.name().to_owned()),
                                 kind: ty.map_or(ColumnKind::Text, kind_of),
+                                origin: origins.get(i).cloned().flatten(),
                             }
                         })
                         .collect();

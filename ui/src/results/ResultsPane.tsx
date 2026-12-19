@@ -3,6 +3,8 @@ import type { ActiveBuffer } from "../backend";
 import { Pane } from "../layout/Pane";
 import {
   bufferKey,
+  changedCells,
+  editBlocker,
   formatDuration,
   nextSort,
   type RunState,
@@ -10,7 +12,7 @@ import {
   summarize,
   tabLabel,
 } from "./model";
-import { ResultGrid } from "./ResultGrid";
+import { type GridEditing, ResultGrid } from "./ResultGrid";
 import { ResultToolbar } from "./ResultToolbar";
 import { RowDetail } from "./RowDetail";
 import { type CopyPayload, NO_SELECTION, type Selection } from "./selection";
@@ -98,6 +100,26 @@ function RowsView({
   const columns = statement.columns ?? [];
   const [order, setOrder] = useState<number[]>(() => columns.map((_, i) => i));
   const row = selected === null ? undefined : statement.rows[selected];
+  const { loadEditability, editCell, revertCell } = results;
+  const { editability, changes, previewing, failedRow } = statement.edit;
+  useEffect(() => {
+    if (editability === null) {
+      loadEditability(run.runId, index);
+    }
+  }, [editability, loadEditability, run.runId, index]);
+  const editing: GridEditing | undefined =
+    editability === null
+      ? undefined
+      : {
+          editable: editability.type === "editable",
+          changes,
+          blocker: (row, column) => editBlocker(statement, row, column),
+          onEdit: (row, column, value) => editCell(run.runId, index, row, column, value),
+          onRevert: (row, column) => revertCell(run.runId, index, row, column),
+          onRefused: setNotice,
+          failedRow,
+        };
+  const pending = changedCells(statement.edit) > 0 || previewing;
   const copy = (payload: CopyPayload) => {
     results.copy(payload).then(
       () => setNotice("Copied"),
@@ -139,9 +161,10 @@ function RowsView({
             setDetail(true);
           }}
           sort={statement.sort}
-          // Sorting runs the statement again: only for statements that only read.
+          // Sorting runs the statement again: only for statements that only read,
+          // and not while changes wait to be saved.
           onSort={
-            statement.readOnly
+            statement.readOnly && !pending
               ? (column) => {
                   if (!statement.sorting) {
                     results.sort(run.runId, index, nextSort(statement.sort, column));
@@ -163,6 +186,7 @@ function RowsView({
             results.clearExport(run.runId, index);
           }}
           onCopy={copy}
+          editing={editing}
         />
         {detail && row && selected !== null && (
           <RowDetail

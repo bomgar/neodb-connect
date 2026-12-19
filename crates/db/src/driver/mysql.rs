@@ -411,6 +411,23 @@ impl MySession {
         exec.execute(sql, page_size, values).await
     }
 
+    /// Runs an `UPDATE` on the execution connection; returns the rows it matched.
+    pub async fn update(&self, sql: &str) -> Result<u64, ExecError> {
+        let mut exec = self.exec.lock().await;
+        self.ensure_exec(&mut exec).await?;
+        let Some(exec) = exec.as_ref() else {
+            return Err(ExecError::new("no execution connection"));
+        };
+        if self
+            .exec_db_stale
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && let Some(database) = self.database()
+        {
+            exec.batch(&use_sql(&database)).await?;
+        }
+        exec.update(sql).await
+    }
+
     /// The transaction state of the execution connection (idle when it is not
     /// open: a lost connection lost its transaction).
     pub async fn transaction_state(&self) -> Result<TransactionState, DbError> {

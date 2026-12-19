@@ -2,7 +2,10 @@
 //! session, keeps track of what runs where (one run per connection), and reports
 //! everything to the result panel as [`QueryEvent`]s.
 
+mod edits;
 mod transactions;
+
+pub use edits::{EditPreview, NOTHING_PENDING};
 
 pub use transactions::{
     QUIT_TRANSACTIONS_EVENT, SESSION_STATE_EVENT, SessionSink, SessionState, TransactionEnd,
@@ -11,7 +14,7 @@ pub use transactions::{
 use crate::connections::Connections;
 use querymoon_db::config::{ConnectionId, Engine};
 use querymoon_db::driver::catalog::Catalog;
-use querymoon_db::driver::{ExecError, Outcome, Page, Session};
+use querymoon_db::driver::{ExecError, Outcome, Page, ResultColumn, Session};
 use querymoon_db::split::Dialect;
 use querymoon_lsp::execute::{
     BoxFuture, CheckUnavailable, Executor, Problem, ProgressSink, RunOutcome, RunRequest,
@@ -53,6 +56,10 @@ pub struct HeldStatement {
     pub read_only: bool,
     /// The current sort of its result.
     pub sort: Option<Sort>,
+    /// The columns of its result, once it ran (empty without a result set).
+    pub columns: Vec<ResultColumn>,
+    /// Whether its result can be edited (worked out when first asked).
+    pub target: Option<Result<crate::editing::EditTarget, String>>,
 }
 
 impl HeldStatement {
@@ -153,6 +160,25 @@ pub enum QueryEvent {
         path: Option<PathBuf>,
         connection_id: String,
         message: String,
+    },
+    /// Edits of a result were saved (the panel runs the statement again).
+    EditsApplied {
+        run_id: u64,
+        index: usize,
+        message: String,
+    },
+    /// Saving edits of a result failed; nothing was saved. `row` is the loaded
+    /// row that conflicted or failed, if one did.
+    EditsFailed {
+        run_id: u64,
+        index: usize,
+        row: Option<usize>,
+        message: String,
+    },
+    /// The preview of a result's edits was closed without applying them.
+    EditsAborted {
+        run_id: u64,
+        index: usize,
     },
     /// An open result was closed without being read to the end (idle too long,
     /// another statement ran on its connection, or the connection closed); its
@@ -276,6 +302,8 @@ pub struct Execution {
     /// Auto-commit and transaction state per connection (see the `transactions` module).
     transactions: Mutex<HashMap<ConnectionId, transactions::Flags>>,
     session_events: SessionSink,
+    /// Edits shown in Neovim, waiting to be applied or aborted (one at a time).
+    pending_edits: Mutex<Option<edits::PendingEdits>>,
 }
 
 /// A table or view to show in the connection tree.
@@ -355,6 +383,7 @@ impl Execution {
             held: Mutex::default(),
             transactions: Mutex::default(),
             session_events: Arc::new(|_| {}),
+            pending_edits: Mutex::default(),
         }
     }
 
@@ -369,6 +398,34 @@ impl Execution {
             held.remove(&oldest);
         }
         held.insert(run_id, HeldRun { path, statements });
+    }
+
+    /// Keeps the statements of a run request; returns per statement whether it
+    /// only reads.
+    fn hold_request(&self, run_id: u64, request: &RunRequest, dialect: Dialect) -> Vec<bool> {
+        let read_only: Vec<bool> = request
+            .statements
+            .iter()
+            .map(|sql| querymoon_db::split::read_only(sql, dialect))
+            .collect();
+        self.hold(
+            run_id,
+            request.path.clone(),
+            request
+                .statements
+                .iter()
+                .zip(&read_only)
+                .map(|(sql, &read_only)| HeldStatement {
+                    connection: request.connection.clone(),
+                    sql: sql.clone(),
+                    read_only,
+                    sort: None,
+                    columns: Vec::new(),
+                    target: None,
+                })
+                .collect(),
+        );
+        read_only
     }
 
     /// A statement of a run, if the run is still kept.
@@ -722,6 +779,9 @@ impl Execution {
                         self.open_result(&request.connection, id);
                         id
                     });
+                    if let Outcome::Rows { columns, .. } = &outcome {
+                        self.remember_columns(run_id, index, columns);
+                    }
                     self.emit(QueryEvent::StatementFinished {
                         run_id,
                         index,
@@ -810,26 +870,7 @@ impl Execution {
         }
         let run_id = self.id();
         let dialect = session.dialect();
-        let read_only: Vec<bool> = request
-            .statements
-            .iter()
-            .map(|sql| querymoon_db::split::read_only(sql, dialect))
-            .collect();
-        self.hold(
-            run_id,
-            request.path.clone(),
-            request
-                .statements
-                .iter()
-                .zip(&read_only)
-                .map(|(sql, &read_only)| HeldStatement {
-                    connection: request.connection.clone(),
-                    sql: sql.clone(),
-                    read_only,
-                    sort: None,
-                })
-                .collect(),
-        );
+        let read_only = self.hold_request(run_id, &request, dialect);
         self.emit(QueryEvent::RunStarted {
             run_id,
             path: request.path.clone(),
@@ -935,6 +976,14 @@ impl Executor for Execution {
         action: TransactionAction,
     ) -> BoxFuture<'_, Result<String, String>> {
         self.transaction_action(connection, action)
+    }
+
+    fn apply_edits(&self, id: u64) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(self.apply_edits(id))
+    }
+
+    fn abort_edits(&self, id: u64) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move { self.abort_edits(id) })
     }
 
     fn catalog(&self, connection: &ConnectionId) -> BoxFuture<'_, Result<Arc<Catalog>, String>> {
@@ -2150,5 +2199,313 @@ mod tests {
         })
         .unwrap();
         assert_eq!(rejected["connectionId"], "c");
+    }
+
+    /// Runs statements on `db` and returns the run id.
+    async fn run_ok(f: &Fixture, statements: &[&str]) -> u64 {
+        let (progress, _) = sink();
+        let outcome = f.execution.run(request("db", statements), progress).await;
+        assert_eq!(outcome, RunOutcome::Completed);
+        f.events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                QueryEvent::RunStarted { run_id, .. } => Some(*run_id),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    async fn people(f: &Fixture) -> u64 {
+        run_ok(
+            f,
+            &[
+                "create table people (id integer primary key, name text, age integer)",
+                "insert into people values (1, 'ann', 30), (2, 'bob', null)",
+            ],
+        )
+        .await;
+        run_ok(f, &["select id, name, age from people order by id"]).await
+    }
+
+    fn change(
+        row: usize,
+        original: [Option<&str>; 3],
+        column: usize,
+        value: Option<&str>,
+    ) -> RowEdit {
+        RowEdit {
+            row,
+            original: original.iter().map(|c| c.map(str::to_owned)).collect(),
+            changes: vec![crate::editing::CellChange {
+                column,
+                value: value.map(str::to_owned),
+            }],
+        }
+    }
+
+    async fn names(f: &Fixture) -> Vec<Option<String>> {
+        let session = f.execution.sessions.session(&id("db")).await.unwrap();
+        match session
+            .execute("select name from people order by id", 10)
+            .await
+            .unwrap()
+        {
+            Outcome::Rows { page, .. } => page.rows.into_iter().map(|mut r| r.remove(0)).collect(),
+            other @ Outcome::Done { .. } => panic!("{other:?}"),
+        }
+    }
+
+    fn last_event(f: &Fixture) -> QueryEvent {
+        f.events.lock().unwrap().last().cloned().unwrap()
+    }
+
+    use crate::editing::{Editability, RowEdit};
+
+    #[tokio::test]
+    async fn tells_which_results_can_be_edited() {
+        let f = fixture(10);
+        let run = run_ok(
+            &f,
+            &[
+                "select v from n",
+                "select rowid, v from n",
+                "select v, v + 1 from n",
+                "delete from n where v > 100",
+                "create table z (a)",
+            ],
+        )
+        .await;
+        let editability = |index| f.execution.editability(run, index);
+        let Editability::ReadOnly { reason } = editability(0).await.unwrap() else {
+            panic!()
+        };
+        assert!(reason.contains("select its rowid"), "{reason}");
+        assert_eq!(
+            editability(1).await.unwrap(),
+            Editability::Editable {
+                table: "n".into(),
+                locked: vec![Some(crate::editing::KEY_COLUMN.into()), None],
+            }
+        );
+        let Editability::ReadOnly { reason } = editability(2).await.unwrap() else {
+            panic!()
+        };
+        assert!(reason.contains("computed"), "{reason}");
+        assert_eq!(
+            editability(3).await.unwrap(),
+            Editability::ReadOnly {
+                reason: edits::NOT_EDITABLE_MODIFYING.into()
+            }
+        );
+        assert!(matches!(
+            editability(4).await.unwrap(),
+            Editability::ReadOnly { .. }
+        ));
+        assert!(editability(9).await.is_err());
+        // Cached: asking again does not need the database.
+        assert!(matches!(
+            editability(1).await.unwrap(),
+            Editability::Editable { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn previews_and_applies_edits_in_a_transaction_of_their_own() {
+        let f = fixture(10);
+        let run = people(&f).await;
+        let edits = [
+            change(1, [Some("2"), Some("bob"), None], 1, Some("bobby")),
+            change(0, [Some("1"), Some("ann"), Some("30")], 2, Some("31")),
+        ];
+        let preview = f.execution.preview_edits(run, 0, &edits).await.unwrap();
+        assert_eq!(preview.title, "2 rows of people on db");
+        assert_eq!(
+            preview.statements,
+            [
+                "update people\nset age = 31\nwhere id = 1 and age = 30;",
+                "update people\nset name = 'bobby'\nwhere id = 2 and name = 'bob';",
+            ]
+        );
+        let message = f.execution.apply_edits(preview.id).await.unwrap();
+        assert_eq!(message, "db: saved 2 rows of people");
+        assert_eq!(
+            last_event(&f),
+            QueryEvent::EditsApplied {
+                run_id: run,
+                index: 0,
+                message,
+            }
+        );
+        assert_eq!(names(&f).await, [Some("ann".into()), Some("bobby".into())]);
+        assert_eq!(
+            f.execution.session_state(&id("db")).transaction,
+            TransactionState::Idle
+        );
+        // Applied once only.
+        assert_eq!(
+            f.execution.apply_edits(preview.id).await,
+            Err(NOTHING_PENDING.into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conflict_saves_nothing() {
+        let f = fixture(10);
+        let run = people(&f).await;
+        let edits = [
+            change(0, [Some("1"), Some("ann"), Some("30")], 1, Some("anna")),
+            change(1, [Some("2"), Some("bob"), None], 1, Some("bobby")),
+        ];
+        let preview = f.execution.preview_edits(run, 0, &edits).await.unwrap();
+        // Someone changed bob meanwhile.
+        run_ok(&f, &["update people set name = 'robert' where id = 2"]).await;
+        let err = f.execution.apply_edits(preview.id).await.unwrap_err();
+        assert!(err.contains("row 2 was changed or deleted"), "{err}");
+        assert_eq!(
+            last_event(&f),
+            QueryEvent::EditsFailed {
+                run_id: run,
+                index: 0,
+                row: Some(1),
+                message: err,
+            }
+        );
+        assert_eq!(names(&f).await, [Some("ann".into()), Some("robert".into())]);
+        assert_eq!(
+            f.execution.session_state(&id("db")).transaction,
+            TransactionState::Idle
+        );
+    }
+
+    #[tokio::test]
+    async fn with_auto_commit_off_edits_join_the_transaction() {
+        let f = fixture(10);
+        let run = people(&f).await;
+        f.execution.set_auto_commit(&id("db"), false);
+        let first = [change(
+            0,
+            [Some("1"), Some("ann"), Some("30")],
+            1,
+            Some("anna"),
+        )];
+        let preview = f.execution.preview_edits(run, 0, &first).await.unwrap();
+        let message = f.execution.apply_edits(preview.id).await.unwrap();
+        assert!(message.contains("in the open transaction"), "{message}");
+        assert_eq!(
+            f.execution.session_state(&id("db")).transaction,
+            TransactionState::Active
+        );
+        // A conflict undoes only its own changes; the transaction stays.
+        let second = [change(1, [Some("2"), Some("gone"), None], 1, Some("x"))];
+        let preview = f.execution.preview_edits(run, 0, &second).await.unwrap();
+        assert!(f.execution.apply_edits(preview.id).await.is_err());
+        assert_eq!(
+            f.execution.session_state(&id("db")).transaction,
+            TransactionState::Active
+        );
+        assert_eq!(names(&f).await, [Some("anna".into()), Some("bob".into())]);
+        f.execution
+            .end_transaction(&id("db"), TransactionEnd::Rollback)
+            .await
+            .unwrap();
+        assert_eq!(names(&f).await, [Some("ann".into()), Some("bob".into())]);
+    }
+
+    #[tokio::test]
+    async fn aborting_or_replacing_a_preview_keeps_the_data() {
+        let f = fixture(10);
+        let run = people(&f).await;
+        let edits = [change(0, [Some("1"), Some("ann"), Some("30")], 1, None)];
+        let first = f.execution.preview_edits(run, 0, &edits).await.unwrap();
+        let second = f.execution.preview_edits(run, 0, &edits).await.unwrap();
+        assert_eq!(
+            last_event(&f),
+            QueryEvent::EditsAborted {
+                run_id: run,
+                index: 0
+            }
+        );
+        assert_eq!(
+            f.execution.apply_edits(first.id).await,
+            Err(NOTHING_PENDING.into())
+        );
+        f.execution.abort_edits(second.id).unwrap();
+        assert_eq!(
+            f.execution.abort_edits(second.id),
+            Err(NOTHING_PENDING.into())
+        );
+        assert_eq!(names(&f).await, [Some("ann".into()), Some("bob".into())]);
+        // Nothing to save, or edits that do not fit, give no preview.
+        let same = [change(
+            0,
+            [Some("1"), Some("ann"), Some("30")],
+            1,
+            Some("ann"),
+        )];
+        assert_eq!(
+            f.execution.preview_edits(run, 0, &same).await,
+            Err("Nothing changed".into())
+        );
+        let key = [change(
+            0,
+            [Some("1"), Some("ann"), Some("30")],
+            0,
+            Some("9"),
+        )];
+        assert!(f.execution.preview_edits(run, 0, &key).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn applying_waits_for_no_running_query_and_a_failed_transaction() {
+        let f = fixture(10);
+        // A database error (STRICT refuses text in an integer column).
+        run_ok(
+            &f,
+            &[
+                "create table strict_t (id integer primary key, n integer) strict",
+                "insert into strict_t values (1, 1)",
+            ],
+        )
+        .await;
+        let strict = run_ok(&f, &["select id, n from strict_t"]).await;
+        let bad = [RowEdit {
+            row: 0,
+            original: vec![Some("1".into()), Some("1".into())],
+            changes: vec![crate::editing::CellChange {
+                column: 1,
+                value: Some("abc".into()),
+            }],
+        }];
+        let preview = f.execution.preview_edits(strict, 0, &bad).await.unwrap();
+        let err = f.execution.apply_edits(preview.id).await.unwrap_err();
+        assert!(err.starts_with("Nothing saved: row 1: "), "{err}");
+        let run = people(&f).await;
+        let edits = [change(
+            0,
+            [Some("1"), Some("ann"), Some("30")],
+            2,
+            Some("x"),
+        )];
+        // A busy connection refuses.
+        let preview = f.execution.preview_edits(run, 0, &edits).await.unwrap();
+        let canceller = f
+            .execution
+            .sessions
+            .session(&id("db"))
+            .await
+            .unwrap()
+            .canceller();
+        lock(&f.execution.running).insert(
+            id("db"),
+            Running {
+                cancelled: Arc::default(),
+                canceller,
+            },
+        );
+        let err = f.execution.apply_edits(preview.id).await.unwrap_err();
+        assert!(err.contains("a query is running on db"), "{err}");
     }
 }

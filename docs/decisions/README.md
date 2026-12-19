@@ -41,3 +41,4 @@ decision, add a new record and mark the old one `Superseded by NNNN`.
 | 0029 | [Browsing other databases of a PostgreSQL server: a switch for the session](0029-switch-database.md) | Accepted |
 | 0030 | [MySQL and MariaDB: one driver, databases as the schema level](0030-mysql-and-mariadb.md) | Accepted |
 | 0031 | [Smooth cursor animation on a 2D overlay canvas](0031-cursor-animation.md) | Accepted |
+| 0032 | [Editing result cells: value-based edits, reviewed in Neovim](0032-inline-data-editing.md) | Accepted |

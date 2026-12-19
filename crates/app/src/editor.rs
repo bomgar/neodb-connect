@@ -1791,7 +1791,7 @@ mod tests {
                  return { vim.api.nvim_get_current_win() == p.win, vim.bo[p.buf].filetype, \
                    vim.bo[p.buf].modifiable, vim.wo[p.win].wrap, vim.wo[first].wrap, \
                    #vim.lsp.get_clients({ bufnr = p.buf }), \
-                   vim.api.nvim_buf_get_lines(p.buf, 0, -1, false)[4], \
+                   vim.api.nvim_buf_get_lines(p.buf, 0, -1, false)[5], \
                    vim.api.nvim_win_get_config(p.win).footer[1][1] }",
                 vec![],
             )
@@ -1814,6 +1814,50 @@ mod tests {
             "a blank line between statements"
         );
         assert_eq!(checks[7].as_str(), Some(" <CR> apply  ·  q / <Esc> abort "));
+        // Room to read: padded with blank lines and a left margin, at least
+        // 60% wide and half as high as the editor.
+        let layout = nvim
+            .exec_lua(
+                "local p = require('querymoon')._state().preview \
+                 local lines = vim.api.nvim_buf_get_lines(p.buf, 0, -1, false) \
+                 local size = function(...) return { require('querymoon')._preview_size(...) } end \
+                 local many = vim.split(string.rep('x', 40, '\\n'), '\\n') \
+                 return { lines[1], lines[#lines], vim.wo[p.win].foldcolumn, \
+                   vim.api.nvim_win_get_width(p.win) >= math.floor(vim.o.columns * 0.6), \
+                   size({ 'short' }, 200, 50), size({ string.rep('x', 150) }, 200, 50), \
+                   size({ string.rep('x', 500) }, 100, 30), size(many, 100, 30), \
+                   size({ 'a' }, 40, 10) }",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let layout: Vec<serde_json::Value> = layout
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| serde_json::from_str(&v.to_string()).unwrap())
+            .collect();
+        assert_eq!(layout[0], "", "a blank line above");
+        assert_eq!(layout[1], "", "and below");
+        assert_eq!(layout[2], "1", "a left margin");
+        assert_eq!(layout[3], true);
+        assert_eq!(
+            layout[4],
+            serde_json::json!([120, 25]),
+            "60% wide, half high"
+        );
+        assert_eq!(
+            layout[5],
+            serde_json::json!([153, 25]),
+            "wider for long lines"
+        );
+        assert_eq!(
+            layout[6],
+            serde_json::json!([96, 15]),
+            "capped width, wrapped"
+        );
+        assert_eq!(layout[7], serde_json::json!([60, 26]), "capped height");
+        assert_eq!(layout[8], serde_json::json!([36, 5]), "small editors");
         nvim.input("<CR>").await.unwrap();
         wait_for_lua(&nvim, &messages("applied 1")).await;
         wait_for_lua(&nvim, "return require('querymoon')._state().preview == nil").await;

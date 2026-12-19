@@ -47,8 +47,9 @@ overwritten silently, and the webview must not send SQL to run (ADR 0025).
   affected rows leave out unchanged ones); otherwise nothing is saved and the
   row is marked.
 - **Review in Neovim.** Save opens a read-only floating window in Neovim with
-  the statements (`filetype=sql`, wrapping on in that window only) and moves
-  focus there. `<CR>` applies, `q` or `<Esc>` aborts (`[keymaps]` `apply_edits`,
+  the statements (`filetype=sql`, wrapping on in that window only; at least 60%
+  of the editor's width and half its height, padded, so they are easy to read)
+  and moves focus there. `<CR>` applies, `q` or `<Esc>` aborts (`[keymaps]` `apply_edits`,
   `abort_edits`; `:QuerymoonApplyEdits`, `:QuerymoonAbortEdits`); closing the
   window aborts. Applying and aborting are LSP commands (`querymoon.applyEdits`,
   `querymoon.abortEdits`, by the edits' id), so they go through the language

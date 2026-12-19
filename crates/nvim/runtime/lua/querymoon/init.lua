@@ -273,19 +273,25 @@ function M.abort_edits()
   finish_edits("querymoon.abortEdits")
 end
 
---- The size of the preview window for `lines` (wrapped long lines included).
+--- The size of the preview window for `lines` (wrapped long lines included):
+--- room to read SQL, at least 60% of the editor's width and half its height
+--- (more if the statements need it), never more than the editor minus a margin.
 function M._preview_size(lines, columns, rows)
-  local max_width = math.max(20, columns - 8)
+  local max_width = math.max(20, columns - 4)
+  local max_height = math.max(3, rows - 4)
   local longest = 0
   for _, line in ipairs(lines) do
     longest = math.max(longest, vim.fn.strdisplaywidth(line))
   end
-  local width = math.min(max_width, math.max(50, longest + 1))
-  local height = 0
+  -- +3: the left margin (fold column) and a little space on the right.
+  local width = math.min(max_width, math.max(60, math.floor(columns * 0.6), longest + 3))
+  local text_width = width - 1
+  local needed = 0
   for _, line in ipairs(lines) do
-    height = height + math.max(1, math.ceil(vim.fn.strdisplaywidth(line) / width))
+    needed = needed + math.max(1, math.ceil(vim.fn.strdisplaywidth(line) / text_width))
   end
-  return width, math.max(1, math.min(height, rows - 6))
+  local height = math.min(max_height, math.max(needed, math.floor(rows * 0.5)))
+  return width, height
 end
 
 --- Shows statements that save edited result cells, read-only, in a floating
@@ -294,6 +300,9 @@ end
 function M.preview_edits(id, title, lines)
   close_preview()
   local buf = vim.api.nvim_create_buf(false, true)
+  -- A blank line above and below the statements, so they do not touch the border.
+  lines = vim.list_extend({ "" }, lines)
+  table.insert(lines, "")
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   local bo = vim.bo[buf]
   bo.buftype = "nofile"
@@ -328,9 +337,16 @@ function M.preview_edits(id, title, lines)
     footer = " " .. table.concat(hints, "  ·  ") .. " ",
     footer_pos = "center",
   })
-  -- Long statements wrap, in this window only.
-  vim.api.nvim_set_option_value("wrap", true, { win = win, scope = "local" })
-  vim.api.nvim_set_option_value("linebreak", true, { win = win, scope = "local" })
+  -- Long statements wrap, in this window only; an empty fold column keeps
+  -- them off the left border.
+  local function set(option, value)
+    vim.api.nvim_set_option_value(option, value, { win = win, scope = "local" })
+  end
+  set("wrap", true)
+  set("linebreak", true)
+  set("foldcolumn", "1")
+  set("foldenable", false)
+  set("winhighlight", "FoldColumn:NormalFloat")
   state.preview = { id = id, win = win, buf = buf }
   -- Closed some other way (:q, <C-w>c): the changes are not applied.
   vim.api.nvim_create_autocmd("WinClosed", {

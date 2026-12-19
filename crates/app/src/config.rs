@@ -46,6 +46,11 @@ pub struct Keymaps {
     pub rollback: String,
     /// Normal mode: switch auto-commit of the connection on or off.
     pub toggle_auto_commit: String,
+    /// In the preview of edited result cells: apply the changes.
+    pub apply_edits: String,
+    /// In the preview of edited result cells: close it without applying
+    /// (`<Esc>` always does).
+    pub abort_edits: String,
 }
 
 impl Default for Keymaps {
@@ -58,6 +63,8 @@ impl Default for Keymaps {
             commit: "<C-F3>".into(),
             rollback: "<C-F4>".into(),
             toggle_auto_commit: String::new(),
+            apply_edits: "<CR>".into(),
+            abort_edits: "q".into(),
         }
     }
 }
@@ -74,6 +81,8 @@ impl Keymaps {
             ("commit", &self.commit),
             ("rollback", &self.rollback),
             ("auto_commit", &self.toggle_auto_commit),
+            ("apply_edits", &self.apply_edits),
+            ("abort_edits", &self.abort_edits),
         ]
         .into_iter()
         .filter(|(_, keys)| !keys.trim().is_empty())
@@ -223,6 +232,8 @@ mod tests {
                 ("cancel".to_owned(), "<C-F2>".to_owned()),
                 ("commit".to_owned(), "<C-F3>".to_owned()),
                 ("rollback".to_owned(), "<C-F4>".to_owned()),
+                ("apply_edits".to_owned(), "<CR>".to_owned()),
+                ("abort_edits".to_owned(), "q".to_owned()),
             ]
         );
     }

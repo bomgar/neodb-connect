@@ -626,9 +626,59 @@ impl SqlAnalysis for Tolerant {
     }
 }
 
+/// What a whole statement reads: every table reference (also in subqueries and
+/// CTE bodies, CTE names as used), and whether it combines queries (`UNION`,
+/// `INTERSECT`, `EXCEPT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reads {
+    pub tables: Vec<TableRef>,
+    pub compound: bool,
+}
+
+/// The tables a statement reads, from its tokens (no parse: an unusual
+/// statement may list too many, e.g. `extract(year from d)` reads "d").
+#[must_use]
+pub fn reads(sql: &str, dialect: Dialect) -> Reads {
+    let st = Statement::new(sql, 0, dialect);
+    let compound = st
+        .tokens
+        .iter()
+        .any(|t| t.is("union") || t.is("intersect") || t.is("except"));
+    Reads {
+        tables: scope(&st).0.into_iter().map(|(_, table)| table).collect(),
+        compound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_whole_statements() {
+        let names = |sql: &str| -> Vec<String> {
+            reads(sql, Dialect::Postgres)
+                .tables
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert_eq!(
+            names("select e.id, m.name from emp e join emp m on m.id = e.boss"),
+            ["emp", "emp"]
+        );
+        assert_eq!(
+            names("select * from t where id in (select max(id) from u)"),
+            ["t", "u"]
+        );
+        assert_eq!(
+            names("with x as (select * from t) select * from x a join x b on true"),
+            ["t", "x", "x"]
+        );
+        assert!(!reads("select a from t", Dialect::Postgres).compound);
+        assert!(reads("select a from t union all select a from u", Dialect::Sqlite).compound);
+        assert!(reads("select a from t except select a from u", Dialect::Postgres).compound);
+    }
 
     /// Context at the `|` marker.
     fn context(sql: &str) -> CompletionContext {

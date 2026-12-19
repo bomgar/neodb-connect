@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveBuffer, Cell, QueryEvent } from "../backend";
+import { FOCUS_EDITOR_EVENT } from "../editor/focus";
 import { fakeResultsSource, NUMBER_COLUMN, numberRows, TEXT_COLUMN } from "../test/resultsSource";
 import { exportName, REJECTION_NOTICE_MS, ResultsPane } from "./ResultsPane";
 import { NOT_EXPORTED } from "./ResultToolbar";
@@ -688,5 +689,241 @@ describe("ResultsPane", () => {
     expect(exportName("/w/connections/pg/sql/orders.sql")).toBe("orders");
     expect(exportName("C:\\w\\Report.SQL")).toBe("Report");
     expect(exportName(null)).toBe("result");
+  });
+
+  describe("editing cells", () => {
+    const KEY = "Identifies the row (primary key); not edited";
+
+    async function editable() {
+      const { fake } = await setup();
+      fake.setEditability({ type: "editable", table: "public.t", locked: [KEY, null] });
+      fake.push(
+        startRun(["select n, name from t"]),
+        rows(0, [
+          ["1", "a"],
+          ["2", "b"],
+        ]),
+        { type: "runFinished", runId: 1, status: "completed" },
+      );
+      await screen.findByText("Editable");
+      const grid = screen.getByRole("table").parentElement as HTMLElement;
+      return { fake, grid };
+    }
+
+    const texts = () => screen.getAllByRole("cell").map((c) => c.textContent);
+
+    it("edits a cell inline, saves through the editor and runs the statement again", async () => {
+      const { fake, grid } = await editable();
+      expect(fake.editabilityAsked).toEqual([{ runId: 1, index: 0 }]);
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "l" });
+      fireEvent.keyDown(grid, { key: "i" });
+      const input = screen.getByRole("textbox", { name: "New value of name" });
+      expect(input).toHaveValue("a");
+      await userEvent.clear(input);
+      await userEvent.type(input, "Ada{Enter}");
+      expect(texts()).toEqual(["1", "Ada", "2", "b"]);
+      expect(screen.getByText("Ada")).toHaveClass("cell--edited");
+      expect(screen.getByText("Ada")).toHaveAttribute("title", "Changed (was a)");
+      expect(screen.getByText("1 changed cell")).toBeInTheDocument();
+      // Sorting would lose the changes: not offered meanwhile.
+      await userEvent.click(screen.getByRole("columnheader", { name: "n" }));
+      expect(fake.sorts).toEqual([]);
+      const focused = vi.fn();
+      window.addEventListener(FOCUS_EDITOR_EVENT, focused);
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(fake.previews).toEqual([
+        {
+          runId: 1,
+          index: 0,
+          edits: [{ row: 0, original: ["1", "a"], changes: [{ column: 1, value: "Ada" }] }],
+        },
+      ]);
+      await vi.waitFor(() => expect(focused).toHaveBeenCalled());
+      window.removeEventListener(FOCUS_EDITOR_EVENT, focused);
+      expect(screen.getByText("Review the changes in the editor")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      fake.queueSorts({
+        outcome: {
+          type: "rows",
+          columns: [NUMBER_COLUMN, TEXT_COLUMN],
+          page: {
+            rows: [
+              ["1", "Ada"],
+              ["2", "b"],
+            ],
+            more: false,
+          },
+        },
+        resultId: null,
+        elapsedMs: 2,
+      });
+      fake.push({
+        type: "editsApplied",
+        runId: 1,
+        index: 0,
+        message: "pg: saved 1 row of public.t",
+      });
+      expect(await screen.findByText("2 rows · 2 ms")).toBeInTheDocument();
+      expect(fake.sorts).toEqual([{ runId: 1, index: 0, column: null, descending: false }]);
+      expect(screen.getByText("pg: saved 1 row of public.t")).toBeInTheDocument();
+      expect(screen.getByText("Ada")).not.toHaveClass("cell--edited");
+      expect(screen.getByText("Editable")).toBeInTheDocument();
+    });
+
+    it("sets NULL, reverts, cancels and keeps changes when the preview is aborted", async () => {
+      const { fake, grid } = await editable();
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "l" });
+      fireEvent.keyDown(grid, { key: "x" });
+      expect(texts()).toEqual(["1", "NULL", "2", "b"]);
+      fireEvent.keyDown(grid, { key: "u" });
+      expect(texts()).toEqual(["1", "a", "2", "b"]);
+      // Escape leaves a cell unchanged; Tab keeps it and moves on.
+      fireEvent.keyDown(grid, { key: "i" });
+      const input = screen.getByRole("textbox");
+      fireEvent.change(input, { target: { value: "zzz" } });
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(texts()).toEqual(["1", "a", "2", "b"]);
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "i" });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "B" } });
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true });
+      expect(texts()).toEqual(["1", "a", "2", "B"]);
+      expect(grid.querySelector(".cell--cursor")?.textContent).toBe("2");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      fake.push({ type: "editsAborted", runId: 1, index: 0 });
+      expect(
+        await screen.findByText("Not applied; the changes are still here"),
+      ).toBeInTheDocument();
+      expect(texts()).toEqual(["1", "a", "2", "B"]);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(texts()).toEqual(["1", "a", "2", "b"]);
+      expect(screen.getByText("Editable")).toBeInTheDocument();
+      expect(fake.aborts).toEqual([]);
+      // Cancel also works while the changes are shown in the editor (and drops them there).
+      fireEvent.keyDown(grid, { key: "l" });
+      fireEvent.keyDown(grid, { key: "x" });
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(screen.getByText("Review the changes in the editor")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(fake.aborts).toEqual([{ runId: 1, index: 0 }]);
+      expect(texts()).toEqual(["1", "a", "2", "b"]);
+      expect(screen.getByText("Editable")).toBeInTheDocument();
+    });
+
+    it("leaves an emptied NULL cell NULL", async () => {
+      const { fake, grid } = await editable();
+      fake.push(
+        rows(0, [
+          ["1", "a"],
+          ["2", null],
+        ]),
+      );
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "$" });
+      fireEvent.keyDown(grid, { key: "i" });
+      expect(screen.getByRole("textbox")).toHaveValue("");
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      expect(screen.queryByText(/changed cell/)).not.toBeInTheDocument();
+      expect(screen.getByText("NULL")).not.toHaveClass("cell--edited");
+      // Typing something is a change.
+      fireEvent.keyDown(grid, { key: "i" });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "c" } });
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      expect(screen.getByText("1 changed cell")).toBeInTheDocument();
+    });
+
+    it("selects the text on double-click, so typing replaces it; i keeps it", async () => {
+      const { grid } = await editable();
+      fireEvent.doubleClick(screen.getByText("b"));
+      const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 1]);
+      await userEvent.keyboard("bee{Enter}");
+      expect(texts()).toEqual(["1", "a", "2", "bee"]);
+      fireEvent.keyDown(grid, { key: "i" });
+      const again = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect([again.selectionStart, again.selectionEnd]).toEqual([3, 3]);
+      await userEvent.keyboard("s{Enter}");
+      expect(texts()).toEqual(["1", "a", "2", "bees"]);
+    });
+
+    it("edits on double-click and from the context menu; key cells only open the row", async () => {
+      const { grid } = await editable();
+      fireEvent.doubleClick(screen.getByText("b"));
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "bee" } });
+      fireEvent.blur(screen.getByRole("textbox"));
+      expect(texts()).toEqual(["1", "a", "2", "bee"]);
+      fireEvent.contextMenu(screen.getByText("bee"));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Revert cell (u)" }));
+      expect(texts()).toEqual(["1", "a", "2", "b"]);
+      fireEvent.contextMenu(screen.getByText("a"));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Set NULL (x)" }));
+      expect(texts()).toEqual(["1", "NULL", "2", "b"]);
+      fireEvent.contextMenu(screen.getByText("b"));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Edit cell (i)" }));
+      expect(screen.getByRole("textbox")).toHaveValue("b");
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+      fireEvent.contextMenu(screen.getByText("b"));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Show row (o)" }));
+      expect(screen.getByRole("complementary", { name: "Row 2" })).toBeInTheDocument();
+      // The key column is not edited: double-click opens the row, i says why.
+      fireEvent.doubleClick(screen.getByText("1", { selector: "td" }));
+      expect(screen.getByRole("complementary", { name: "Row 1" })).toBeInTheDocument();
+      fireEvent.keyDown(grid, { key: "0" });
+      fireEvent.keyDown(grid, { key: "i" });
+      expect(screen.getByText(KEY, { selector: ".result-toolbar-info" })).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    });
+
+    it("marks the row that failed and says why; a preview that cannot open says so", async () => {
+      const { fake, grid } = await editable();
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "x" });
+      fireEvent.keyDown(grid, { key: "l" });
+      fireEvent.keyDown(grid, { key: "x" });
+      fake.failPreviews(new Error("editor not running"));
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText("Error: editor not running")).toBeInTheDocument();
+      fake.failPreviews(null);
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      fake.push({
+        type: "editsFailed",
+        runId: 1,
+        index: 0,
+        row: 0,
+        message: "Nothing saved: row 1 was changed or deleted since it was loaded",
+      });
+      expect(await screen.findByText(/row 1 was changed or deleted/)).toBeInTheDocument();
+      expect(screen.getAllByRole("row")[1]).toHaveClass("grid-row--failed");
+      expect(screen.getByText("1 changed cell")).toBeInTheDocument();
+    });
+
+    it("says why a result cannot be edited", async () => {
+      const { fake } = await setup();
+      fake.setEditability({ type: "readOnly", reason: "t has no primary key" });
+      fake.push(startRun(["select n, name from t"]), rows(0, [["1", "a"]]));
+      expect(await screen.findByText("Read-only")).toHaveAttribute("title", "t has no primary key");
+      const grid = screen.getByRole("table").parentElement as HTMLElement;
+      fireEvent.keyDown(grid, { key: "j" });
+      fireEvent.keyDown(grid, { key: "i" });
+      expect(
+        screen.getByText("t has no primary key", { selector: ".result-toolbar-info" }),
+      ).toBeInTheDocument();
+      // No editing menu on read-only results.
+      fireEvent.contextMenu(screen.getByText("a"));
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    it("treats a failed editability question as read-only", async () => {
+      const { fake } = await setup();
+      fake.setEditability(new Error("connection lost"));
+      fake.push(startRun(["select n from t"]), rows(0, [["1", "a"]]));
+      expect(await screen.findByText("Read-only")).toHaveAttribute(
+        "title",
+        "Error: connection lost",
+      );
+    });
   });
 });

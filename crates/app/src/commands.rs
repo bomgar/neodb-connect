@@ -548,6 +548,65 @@ pub async fn result_sort(
     execution.sort(run_id, index, sort).await
 }
 
+/// Whether a statement's result can be edited, and which of its columns.
+///
+/// # Errors
+///
+/// The run is gone, or the database could not be asked.
+#[tauri::command]
+pub async fn result_editability(
+    execution: tauri::State<'_, Arc<Execution>>,
+    run_id: u64,
+    index: usize,
+) -> Result<crate::editing::Editability, String> {
+    execution.editability(run_id, index).await
+}
+
+/// Shows the statements that save edited cells of a result in Neovim, to be
+/// applied or aborted there (the outcome arrives as a query event).
+///
+/// # Errors
+///
+/// The result cannot be edited, an edit does not fit it, nothing changed, or
+/// Neovim cannot show the preview.
+#[tauri::command]
+pub async fn result_preview_edits(
+    execution: tauri::State<'_, Arc<Execution>>,
+    editor: tauri::State<'_, Arc<Editor>>,
+    run_id: u64,
+    index: usize,
+    edits: Vec<crate::editing::RowEdit>,
+) -> Result<(), String> {
+    let preview = execution.preview_edits(run_id, index, &edits).await?;
+    if let Err(err) = editor.preview_edits(&preview).await {
+        let _ = execution.abort_edits(preview.id);
+        return Err(format!("Cannot show the changes in the editor: {err}"));
+    }
+    Ok(())
+}
+
+/// Drops the edits of a result that wait in Neovim's preview and closes it
+/// (Cancel in the panel while the changes are shown); nothing if none wait.
+///
+/// # Errors
+///
+/// None: closing a preview that is gone already is no failure (Tauri commands
+/// return a `Result`).
+#[tauri::command]
+pub async fn result_abort_edits(
+    execution: tauri::State<'_, Arc<Execution>>,
+    editor: tauri::State<'_, Arc<Editor>>,
+    run_id: u64,
+    index: usize,
+) -> Result<(), String> {
+    if execution.abort_edits_of(run_id, index)
+        && let Err(err) = editor.close_edit_preview().await
+    {
+        tracing::debug!("closing the edit preview: {err}");
+    }
+    Ok(())
+}
+
 /// The copy/export settings (config defaults + remembered choices).
 #[tauri::command]
 #[must_use]

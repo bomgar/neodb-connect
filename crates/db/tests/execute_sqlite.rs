@@ -482,3 +482,103 @@ async fn loads_the_catalog() {
         assert!(catalog.functions.iter().any(|f| f.name == "lower"));
     }
 }
+
+#[tokio::test]
+async fn columns_know_their_table_column() {
+    use querymoon_db::driver::{ColumnOrigin, SourceColumn};
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    let (columns, _) = rows(
+        session
+            .execute(
+                "select i.id, i.name as label, i.rowid, 1 + 1 as two, n.n \
+                 from items i left join numbers n on n.n = i.id",
+                10,
+            )
+            .await
+            .unwrap(),
+    );
+    let named = |table: &str, column: &str| {
+        Some(ColumnOrigin::Named {
+            schema: "main".into(),
+            table: table.into(),
+            column: column.into(),
+        })
+    };
+    let origins: Vec<_> = columns.iter().map(|c| c.origin.clone()).collect();
+    assert_eq!(
+        origins,
+        [
+            named("items", "id"),
+            named("items", "name"),
+            // `rowid` of a table with an INTEGER PRIMARY KEY is that column.
+            named("items", "id"),
+            None,
+            named("numbers", "n"),
+        ]
+    );
+    let (columns, _) = rows(
+        session
+            .execute("select rowid, n from numbers limit 1", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(columns[0].origin, named("numbers", "rowid"));
+    // A compound select reports the origins of its first part only (rows of
+    // the others are not from that table: editing refuses compounds).
+    let (columns, _) = rows(
+        session
+            .execute("select id from items union all select n from numbers", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(columns[0].origin, named("items", "id"));
+    // Subqueries keep the origin (sorting wraps the statement in one).
+    let (columns, _) = rows(
+        session
+            .execute("select * from (select name from items) as s order by 1", 10)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(columns[0].origin, named("items", "name"));
+    let origins: Vec<_> = columns.iter().map(|c| c.origin.clone()).collect();
+    assert_eq!(
+        session.source_columns(&origins).await.unwrap(),
+        [Some(SourceColumn {
+            schema: "main".into(),
+            table: "items".into(),
+            column: "name".into(),
+        })]
+    );
+}
+
+#[tokio::test]
+async fn updates_report_matched_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir).await;
+    assert_eq!(
+        session
+            .execute_update(
+                "update items set name = name where id = 1",
+                session.exec_generation()
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        session
+            .execute_update(
+                "update items set name = 'x' where id = 9",
+                session.exec_generation()
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    let err = session
+        .execute_update("select 1", session.exec_generation())
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "not an UPDATE statement");
+}

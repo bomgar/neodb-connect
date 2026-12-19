@@ -914,3 +914,106 @@ async fn closing_an_open_result_keeps_the_transaction() {
         TransactionState::Idle
     );
 }
+
+#[tokio::test]
+async fn columns_know_their_table_column() {
+    use querymoon_db::driver::SourceColumn;
+    let session = require_session!();
+    let schema = format!("querymoon_origin_{}", std::process::id());
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.items (id int primary key, \"Name\" text)"),
+        format!("create view {schema}.names as select \"Name\" from {schema}.items"),
+    ] {
+        session.execute(&sql, 10).await.unwrap();
+    }
+    let source = |table: &str, column: &str| {
+        Some(SourceColumn {
+            schema: schema.clone(),
+            table: table.into(),
+            column: column.into(),
+        })
+    };
+    for (sql, expected) in [
+        (
+            format!("select id, \"Name\" as label, 1 as one from {schema}.items"),
+            vec![source("items", "id"), source("items", "Name"), None],
+        ),
+        // Sorting wraps the statement in a subquery: the origin stays.
+        (
+            format!("select * from (select \"Name\" from {schema}.items) as s order by 1"),
+            vec![source("items", "Name")],
+        ),
+        // A view is the origin, not its table.
+        (
+            format!("select * from {schema}.names"),
+            vec![source("names", "Name")],
+        ),
+    ] {
+        let (columns, _) = rows(session.execute(&sql, 10).await.unwrap());
+        let origins: Vec<_> = columns.iter().map(|c| c.origin.clone()).collect();
+        assert_eq!(
+            session.source_columns(&origins).await.unwrap(),
+            expected,
+            "{sql}"
+        );
+    }
+    session
+        .execute(&format!("drop schema {schema} cascade"), 10)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn updates_never_run_on_a_replaced_connection() {
+    let session = require_session!();
+    let other = require_session!();
+    let table = format!("querymoon_gen_{}", std::process::id());
+    session
+        .execute(
+            &format!("create table {table} (id int primary key, v text)"),
+            1,
+        )
+        .await
+        .unwrap();
+    session
+        .execute(&format!("insert into {table} values (1, 'a')"), 1)
+        .await
+        .unwrap();
+    let update = format!("update {table} set v = 'b' where id = 1");
+    let generation = session.exec_generation();
+    assert_eq!(
+        session.execute_update(&update, generation).await.unwrap(),
+        1
+    );
+    // The execution connection dies: the update does not reconnect.
+    let (_, page) = rows(session.execute("select pg_backend_pid()", 1).await.unwrap());
+    let pid = page.rows[0][0].clone().unwrap();
+    other
+        .execute(&format!("select pg_terminate_backend({pid})"), 1)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let err = session
+        .execute_update(&update, generation)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "the connection to the server was lost");
+    assert_eq!(session.exec_generation(), generation);
+    // Anything else reconnects; the old generation stays refused.
+    session.execute("select 1", 1).await.unwrap();
+    assert_eq!(session.exec_generation(), generation + 1);
+    assert!(session.execute_update(&update, generation).await.is_err());
+    assert_eq!(
+        session
+            .execute_update(&update, generation + 1)
+            .await
+            .unwrap(),
+        1
+    );
+    other
+        .execute(&format!("drop table {table}"), 1)
+        .await
+        .unwrap();
+}

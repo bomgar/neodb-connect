@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
+  abortEdits,
   type Cell,
   cancelExport,
   cancelQuery,
   copyRows,
   copyText,
+  type Editability,
   type ExportFormat,
   type ExportSummary,
   exportResult,
@@ -12,14 +14,25 @@ import {
   getResultSettings,
   onQueryEvent,
   type Page,
+  previewEdits,
   type QueryEvent,
   type ResultColumn,
   type ResultSettings,
+  type RowEdit,
+  resultEditability,
   type SingleResult,
   setResultSettings,
   sortResult,
 } from "../backend";
-import { EMPTY_RESULTS, type ResultsState, resultsReducer, type SortOrder } from "./model";
+import { focusEditor } from "../editor/focus";
+import {
+  EMPTY_RESULTS,
+  type ResultsState,
+  resultsReducer,
+  rowEdits,
+  type SortOrder,
+  type StatementState,
+} from "./model";
 import type { CopyPayload } from "./selection";
 
 /** Where results come from (the backend; a fake in tests). */
@@ -44,6 +57,9 @@ export type ResultsSource = {
   copyText: (text: string) => Promise<void>;
   exportResult: typeof exportResult;
   cancelExport: (exportId: number) => Promise<void>;
+  editability: (runId: number, index: number) => Promise<Editability>;
+  previewEdits: (runId: number, index: number, edits: RowEdit[]) => Promise<void>;
+  abortEdits: (runId: number, index: number) => Promise<void>;
 };
 
 const backendSource: ResultsSource = {
@@ -57,6 +73,9 @@ const backendSource: ResultsSource = {
   copyText,
   exportResult,
   cancelExport,
+  editability: resultEditability,
+  previewEdits,
+  abortEdits,
 };
 
 /** Defaults until the backend's settings arrive. */
@@ -102,11 +121,50 @@ export type QueryResults = {
   cancelExport: (runId: number, index: number) => void;
   /** Forgets how a statement's export ended (its notice was seen). */
   clearExport: (runId: number, index: number) => void;
+  /** Asks the backend whether a statement's result can be edited (once). */
+  loadEditability: (runId: number, index: number) => void;
+  /** Gives a cell a new value (the loaded value again undoes the change). */
+  editCell: (runId: number, index: number, row: number, column: number, value: Cell) => void;
+  /** Undoes the change of a cell. */
+  revertCell: (runId: number, index: number, row: number, column: number) => void;
+  /** Undoes every change of a statement's result (also while shown in Neovim). */
+  discardEdits: (runId: number, index: number) => void;
+  /**
+   * Shows the statements that save the changes in Neovim (focused), to apply or
+   * abort there; the result runs again once they were applied.
+   */
+  saveEdits: (runId: number, index: number) => void;
 };
+
+/** A statement of a run, if that run is still shown. */
+function findStatement(state: ResultsState, runId: number, index: number): StatementState | null {
+  const key = state.runs[runId];
+  const shown = key === undefined ? undefined : state.buffers[key];
+  if (shown?.kind !== "run" || shown.run.runId !== runId) {
+    return null;
+  }
+  return shown.run.statements[index] ?? null;
+}
 
 /** Collects query results per buffer from the backend's events. */
 export function useQueryResults(source: ResultsSource = backendSource): QueryResults {
   const [state, dispatch] = useReducer(resultsReducer, EMPTY_RESULTS);
+  // The latest state, for callbacks that need a statement's rows or sort.
+  const current = useRef(state);
+  current.current = state;
+
+  const sort = useCallback(
+    (runId: number, index: number, order: SortOrder | null) => {
+      dispatch({ type: "sortStarted", runId, index });
+      source
+        .sort(runId, index, order?.column ?? null, order?.descending ?? false)
+        .then((result) => dispatch({ type: "sorted", runId, index, sort: order, result }))
+        .catch((err: unknown) =>
+          dispatch({ type: "sortFailed", runId, index, message: String(err) }),
+        );
+    },
+    [source],
+  );
 
   useEffect(() => {
     let active = true;
@@ -115,6 +173,13 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
       .subscribe((event) => {
         if (active) {
           dispatch({ type: "event", event });
+          // Saved: show what the database stored (in the current sort).
+          if (event.type === "editsApplied") {
+            const statement = findStatement(current.current, event.runId, event.index);
+            if (statement) {
+              sort(event.runId, event.index, statement.sort);
+            }
+          }
         }
       })
       .then((unlisten) => {
@@ -129,7 +194,7 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
       active = false;
       unsubscribe?.();
     };
-  }, [source]);
+  }, [source, sort]);
 
   const select = useCallback(
     (path: string | null, index: number) => dispatch({ type: "select", path, index }),
@@ -157,19 +222,6 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
   const cancel = useCallback(
     (connectionId: string) => {
       source.cancel(connectionId).catch(() => {});
-    },
-    [source],
-  );
-
-  const sort = useCallback(
-    (runId: number, index: number, order: SortOrder | null) => {
-      dispatch({ type: "sortStarted", runId, index });
-      source
-        .sort(runId, index, order?.column ?? null, order?.descending ?? false)
-        .then((result) => dispatch({ type: "sorted", runId, index, sort: order, result }))
-        .catch((err: unknown) =>
-          dispatch({ type: "sortFailed", runId, index, message: String(err) }),
-        );
     },
     [source],
   );
@@ -265,6 +317,59 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
     });
   }, []);
 
+  const loadEditability = useCallback(
+    (runId: number, index: number) => {
+      source
+        .editability(runId, index)
+        .catch((err: unknown): Editability => ({ type: "readOnly", reason: String(err) }))
+        .then((editability) => dispatch({ type: "editability", runId, index, editability }));
+    },
+    [source],
+  );
+
+  const editCell = useCallback(
+    (runId: number, index: number, row: number, column: number, value: Cell) =>
+      dispatch({ type: "editCell", runId, index, row, column, value }),
+    [],
+  );
+
+  const revertCell = useCallback(
+    (runId: number, index: number, row: number, column: number) =>
+      dispatch({ type: "revertCell", runId, index, row, column }),
+    [],
+  );
+
+  const discardEdits = useCallback(
+    (runId: number, index: number) => {
+      // Shown in Neovim: drop them there too (also when no answer would come).
+      if (findStatement(current.current, runId, index)?.edit.previewing) {
+        source.abortEdits(runId, index).catch(() => {});
+      }
+      dispatch({ type: "discardEdits", runId, index });
+    },
+    [source],
+  );
+
+  const saveEdits = useCallback(
+    (runId: number, index: number) => {
+      const statement = findStatement(current.current, runId, index);
+      if (!statement || statement.edit.previewing) {
+        return;
+      }
+      const edits = rowEdits(statement);
+      if (edits.length === 0) {
+        return;
+      }
+      dispatch({ type: "previewStarted", runId, index });
+      source
+        .previewEdits(runId, index, edits)
+        .then(focusEditor, (err: unknown) =>
+          dispatch({ type: "previewFailed", runId, index, message: String(err) }),
+        );
+    },
+    [source],
+  );
+
   return {
     state,
     select,
@@ -279,5 +384,10 @@ export function useQueryResults(source: ResultsSource = backendSource): QueryRes
     exportStatement,
     cancelExport: cancelExportOf,
     clearExport,
+    loadEditability,
+    editCell,
+    revertCell,
+    discardEdits,
+    saveEdits,
   };
 }

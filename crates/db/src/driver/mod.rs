@@ -14,8 +14,9 @@ mod sqlite;
 mod sqlite_exec;
 
 pub use result::{
-    Cell, CellValues, ColumnKind, ExecError, MAX_CELL_CHARS, MAX_MODIFYING_ROWS, MAX_PAGE_SIZE,
-    Outcome, Page, Problem, ResultColumn, Severity, command_of, page_size,
+    Cell, CellValues, ColumnKind, ColumnOrigin, ExecError, MAX_CELL_CHARS, MAX_MODIFYING_ROWS,
+    MAX_PAGE_SIZE, Outcome, Page, Problem, ResultColumn, Severity, SourceColumn, command_of,
+    page_size,
 };
 
 use crate::config::{MysqlConfig, PostgresConfig};
@@ -270,6 +271,35 @@ impl Session {
         }
     }
 
+    /// The table columns that result columns come from, by name (on the
+    /// metadata connection; PostgreSQL looks its oids up). `None` where a column
+    /// has no origin or its table is gone.
+    ///
+    /// # Errors
+    ///
+    /// The lookup failed.
+    pub async fn source_columns(
+        &self,
+        origins: &[Option<ColumnOrigin>],
+    ) -> Result<Vec<Option<SourceColumn>>, DbError> {
+        let named = |origin: &Option<ColumnOrigin>| match origin {
+            Some(ColumnOrigin::Named {
+                schema,
+                table,
+                column,
+            }) => Some(SourceColumn {
+                schema: schema.clone(),
+                table: table.clone(),
+                column: column.clone(),
+            }),
+            _ => None,
+        };
+        match self {
+            Self::Postgres(s) => s.source_columns(origins).await,
+            Self::Mysql(_) | Self::Sqlite(_) => Ok(origins.iter().map(named).collect()),
+        }
+    }
+
     /// The session's SQL dialect.
     #[must_use]
     pub fn dialect(&self) -> Dialect {
@@ -317,6 +347,41 @@ impl Session {
             Self::Postgres(s) => s.execute(sql, page_size, values).await,
             Self::Mysql(s) => s.execute(sql, page_size, values).await,
             Self::Sqlite(s) => s.execute(sql, page_size, values).await,
+        }
+    }
+
+    /// Which execution connection is open: changes whenever a new one is
+    /// opened (e.g. after the old one was lost), so a transaction begun on one
+    /// can tell it is gone. Constant for SQLite (its connection stays).
+    #[must_use]
+    pub fn exec_generation(&self) -> u64 {
+        match self {
+            Self::Postgres(s) => s.exec_generation(),
+            Self::Mysql(s) => s.exec_generation(),
+            Self::Sqlite(_) => 0,
+        }
+    }
+
+    /// Runs an `UPDATE` on the execution connection (closing the open result)
+    /// and returns how many rows it matched, also those it left unchanged (MySQL
+    /// counts only changed rows as affected). Runs only on the connection of
+    /// [`exec_generation`](Self::exec_generation) `generation`: never reconnects.
+    ///
+    /// # Errors
+    ///
+    /// The statement failed, the connection was lost or replaced, or it was no
+    /// `UPDATE` (it returned rows).
+    pub async fn execute_update(&self, sql: &str, generation: u64) -> Result<u64, ExecError> {
+        match self {
+            Self::Postgres(s) => s.update(sql, generation).await,
+            Self::Mysql(s) => s.update(sql, generation).await,
+            Self::Sqlite(_) => match self.execute(sql, 1).await? {
+                Outcome::Done {
+                    rows_affected: Some(n),
+                    ..
+                } => Ok(n),
+                _ => Err(ExecError::new("not an UPDATE statement")),
+            },
         }
     }
 

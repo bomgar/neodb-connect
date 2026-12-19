@@ -260,6 +260,8 @@ pub struct MySession {
     /// The default changed: `USE` it on the execution connection before the
     /// next statement (until then a `USE` of the user's stays).
     exec_db_stale: std::sync::atomic::AtomicBool,
+    /// Counts execution connections opened: a transaction lives on one.
+    exec_generation: std::sync::atomic::AtomicU64,
 }
 
 impl MySession {
@@ -284,6 +286,7 @@ impl MySession {
             killer: Killer::default(),
             default_database: Mutex::new(config.database.clone()),
             exec_db_stale: std::sync::atomic::AtomicBool::new(false),
+            exec_generation: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -382,6 +385,8 @@ impl MySession {
             let killer_opts = OptsBuilder::from_opts(opts).db_name(None::<String>);
             self.killer.set(Some((killer_opts.into(), conn.id())));
             *exec = Some(MyExec::start(conn, self.killer.clone()));
+            self.exec_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(())
     }
@@ -409,6 +414,34 @@ impl MySession {
             exec.batch(&use_sql(&database)).await?;
         }
         exec.execute(sql, page_size, values).await
+    }
+
+    /// Which execution connection is open (changes when it is replaced).
+    pub fn exec_generation(&self) -> u64 {
+        self.exec_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs an `UPDATE` on execution connection `generation` only (never on a
+    /// new one: a transaction begun on the old one is gone); returns the rows
+    /// it matched.
+    pub async fn update(&self, sql: &str, generation: u64) -> Result<u64, ExecError> {
+        let exec = self.exec.lock().await;
+        let lost = || ExecError::new("the connection to the server was lost");
+        if self.exec_generation() != generation {
+            return Err(lost());
+        }
+        let Some(exec) = exec.as_ref().filter(|e| !e.is_closed()) else {
+            return Err(lost());
+        };
+        if self
+            .exec_db_stale
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && let Some(database) = self.database()
+        {
+            exec.batch(&use_sql(&database)).await?;
+        }
+        exec.update(sql).await
     }
 
     /// The transaction state of the execution connection (idle when it is not

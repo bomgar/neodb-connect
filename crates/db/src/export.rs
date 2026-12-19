@@ -222,6 +222,7 @@ mod tests {
             name: name.into(),
             data_type: String::new(),
             kind,
+            origin: None,
         }
     }
 

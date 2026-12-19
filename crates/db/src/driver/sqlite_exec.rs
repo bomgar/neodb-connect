@@ -4,8 +4,8 @@
 //! statement on that thread between page requests; any other request closes it.
 
 use super::result::{
-    Cell, CellValues, ColumnKind, ExecError, MAX_MODIFYING_ROWS, Outcome, Page, ResultColumn,
-    command_of, counts_rows,
+    Cell, CellValues, ColumnKind, ColumnOrigin, ExecError, MAX_MODIFYING_ROWS, Outcome, Page,
+    ResultColumn, command_of, counts_rows,
 };
 use super::{DbError, TransactionState};
 use rusqlite::types::ValueRef;
@@ -139,6 +139,23 @@ fn drain(rows: &mut rusqlite::Rows<'_>, pending: &mut Option<Vec<Cell>>) -> rusq
     Ok(count)
 }
 
+/// The table columns a statement's result columns come from (none for
+/// expressions).
+fn origins(stmt: &rusqlite::Statement<'_>) -> Vec<Option<ColumnOrigin>> {
+    stmt.columns_with_metadata()
+        .map(
+            |c| match (c.database_name(), c.table_name(), c.origin_name()) {
+                (Some(schema), Some(table), Some(column)) => Some(ColumnOrigin::Named {
+                    schema: schema.to_owned(),
+                    table: table.to_owned(),
+                    column: column.to_owned(),
+                }),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 /// Runs one statement; while its result stays open, serves `Fetch` requests.
 /// Returns the first request it did not handle.
 fn execute(
@@ -173,6 +190,7 @@ fn execute(
         .columns()
         .map(|c| (c.name().to_owned(), c.decl_type().map(str::to_owned)))
         .collect();
+    let origins = origins(&stmt);
     let mut kinds: Vec<Option<ColumnKind>> = declared
         .iter()
         .map(|(_, decl)| decl.as_deref().and_then(kind_of_decl))
@@ -214,10 +232,12 @@ fn execute(
     let columns = declared
         .into_iter()
         .zip(kinds)
-        .map(|((name, decl), kind)| ResultColumn {
+        .zip(origins)
+        .map(|(((name, decl), kind), origin)| ResultColumn {
             name,
             data_type: decl.unwrap_or_default().to_lowercase(),
             kind: kind.unwrap_or(ColumnKind::Text),
+            origin,
         })
         .collect();
     let _ = reply.send(Ok(Outcome::Rows { columns, page }));

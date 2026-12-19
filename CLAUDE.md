@@ -97,7 +97,9 @@ crates/app/         # Tauri app crate (binary `querymoon`, lib `querymoon_lib`)
   src/watcher.rs    # debounced watcher: working dir, filtered to connections/
   src/execution.rs  # runs SQL for the language server (one run per connection), paging,
                     #   cancel; QueryEvents for the result panel; execution/transactions.rs:
-                    #   auto-commit, transaction state, commit/rollback (SessionState events)
+                    #   auto-commit, transaction state, commit/rollback (SessionState events);
+                    #   execution/edits.rs: editability, edit preview, applying edited cells
+  src/editing.rs    # editing result cells: editable or why not, UPDATEs from edited values
   src/runtime_dir.rs # private per-process dir: LSP socket + Lua runtime (stale ones cleaned)
   src/files.rs      # validation of files the frontend opens or creates
   src/theme.rs      # theme tokens from Neovim highlight groups + [theme] overrides

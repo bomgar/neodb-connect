@@ -24,6 +24,19 @@ pub const ROLLBACK_COMMAND: &str = "querymoon.rollback";
 /// Command that switches auto-commit of a document's connection on or off.
 pub const TOGGLE_AUTO_COMMIT_COMMAND: &str = "querymoon.toggleAutoCommit";
 
+/// Command that applies edited result cells shown in Neovim's preview;
+/// arguments: one [`EditsArgs`].
+pub const APPLY_EDITS_COMMAND: &str = "querymoon.applyEdits";
+/// Command that closes that preview without applying the edits.
+pub const ABORT_EDITS_COMMAND: &str = "querymoon.abortEdits";
+
+/// Arguments of [`APPLY_EDITS_COMMAND`] and [`ABORT_EDITS_COMMAND`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditsArgs {
+    /// The edits' id, as the app gave it to the preview.
+    pub id: u64,
+}
+
 /// A transaction action on a connection's session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransactionAction {
@@ -218,6 +231,22 @@ pub trait Executor: Send + Sync + 'static {
         connection: &ConnectionId,
         action: TransactionAction,
     ) -> BoxFuture<'_, Result<String, String>>;
+
+    /// Applies the edited result cells waiting in Neovim's preview under
+    /// `id` (see [`APPLY_EDITS_COMMAND`]); returns a message for the user.
+    ///
+    /// # Errors
+    ///
+    /// Nothing was saved (conflict, database error, busy connection, or the
+    /// edits are no longer waiting); the message says why.
+    fn apply_edits(&self, id: u64) -> BoxFuture<'_, Result<String, String>>;
+
+    /// Drops the edits waiting under `id` without applying them.
+    ///
+    /// # Errors
+    ///
+    /// They are not waiting (any more).
+    fn abort_edits(&self, id: u64) -> BoxFuture<'_, Result<String, String>>;
 
     /// The schema catalog of a connection (cached by the app; may connect).
     fn catalog(

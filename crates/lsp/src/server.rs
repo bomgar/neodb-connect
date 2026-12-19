@@ -6,9 +6,9 @@ use crate::analysis::tolerant::Tolerant;
 use crate::diagnostics::{DocumentDiagnostics, RunFailure, remap};
 use crate::documents::Documents;
 use crate::execute::{
-    CANCEL_COMMAND, COMMIT_COMMAND, CheckUnavailable, DocumentArgs, Executor, PlannedStatement,
-    ROLLBACK_COMMAND, RUN_COMMAND, RunArgs, RunMode, RunOutcome, RunRequest,
-    TOGGLE_AUTO_COMMIT_COMMAND, TransactionAction, plan,
+    ABORT_EDITS_COMMAND, APPLY_EDITS_COMMAND, CANCEL_COMMAND, COMMIT_COMMAND, CheckUnavailable,
+    DocumentArgs, EditsArgs, Executor, PlannedStatement, ROLLBACK_COMMAND, RUN_COMMAND, RunArgs,
+    RunMode, RunOutcome, RunRequest, TOGGLE_AUTO_COMMIT_COMMAND, TransactionAction, plan,
 };
 use crate::intelligence;
 use crate::position::Encoding;
@@ -528,6 +528,8 @@ impl LanguageServer for Backend {
                         COMMIT_COMMAND,
                         ROLLBACK_COMMAND,
                         TOGGLE_AUTO_COMMIT_COMMAND,
+                        APPLY_EDITS_COMMAND,
+                        ABORT_EDITS_COMMAND,
                     ]
                     .map(str::to_owned)
                     .to_vec(),
@@ -757,6 +759,23 @@ impl LanguageServer for Backend {
                     self.shared.context.executor.cancel(&connection).await;
                 }
                 Ok(None)
+            }
+            APPLY_EDITS_COMMAND | ABORT_EDITS_COMMAND => {
+                let apply = params.command == APPLY_EDITS_COMMAND;
+                let args: EditsArgs = single_argument(params)?;
+                let executor = &self.shared.context.executor;
+                let result = if apply {
+                    executor.apply_edits(args.id).await
+                } else {
+                    executor.abort_edits(args.id).await
+                };
+                let (kind, message, done) = match result {
+                    Ok(message) => (MessageType::INFO, message, true),
+                    Err(message) => (MessageType::ERROR, message, false),
+                };
+                self.shared.client.show_message(kind, message.clone()).await;
+                // The preview closes either way; the answer says how it went.
+                Ok(Some(serde_json::json!({ "ok": done, "message": message })))
             }
             command => {
                 let Some(action) = TransactionAction::of_command(command) else {

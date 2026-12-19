@@ -1,12 +1,14 @@
 import { act } from "@testing-library/react";
 import type {
   Cell,
+  Editability,
   ExportFormat,
   ExportSummary,
   Page,
   QueryEvent,
   ResultColumn,
   ResultSettings,
+  RowEdit,
   SingleResult,
 } from "../backend";
 import type { ResultsSource } from "../results/useQueryResults";
@@ -35,6 +37,11 @@ export function fakeResultsSource() {
   let finishExport: ((summary: ExportSummary | null | Error) => void) | undefined;
   let pages: (Page | Error)[] = [];
   let unsubscribed = 0;
+  let editability: Editability | Error = { type: "readOnly", reason: "Not editable in this test" };
+  const editabilityAsked: { runId: number; index: number }[] = [];
+  const previews: { runId: number; index: number; edits: RowEdit[] }[] = [];
+  let previewError: Error | null = null;
+  const aborts: { runId: number; index: number }[] = [];
   const source: ResultsSource = {
     subscribe: (h) => {
       handler = h;
@@ -84,6 +91,20 @@ export function fakeResultsSource() {
       exportCancels.push(id);
       return Promise.resolve();
     },
+    editability: (runId, index) => {
+      editabilityAsked.push({ runId, index });
+      return editability instanceof Error
+        ? Promise.reject(editability)
+        : Promise.resolve(editability);
+    },
+    previewEdits: (runId, index, edits) => {
+      previews.push({ runId, index, edits });
+      return previewError ? Promise.reject(previewError) : Promise.resolve();
+    },
+    abortEdits: (runId, index) => {
+      aborts.push({ runId, index });
+      return Promise.resolve();
+    },
   };
   return {
     source,
@@ -111,6 +132,17 @@ export function fakeResultsSource() {
         finishExport?.(summary);
       }),
     unsubscribedCount: () => unsubscribed,
+    /** What the next editability questions answer. */
+    setEditability: (next: Editability | Error) => {
+      editability = next;
+    },
+    editabilityAsked,
+    previews,
+    aborts,
+    /** Makes previews fail (`null`: succeed). */
+    failPreviews: (error: Error | null) => {
+      previewError = error;
+    },
   };
 }
 
